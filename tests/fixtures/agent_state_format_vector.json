@@ -1,0 +1,39 @@
+{
+  "contract": "chutes-agent-state-format",
+  "scope": "Full-format known-answer vector of the agent profile (the agent runtime's checkpoint format). K_state, salt, sid and seq are fixed; plaintext is the zlib-compressed tar (base64); part, m and c are the objects a checkpoint writes for it (base64); verify_key is the raw Ed25519 public key of HKDF-SHA256(K_state, no salt, 'chutes-agent-state/v1/commit'). chutes/workspace/envelope.py embeds the same vector for its start-up self-test.",
+  "k_state": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "salt": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+  "sid": "00112233445566778899aabbccddeeff",
+  "seq": 1,
+  "m_generation": 1792000000000001,
+  "p_generation": 1792000000000002,
+  "plaintext": "eJzt1t1KwzAcBfDc6MWeIux+XZq0DfgKu/ENJNZoa7MmNCmK4rvbuouxiRakHwzP7yaUFHLg3xNa6Gav/eZe5VXrorfSkfGxTsZYv8YyPVkPeEbilGdCJv0TYbGQXBDKJsjyTeuDarooedEG7X9+b2j/Qt3urq6XzgDLebFN5Z3K9Xa6M/pSy9/63+2d9p8niSQ0nS7S0T/v/3H+hTbGRuE1jH7G4P0vzuefCJbh/p/D19TpY2P3VNG80HnlbFmH1dK5YB7R4bveqCddh23XhaCjZ2/rMc8Y/v+TZ/1PY8HR/zm8r5VzptQPd75QPM3WN3VrzMfSsQAAAAAAAAAAAAAAAADgDz4BSyZzAA==",
+  "body": {
+    "tar_sha256": "2a560ddd9ad8c5f2d8a8e02f86f5707fd96b5b7cbfdeae815142635a21f23703",
+    "tar_bytes": 10240,
+    "restore_space_bytes": 268435502,
+    "hermes_zip": {
+      "bytes": 22,
+      "members": 0,
+      "members_sha256": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+    },
+    "workspace": {
+      "files": 1,
+      "bytes": 24,
+      "special": 0
+    },
+    "incarnation": 1,
+    "created_at": 1792000000
+  },
+  "members": [
+    "hermes-backup.zip",
+    "workspace",
+    "workspace/hello.txt",
+    ".chutes-agent/state.json"
+  ],
+  "verify_key": "bc5e3d0a94770a0c240069e9883b64f771b3e17fdc2601a1f053e673c4f2c882",
+  "part": "hPqMncwS5K2bE+hLCUo86zNojVflrkKftV80DzFLTja8y+g1+43V853p6G1eNgCVHFxx7XZmHtM9oPj3RfiUHPKFINTRAyNbMZovjW52yZuvV4Qy+S2yzSqwwnQ0ITAd4OQD1glXnUDGXd15zNBx10T9FZ+WDWeaGGzflSoISOCVYinq3/Y0+l+fET8b2fckIXhYxNbPBSRawkiWwLUg6wZL5z0kKoKnyVgefbU6bmknoy+T90PoE3ZOicepoHn365XG9ClJxKewAl/Q0CIPJhkjqFt2t12PCHrtsoesLYywnM4FmvQP1P6pcmPtQryKr9pPeB0sT9jCaD2MOAWN5dl/tF2IIxUXhxJVhlOWBr8KcOf5OIKmFs4H3Bs=",
+  "m": "Q0FTMQEAESIzRFVmd4iZqrvM3e7/AAAAAAAAAAEgISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+PwAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADMdmGotBNi5qKb5x9L9EtBb0ZWzydwmLUQD3D/KMVUGUrswMQ0omAxbt/JlR9Yc3Md1NVQJrdST8nbw40WcbD+cIJoYjpQzEUaogAOr0MW1shXX5QqZP85Hrv/jmhF9mxj9GYvIj+gNWyAZObpbOrREv4LgOKJAMVIjFld+jfSdM2bp8bmXjqqc7CyWpp5XjLgreX1r+uxhVYwdjDVT/YsIc53jhRcTNdQZqrb3I7U2Ym+xY0dW74gKagkPZIyojMlRHniXN2qjU1+ABoTjS82xKiFeivdBDkOaEY7co5U/KuueoiyQw3YI7PfeU5Fv/KKOUPaadmhHxGs19779xrMM3/fRwirSAyIRo5/BJZ07VFeJHVwzttChM+glGiSPZhR5HEw1E/XBH9IEzILCd5rZE9DvKCsGdfU7spykibxvPownWDCnCpCWwaoVHRQgPZK9dJ4zbvPXxLPbwMRICXEp8yAPvJDlpogBkVxnU3EY50H49CC7tP/mWVoijNQaZ4AuXILM9tE1OnLjeQ8atxBVMeR5cw3Q+viLAlyWsusxSs0N2HCtB8OF+y1+DH+MobSHzECnUFw+OQstEusVKz+9AqaOF7Hhhtj/flyY05T7fUcxscToDt1hUZlfrUAC069CaqMTxUUYUfVoF0QIhwmVgkz8rakvKkf4wzD0Jc=",
+  "c": "eyJzaWduYXR1cmUiOiJtaGxSQnFzcGpIRUdTa3FidmFkbkp0dEZmMDBKaE9sX1dpbW9hR2plNHQ2YXVqd3lZeHFNTXZrUFgzRmFOZlQzU2Y0M2xfdWRkd1NBOWlkM3NkUENCQT09Iiwic3RhdGVtZW50Ijp7ImNyZWF0ZWRfYXQiOjE3OTIwMDAwMDAsImluY2FybmF0aW9uIjoxLCJtYW5pZmVzdCI6eyJieXRlcyI6NjExLCJnZW5lcmF0aW9uIjoxNzkyMDAwMDAwMDAwMDAxLCJzaGEyNTYiOiJlOTM4YmM3NDI5MzNkNDFjYzY5MzgyNGRiZjFkM2QyZDZjNWI2YmRkZWQxMjdjYTliZGM2NWUwY2I5OWU3M2YzIn0sInBhcmVudF9zZXEiOm51bGwsInBhcmVudF9zdGF0ZW1lbnRfc2hhMjU2IjpudWxsLCJwYXJ0cyI6W3siYnl0ZXMiOjI4NCwiZ2VuZXJhdGlvbiI6MTc5MjAwMDAwMDAwMDAwMiwiaW5kZXgiOjAsInNoYTI1NiI6ImRmNDJiYzU4OWQ0NmQ4MTFhZWExYmI3Zjc2OThhYzIwZGFiZDFjOTFjYTI0MmM1OWQ2OTM4ZGFiZGM1ZjZiMWYifV0sInNlcSI6MSwic2lkIjoiMDAxMTIyMzM0NDU1NjY3Nzg4OTlhYWJiY2NkZGVlZmYiLCJ2IjoxfX0=",
+  "statement_sha256": "98ca574be306a9d433e67a3c50a9909c9cc30c5d6ffd0bca7962049d4ad6b6de"
+}

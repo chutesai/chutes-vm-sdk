@@ -1,0 +1,72 @@
+chutes-vm-sdk
+Copyright Chutes Global Corp (https://chutes.ai)
+
+This repository is licensed under the PolyForm Shield License 1.0.0 (LICENSE,
+https://polyformproject.org/licenses/shield/1.0.0), except the material below, which keeps its own
+licence.
+
+The chutes SDK (https://github.com/chutesai/chutes)
+    This repository starts from chutesai/chutes at commit
+    08d79872854a664de16b32b14cd0bf947e427517 (2026-05-25), published under the MIT License. That
+    code, and every release of chutesai/chutes, remains available under the MIT License:
+
+    MIT License
+
+    Copyright (c) 2024 Jon Durbin
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy
+    of this software and associated documentation files (the "Software"), to deal
+    in the Software without restriction, including without limitation the rights
+    to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+    copies of the Software, and to permit persons to whom the Software is
+    furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all
+    copies or substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+    IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+    FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+    AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+    LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+    SOFTWARE.
+
+chutes/entrypoint/bip39_english.txt
+    The BIP-39 English wordlist, bip-0039/english.txt of https://github.com/bitcoin/bips,
+    unmodified. BIP 39, by Marek Palatinus, Pavol Rusnak, Aaron Voisine and Sean Bowe, is
+    published under the MIT License:
+
+    Copyright (c) 2013 Marek Palatinus, Pavol Rusnak, Aaron Voisine, Sean Bowe
+
+    Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+    and associated documentation files (the "Software"), to deal in the Software without
+    restriction, including without limitation the rights to use, copy, modify, merge, publish,
+    distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+    Software is furnished to do so, subject to the following conditions:
+
+    The above copyright notice and this permission notice shall be included in all copies or
+    substantial portions of the Software.
+
+    THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+    BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+    NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+    DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+    OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+chutes/entrypoint/owner_vm_firmware.py
+    Embeds the GCE confidential-computing TCB root certificate (GCE-cc-tcb-root_1), published by
+    Google at https://pki.goog/cloud_integrity/GCE-cc-tcb-root_1.crt, unchanged.
+
+tests/fixtures/
+    Hardware vendors' published material, unchanged: AMD KDS certificate chains, CRLs and VCEKs
+    (genoa-kds/, turin-kds/) and Google's firmware launch endorsements (gce/*.binarypb). The
+    attestation reports and quotes in the fixtures were produced by Chutes' instances and are
+    covered by the licence above.
+
+The runtime bundle (runtime-bundle/) is built from third-party code that keeps its own licence:
+CPython (PSF License), OpenSSL (Apache-2.0), OpenSSH (BSD-style), musl (MIT), the Debian glibc
+(LGPL-2.1+), libcrypt, libgcc, libstdc++ and zlib packages, and the Python wheels lock.json lists.
+The recipe downloads them by URL and digest; this repository does not contain them. The built
+bundle carries their licence texts under /chutes/share/licenses (with a README naming the source
+packages) and in each Python package's dist-info directory.

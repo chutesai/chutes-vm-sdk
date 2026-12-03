@@ -1,0 +1,2 @@
+# The wheel build's only dependency (scripts/build_wheel.py); pip installs it with --require-hashes.
+setuptools==84.0.0 --hash=sha256:51a52592b3b99e102b609654876bd65f19f999935166d1352678931132b0c670

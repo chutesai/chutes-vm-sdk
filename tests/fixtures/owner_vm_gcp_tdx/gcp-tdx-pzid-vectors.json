@@ -1,0 +1,155 @@
+{
+ "construction": "MR_OWNER = SHA-384(ASCII '{\"instanceId\":<id>,\"numericalProjectId\":<project number>,\"zone\":\"<zone>\"}'), decimal integers, no whitespace, keys in this order (google/go-tdx-guest gce/pzid.go @23b3eac9)",
+ "vectors": [
+  {
+   "source": "synthetic/vector-00/pzid.json",
+   "project_number": 123456789012,
+   "zone": "us-central1-a",
+   "instance_id": 7000000000000000001,
+   "payload": "{\"instanceId\":7000000000000000001,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "6402e37ba3053187fd3e4cc8dd1a96397a8c0c3e97561d3e0afebe1d39b8a373e5b8877b198ddf0cd5eb8df316562215",
+   "ppid": "d337627e32faedb9026518376de442c8",
+   "quote_sha256": "60a59dfa28dc62cb747cc82689a80d6386ce6dcf44fed2a46cdff134d26583eb"
+  },
+  {
+   "source": "synthetic/vector-01/pzid.json",
+   "project_number": 123456789012,
+   "zone": "us-central1-a",
+   "instance_id": 7000111111111111112,
+   "payload": "{\"instanceId\":7000111111111111112,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "455f29070ca37983a02e9cb87a5fe36aaab801deb5057a371fce513e89ac132d6ae673b20df2a45d185dc63a28ad5253",
+   "ppid": "d7ec7f1ed14462216e5f045650aa29ea",
+   "quote_sha256": "e8ca411c3263bb24ae6f3f3a47edb3887e487f1f4bf50b46f462775117a51b22"
+  },
+  {
+   "source": "synthetic/vector-02/pzid.json",
+   "project_number": 123456789012,
+   "zone": "us-central1-a",
+   "instance_id": 7000222222222222223,
+   "payload": "{\"instanceId\":7000222222222222223,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "bac05d909775461d18e5450ff21ba8581d55ba021824cad48e9c5eef672d17886375ece5a0b5535b12443f05e484c7bb",
+   "ppid": "d560782cbceccc1f086bdf0e0b46b1f1",
+   "quote_sha256": "fa5e8a583904a70289773af84a410916fc24a1f2fe193293d3cbfd1666da0b3a"
+  },
+  {
+   "source": "synthetic/vector-03/pzid.json",
+   "project_number": 123456789012,
+   "zone": "us-central1-a",
+   "instance_id": 7000333333333333334,
+   "payload": "{\"instanceId\":7000333333333333334,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "66390975ecb6b73b413a938f1e3c0f396de2fbf1f07b4d94a874b6068755f607c34c8fdccffe7ef02df5c711c49a268a",
+   "ppid": "2968b9c5541454559a172dd9af9a090a",
+   "quote_sha256": "54aba825e40fd318e3611998d29f2327d5f2fa9907535a5f6b7227ac1ca80080"
+  },
+  {
+   "source": "synthetic/vector-04/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-a",
+   "instance_id": 7000444444444444445,
+   "payload": "{\"instanceId\":7000444444444444445,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "82fd1b1b2da2083739fe8ac5a4db24d3675134185abf64973b488e98561afaf1b1ae568d62a9e099a96a0470c193569a",
+   "ppid": "535d25186750775e3968aa70007b000b",
+   "quote_sha256": "86ebb75c8e0d66dc4bf838627d5ca0200eff833914280d8c31835bd626707637"
+  },
+  {
+   "source": "synthetic/vector-05/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-a",
+   "instance_id": 7000555555555555556,
+   "payload": "{\"instanceId\":7000555555555555556,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "313e7d6bfea1d9adabf9a71873ba8f3a991f3c4c91c5ec935d61083bef3507684882d76b9ba9c8700b3fbcc7f8a48680",
+   "ppid": "b56f3784c45bbd1298618923b9615270",
+   "quote_sha256": "abf8ec93104bb0c8c986c700dfd1a6ec8ac8de5ffdc0c1b534b8842163367960"
+  },
+  {
+   "source": "synthetic/vector-06/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-b",
+   "instance_id": 7000666666666666667,
+   "payload": "{\"instanceId\":7000666666666666667,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-b\"}",
+   "mr_owner": "84f27a239610d78e6d4e199d8adb6729c994edb2c29e9f5a7fd697a487da48f9b9619c37c11f0e5553cf7a00bec8e94b",
+   "ppid": "d90b28ae5d71fa664a6cf6bfa9767ef4",
+   "quote_sha256": "5342854d314dfc52217abf3da86a21b2176b2cbc7da9fe2866e13d270d02450b"
+  },
+  {
+   "source": "synthetic/vector-07/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-a",
+   "instance_id": 7000777777777777778,
+   "payload": "{\"instanceId\":7000777777777777778,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "3b3e70dd6122264601e21f1f9b81492884877831a7d561c26467307cb97a4c57afe2d5e72e7ba0304ada8a12f6f67475",
+   "ppid": "38623a0904d8996e6f3240e4d7a9a5c1",
+   "quote_sha256": "b3f4b773b728dc03eeb92e4660059bf4474d1a51e67372d605089eb9d0624b09"
+  },
+  {
+   "source": "synthetic/vector-08/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-a",
+   "instance_id": 7000888888888888889,
+   "payload": "{\"instanceId\":7000888888888888889,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-a\"}",
+   "mr_owner": "0e70b3ddcbdd84e5e5723cad47aa1d42da89097fb5ce663893a14a903ebf4785db7ea547b6248fa93d539fb3e112067f",
+   "ppid": "d337627e32faedb9026518376de442c8",
+   "quote_sha256": "a00701fd3437f355a0e1ae2b7da8f47644bc662f03619456347ed54d949aaa40"
+  },
+  {
+   "source": "synthetic/vector-09/pzid.json",
+   "project_number": 210987654321,
+   "zone": "us-central1-b",
+   "instance_id": 7001000000000000000,
+   "payload": "{\"instanceId\":7001000000000000000,\"numericalProjectId\":210987654321,\"zone\":\"us-central1-b\"}",
+   "mr_owner": "f06e0aeeb1523c0f1eadd5abfcc7951589abd07e61e6fc73ff0202ad3cd6ef45c515e70e143f7fcf43ff0a42752b9e3c",
+   "ppid": "23781dd2ecede95b4374a827257d781c",
+   "quote_sha256": "d0fe35303be5774af0e8f1715bc5ae9ee7945abfdd667d2800cdef01b0398821"
+  }
+ ],
+ "negatives": {
+  "base": "{\"instanceId\":7000000000000000001,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+  "variants": {
+   "instance_id+1": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\":7000000000000000002,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}",
+    "sha384": "1cbc907c829de0bd9e7cfa78a98d08d247eed2642d5016df4ca1bd828c8e63af1f683b5c3551ae56c0bf6785f37e3df0"
+   },
+   "project_number+1": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\":7000000000000000001,\"numericalProjectId\":123456789013,\"zone\":\"us-central1-a\"}",
+    "sha384": "4b00695a9d3f4064688520ef4ffdedc5c7303f7ec87097704cb2284513dc5fe41c8b985c1e9c2a59b41cc980b13bf315"
+   },
+   "zone_other": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\":7000000000000000001,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-b\"}",
+    "sha384": "5216089e6599f59cc4723e6ffc914e0502c17392b4b4444b0f172e8d226774afae52a7ff2ea6a4a35862b2c204454c46"
+   },
+   "json_with_spaces": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\": 7000000000000000001, \"numericalProjectId\": 123456789012, \"zone\": \"us-central1-a\"}",
+    "sha384": "541cb1d29801c03c1c65f9c845bcf796fff0b21d3de41523f673cce55a6e6a03bb4045058b46b8a2ef052334dc9eff59"
+   },
+   "keys_reordered": {
+    "matches_mr_owner": false,
+    "payload": "{\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\",\"instanceId\":7000000000000000001}",
+    "sha384": "6303894949b4fcfbb0e923505ef1218a6bdc9c49a9557ad0716c3b68f7f630be15206bc9a8f31af1599fa38290428588"
+   },
+   "ids_as_strings": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\":\"7000000000000000001\",\"numericalProjectId\":\"123456789012\",\"zone\":\"us-central1-a\"}",
+    "sha384": "56ddf4609c33dc447b638f8160e2dc66d92474f655770b908219720b9b6d67eaad438ef2ac580c67a91b10d862257258"
+   },
+   "trailing_newline": {
+    "matches_mr_owner": false,
+    "payload": "{\"instanceId\":7000000000000000001,\"numericalProjectId\":123456789012,\"zone\":\"us-central1-a\"}\n",
+    "sha384": "4459109e0e7fd3e0d9f90215072da9f198ad831830ecfdd6154dcc505fa91e7109e2d3c67694988b26b045921e28a524"
+   },
+   "resource_string": {
+    "matches_mr_owner": false,
+    "payload": "projects/123456789012/zones/us-central1-a/instances/7000000000000000001",
+    "sha384": "859079a9fb34783e23994ecd08da08aec4918c7d9578fff639ade58e7857e9bc939f7bdb38e167483dfbf6cf5fb2f5ff"
+   },
+   "instance_id_decimal": {
+    "matches_mr_owner": false,
+    "payload": "7000000000000000001",
+    "sha384": "9410b12edb18a6c01e5893e14c8c9b7ee1c1a9285365dfaba539269493d66b98aebc099562c6f60cce4fcf04b7257617"
+   }
+  }
+ }
+}

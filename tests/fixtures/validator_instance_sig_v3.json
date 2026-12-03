@@ -1,0 +1,64 @@
+{
+  "leaf_source": "tests/fixtures/workload_delegation_v1.json leaf_cert_pem",
+  "leaf_spki_sha256": "6483cf0ef1aeff8aafd41f0bd8e4e68b6342d99add093b68c9a2b300db247c67",
+  "miner_ss58": "5Gmsqr1v8cQmAoWfS2L75W3T4kB85Dw5f1K4MYXM6fvLrsNs",
+  "note": "Synthetic identities derived from fixed strings; never an operational key. Signatures are sr25519 (randomised): verify them against validator_ss58 instead of byte-comparing them.",
+  "schema": "chutes.validator-instance-signature-vector",
+  "sig_version_header": "X-Chutes-Sig-Version",
+  "sig_version_v2": "2",
+  "sig_version_v3": "3",
+  "v2_3part": {
+    "get_server_attest": {
+      "body": null,
+      "body_sha256": "",
+      "message": "v2:5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt:GET:/server/attest?nonce=0123abcd:1789000003.0f1e2d3c4b5a6978:",
+      "method": "GET",
+      "nonce": "1789000003.0f1e2d3c4b5a6978",
+      "signature_hex": "a40a0a794064025cd6e3240b5a31aa5325e7c3de6c0c24b87527d513d7483a05ebb97f99dd9281a1ee16fbb69152c455a57f7153a83f6cea4b3057ab0ae7e481",
+      "signer": "5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt",
+      "target": "/server/attest?nonce=0123abcd"
+    },
+    "post_with_body": {
+      "body": "{\"confirm\":true}",
+      "body_sha256": "63547eaf4a83685f619c8e5945531198eea290b70c54ca9a45db5dbd3fddee34",
+      "message": "v2:5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt:POST:/status/system/shutdown:1789000004.1122334455667788:63547eaf4a83685f619c8e5945531198eea290b70c54ca9a45db5dbd3fddee34",
+      "method": "POST",
+      "nonce": "1789000004.1122334455667788",
+      "signature_hex": "c0f9e54c260e849a7c99020461ecfe3b92ff0b1c7f0a2629658c9d63912d21540b3e6a346ac5b8e6c467f51f70b7ee9bdc36b5895d23daf7ad6cea187431a38e",
+      "signer": "5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt",
+      "target": "/status/system/shutdown"
+    }
+  },
+  "v3": {
+    "delete_with_encoded_query": {
+      "body": "",
+      "body_sha256": "",
+      "message": "v3:5Gmsqr1v8cQmAoWfS2L75W3T4kB85Dw5f1K4MYXM6fvLrsNs:5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt:6483cf0ef1aeff8aafd41f0bd8e4e68b6342d99add093b68c9a2b300db247c67:DELETE:/_shutdown?reason=user%20initiated&force=1:1789000002.fedcba9876543210:",
+      "method": "DELETE",
+      "nonce": "1789000002.fedcba9876543210",
+      "signature_hex": "beec5d52c68e8fed31c20917de9cc36ccba11d503795e80a15324c20335af42f1176e9e20ee37224f537af0966f6842c630b1e62688c002a58414200d729188b",
+      "wire_target": "/_shutdown?reason=user%20initiated&force=1"
+    },
+    "get_log_stream": {
+      "body": null,
+      "body_sha256": "",
+      "message": "v3:5Gmsqr1v8cQmAoWfS2L75W3T4kB85Dw5f1K4MYXM6fvLrsNs:5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt:6483cf0ef1aeff8aafd41f0bd8e4e68b6342d99add093b68c9a2b300db247c67:GET:/logs/stream?backfill=100:1789000000.0123456789abcdef:",
+      "method": "GET",
+      "nonce": "1789000000.0123456789abcdef",
+      "signature_hex": "04c66e52acd3dd0cbabd54efd0a442038de1198f633c68733bbba357c8a91461b5c40646ad9651882b042b279e3d749b3aff216e19be42cf3cf28081faf30f8f",
+      "wire_target": "/logs/stream?backfill=100"
+    },
+    "post_invocation": {
+      "body": "{\"hello\":\"world\"}",
+      "body_sha256": "93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588",
+      "message": "v3:5Gmsqr1v8cQmAoWfS2L75W3T4kB85Dw5f1K4MYXM6fvLrsNs:5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt:6483cf0ef1aeff8aafd41f0bd8e4e68b6342d99add093b68c9a2b300db247c67:POST:/2f68656c6c6f:1789000001.89abcdef01234567:93a23971a914e5eacbf0a8d25154cda309c3c1c72fbb9914d47c60f3cb681588",
+      "method": "POST",
+      "nonce": "1789000001.89abcdef01234567",
+      "signature_hex": "6ce48f8d8d07c50e4b2134f23a950f93be67437953db067037b31f58d216a277a072e870e0eab910546a11e38552e79657f19e89702fa2f1beea4c53d148438d",
+      "wire_target": "/2f68656c6c6f"
+    }
+  },
+  "validator_public_key_hex": "74ebc256f2b054cd3f2225d9945dd080b4110bf33ac8837fa52020b21f17892b",
+  "validator_ss58": "5Ei1SsZA7vTkjqnk67VuEuimcV8LNYvZ9k2KnrJZbcKThwPt",
+  "version": 1
+}

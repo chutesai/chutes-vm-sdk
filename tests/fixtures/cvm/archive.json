@@ -1,0 +1,142 @@
+{
+ "schema": "chutes.tdx-endpoint-vectors.archive.v2",
+ "rule": "gzip of a tar with exactly one member, disk.raw, an oldgnu header (magic \"ustar  \\0\"), sparse (typeflag S, realsize at offset 483, extension headers when isextended) or regular; numbers in octal or, from 8 GiB, GNU base-256; its real size a whole number of GiB, at most CVM_IMAGE_MAX_DISK_GB (32 here); then at least two zero blocks, and only zero bytes to the end of the stream, whose length is a multiple of 512 (GNU tar's record padding)",
+ "cap_gb": 32,
+ "cases": [
+  {
+   "name": "a 10 GiB sparse disk.raw, 2 regions",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQREhsibmhiaGjGoBDMQAdQWlySWKSgwDBgAMXnEGAIYpviECcZNEAopgZskoyjYEQDplEwogHDKBgFo2DEAgB4E1yzAAoAAA==",
+   "archive_sha256": "ede7f2bf765c66a54b40cabf9d1f0ed53167478bac4ce2e32a71cb0d50a5a865",
+   "archive_bytes": 103,
+   "expect": {
+    "accepted": {
+     "disk_size_gb": 10
+    }
+   }
+  },
+  {
+   "name": "a 1 GiB sparse disk.raw, 6 regions (an extension header)",
+   "archive_b64": "H4sIAAAAAAAC/+3XzQmAMAwG0Na/OTqBNKV2EScoeBFvVnF9RRFU6lEF871LQggJOaZpQ1f2fhIP0gtn7RoX1+gO+VY32lUkVC1eMIbB90qJz5wu39Ce23idbvop1i/psCC23dxMM7Fp8C8SWEuAtRRYy4C1HFgrgDV8QAB8zQqph0UAFAAA",
+   "archive_sha256": "4718bbdbcea98177f7828537816fffbca8f410d8338a8e3d8fe314fb78b8bc31",
+   "archive_bytes": 135,
+   "expect": {
+    "accepted": {
+     "disk_size_gb": 1
+    }
+   }
+  },
+  {
+   "name": "33 GiB, above CVM_IMAGE_MAX_DISK_GB 32",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhobmrKoBDMQAdQWlySWKSgwDBgAMXnSCFCNdAAoTgcsEkyjoIRDRhGwSgYBSMWAABmvw+/AAgAAA==",
+   "archive_sha256": "32f09a192f91cc66c670d7f2a8d06304823668e864b199254ffad932708c9797",
+   "archive_bytes": 94,
+   "expect": {
+    "refused": "archive_disk_too_large"
+   }
+  },
+  {
+   "name": "1 GiB plus 512 bytes, not a whole GiB",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbOoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIz1DGUTCiAcMoGAWjYMQCAEB7eN8ACAAA",
+   "archive_sha256": "3f58c4cfe13127742842eaba33ae3edfbaf55bc91c93dc8d7d394c607254bb60",
+   "archive_bytes": 90,
+   "expect": {
+    "refused": "archive_disk_size_invalid"
+   }
+  },
+  {
+   "name": "a regular (not sparse) member of 4096 bytes",
+   "archive_b64": "H4sIAAAAAAAC/+3IQQqAIBRF0b+Uv4JQ+uR6hCbhTIu2r0SDcG4DuWdyH28/SlpyvGUg12xmT5uu/vu9O6zmRZ384CpnzKoCAAAAAAAAAJOpsE3HJQAWAAA=",
+   "archive_sha256": "0a227b453078a3443ad3e2c8d9567bb9b7d853041adf8d8846d341815710cabb",
+   "archive_bytes": 89,
+   "expect": {
+    "refused": "archive_disk_size_invalid"
+   }
+  },
+  {
+   "name": "the member is named disk.img",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7Wy8xNZ6AhMAACMxMTMA0E6LQhEhsibmhkYmrIoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxowjIJRMApGLAAAs2KVbgAIAAA=",
+   "archive_sha256": "eb41ff9bf873f98684b6c28c2791f925ef53cfb4f247752d8c94c81170a7695c",
+   "archive_bytes": 92,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "two members",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbGoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxqkjOb/0fw/CkYsYBgFo2AUjFgAANcNY+IADAAA",
+   "archive_sha256": "4aeb6fe6d72704aa900a5a3c4c1d8c2129c6ecd80d5bec45b830808c13f9d5f2",
+   "archive_bytes": 102,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "POSIX ustar magic instead of oldgnu",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkamTGoBDMQAdQWlySWAS0nmGgAIrPkUKEasAQyQIMwDgKRjRgGAWjYBSMWAAA7ZbwvQAIAAA=",
+   "archive_sha256": "1e742f59e1e6d243bd5a1e7c98cf14b8f40462642361c29caefbd8050848bce0",
+   "archive_bytes": 92,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "no end-of-archive blocks",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbGoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxoAACbxPvUABAAA",
+   "archive_sha256": "f83a32858f5d03a2de14a4f1011e43c7b37afd4ee64a2b10fe8ee86fc0057c30",
+   "archive_bytes": 84,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "one end block only",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbGoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxowjIIRDQConZ/hAAYAAA==",
+   "archive_sha256": "8b865a89a92f8b77c3cd19ce88a6d3aac6143d7ef574f3eeb4ce887ea8b1bfb8",
+   "archive_bytes": 88,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "the end blocks, then zero padding to a 10,240-byte record",
+   "archive_b64": "H4sIAAAAAAAC/+3QOQoCQRAF0PImfQKxpemLeIIBEzGbBa/vMJO0mrog817yi58UVefLcN333S0+6DCrpSw5e87czGufj6XWSKf4gmkYuz6l+JmHy5uPvE1uFrzYsWkBAAAAAAAAAAD8rTu/xlR2ACgAAA==",
+   "archive_sha256": "7ba6c3ac13aff6038d90ad7b99b564ebc00005611cc8200a2d604a08eade4046",
+   "archive_bytes": 115,
+   "expect": {
+    "accepted": {
+     "disk_size_gb": 1
+    }
+   }
+  },
+  {
+   "name": "a non-zero byte after the end blocks",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbGoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxowjIJRMApGLBgtAEY2AAAzASVeAAoAAA==",
+   "archive_sha256": "00ac87f61ff89ffda61aaf8a0451042d855790862058c24bfe9f67636595c2ec",
+   "archive_bytes": 97,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "100 zero bytes after the end blocks (not a whole block)",
+   "archive_b64": "H4sIAAAAAAAC/0vJLM7WK0osZ6AhMAACMxMTMA0E6LQhEhsibmhkYmbGoBDMQAdQWlySWKSgwDBgAMXnSCFCNWCIZAEGYBwFIxowjIJRMApGAQ0BAG34tsJkCAAA",
+   "archive_sha256": "3e90097c426963231fadeafd017dcbc70c8e01a39d2565699452a2c10c8d6f0b",
+   "archive_bytes": 93,
+   "expect": {
+    "refused": "archive_format_invalid"
+   }
+  },
+  {
+   "name": "GNU tar 1.35 --format=oldgnu -S: a 1 GiB sparse disk.raw with 4096 data bytes, 5,632 zero bytes after the member (record padding)",
+   "archive_b64": "H4sIAAAAAAACA+3QsQqDMBCA4XuUvECKKbHORQLdCibtLnQRN23x9RVd0gqCQ1sI/7fc8cMNyaPp20NXD/JF2eRk7TwnH9PEbdmNzY+FKC8/8OqfdaeU/M3by6MfMau+7LuZrePycgvO63Cu9N2V4VppCoVCoVAoFAqFQqFQKKkVAQAAAAAAAAAkaQTdZe/xACgAAA==",
+   "archive_sha256": "511936be15dad07933ab60067f5256f67d41ef7a4ef28c9876cbc5b15df47eb1",
+   "archive_bytes": 148,
+   "made_by": "GNU tar 1.35, gzip 1.14 (make_vectors.py GNU_TAR_1_35_SPARSE_1GIB_GZ_B64)",
+   "expect": {
+    "accepted": {
+     "disk_size_gb": 1
+    }
+   }
+  }
+ ]
+}

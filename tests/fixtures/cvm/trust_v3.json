@@ -1,0 +1,83 @@
+{
+ "schema": "chutes.tdx-endpoint-vectors.trust-v3.v1",
+ "note": "illustrative: the platform signature, PEM and catalog metadata are placeholders; the file is written as canon_utf8",
+ "platform_manifest": {
+  "schema": "chutes.cvm-platform.v1",
+  "provider": "gcp",
+  "tee_type": "tdx",
+  "project_numbers": [
+   "487213596071"
+  ],
+  "regions": [
+   "us-central1",
+   "us-east4"
+  ],
+  "machine_types": [
+   "c3-standard-4"
+  ],
+  "firmware_floor": {
+   "min_cl_spec": 957008435,
+   "min_svn": 2,
+   "denied_builds": []
+  }
+ },
+ "trust_file": {
+  "schema": "chutes.endpoint-trust.v3",
+  "saved": {
+   "at": 1795000000.0,
+   "client": "0.7.1+tieriv.20261015.cr8.9",
+   "profile": "vms",
+   "origin": "https://vms.chutes.ai",
+   "validator_origin": "https://34.72.151.153"
+  },
+  "endpoint": {
+   "endpoint_id": "6b1c0e7e-4d0b-4f2a-9a57-1f3d2c8b9e40",
+   "kind": "tdx-vm",
+   "owner": "0b9a8c7d-6e5f-4a3b-9c2d-1e0f9a8b7c6d",
+   "mode": "isolated",
+   "routes": [
+    {
+     "path": "/v1/compress",
+     "stream": false
+    }
+   ],
+   "callers": [
+    "1c2d3e4f-5a6b-4c7d-8e9f-a0b1c2d3e4f5"
+   ]
+  },
+  "vm": {
+   "image_id": "9d8c7b6a-5f4e-4d3c-8b2a-1f0e9d8c7b6a",
+   "image_sha256": "200ce672fc1108c83f9e827b151e8d4c25cb8db4582de69ec068c62e0899d655",
+   "measurement_key": "L1/FAynrXmW4XpS6pJ+GLnIS111q6NuowPaFWaoMKp4=",
+   "measurement_key_sha256": "640e821632bdb45b6e965c3854f97cdfba0af1cbd692bbff046b10517a5af80d",
+   "machine_type": "c3-standard-4",
+   "region": "us-central1",
+   "platform": {
+    "selector": {
+     "runtime": "cvm",
+     "tee_type": "tdx",
+     "provider": "gcp"
+    },
+    "manifest_b64": "eyJzY2hlbWEiOiJjaHV0ZXMuY3ZtLXBsYXRmb3JtLnYxIiwicHJvdmlkZXIiOiJnY3AiLCJ0ZWVfdHlwZSI6InRkeCIsInByb2plY3RfbnVtYmVycyI6WyI0ODcyMTM1OTYwNzEiXSwicmVnaW9ucyI6WyJ1cy1jZW50cmFsMSIsInVzLWVhc3Q0Il0sIm1hY2hpbmVfdHlwZXMiOlsiYzMtc3RhbmRhcmQtNCJdLCJmaXJtd2FyZV9mbG9vciI6eyJtaW5fY2xfc3BlYyI6OTU3MDA4NDM1LCJtaW5fc3ZuIjoyLCJkZW5pZWRfYnVpbGRzIjpbXX19",
+    "manifest_signature": "<base64>",
+    "manifest_key_pem": "<the site catalog publisher PEM>",
+    "catalog": {
+     "payload_sha256": "<64 hex>",
+     "issued_at": 1794990000,
+     "expires_at": 1795594800,
+     "publisher_key_sha256": "<64 hex>"
+    }
+   }
+  },
+  "output_check": {
+   "rule": "chutes.extractive-output.v1",
+   "markers": [
+    "[…]"
+   ]
+  },
+  "deployment": {
+   "destination": "gcp-tdx-vm",
+   "review_id": "7e6d5c4b-3a29-4180-9f8e-7d6c5b4a3928"
+  }
+ }
+}

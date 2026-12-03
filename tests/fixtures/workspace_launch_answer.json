@@ -1,0 +1,266 @@
+{
+  "schema": "chutes.workspace-launch-answer",
+  "version": 1,
+  "producer": {
+    "component": "the Chutes validator",
+    "scope": "the workspace release of a Deploy workspace (default tier, custody chutes_escrow)"
+  },
+  "consumer": {
+    "component": "the chutes SDK (chutes/entrypoint/run.py and chutes/workspace)",
+    "reads": "the attested PUT /instances/launch_config/{config_id}/tee answer: job_data._workspace (the binding) and the top-level workspace object (the release)"
+  },
+  "binding": {
+    "job_args_key": "_workspace",
+    "delivered_in": "job_data, which is the job's job_args unchanged (written once, at job creation)",
+    "fields": {
+      "v": "the integer 1",
+      "workspace_id": "a canonical UUID string (lowercase, hyphenated)",
+      "run": "an integer 1..2147483647, never a boolean",
+      "origin": "the website origin: scheme, host and optional port only; https, or http on 127.0.0.1 or localhost; at most 256 characters"
+    },
+    "exact_keys": ["v", "workspace_id", "run", "origin"]
+  },
+  "release": {
+    "answer_key": "workspace",
+    "present_when": "the job's job_args carry _workspace; absent otherwise",
+    "released_keys": ["v", "workspace_id", "run", "key", "token"],
+    "error_keys": ["v", "workspace_id", "run", "error"],
+    "errors": [
+      "disabled",
+      "binding_invalid",
+      "restricted_launch",
+      "custody_mode_conflict",
+      "key_missing",
+      "key_invalid",
+      "token_missing"
+    ],
+    "error_order": "the first that applies, in the order listed",
+    "binding_invalid_ids": "workspace_id and run are null when the binding does not parse",
+    "restricted_launch_ids": "workspace_id and run are null in every answer to a restricted launch (a restricted job's input never reaches its pre-seal claim answer)",
+    "never_in": ["secrets", "os.environ", "logs"],
+    "one_shot": "one release per launch config (its PUT /tee verifies once); a re-dispatch of the same job gets a fresh release"
+  },
+  "formats": {
+    "key": {
+      "pattern": "^cws1:[A-Za-z0-9_-]{43}=$",
+      "bytes": 32,
+      "encoding": "\"cws1:\" + base64url (RFC 4648 section 5) of the 32-byte key, with its padding; canonical"
+    },
+    "token": {
+      "pattern": "^cww_[A-Za-z0-9_-]{43}$",
+      "bytes": 32,
+      "encoding": "\"cww_\" + base64url (RFC 4648 section 5) of 32 bytes, without padding; canonical"
+    },
+    "verify_key": "base64url (with padding) of the raw 32-byte Ed25519 public key whose seed is HKDF-SHA256(K, salt=None, info=b\"chutes-workspace/v1/commit\", length=32)",
+    "key_secret_id": "uuid5(NAMESPACE_OID, \"<user_id>:workspace:<workspace_id>:CHUTES_WORKSPACE_KEY\")",
+    "token_secret_id": "uuid5(NAMESPACE_OID, \"<user_id>:workspace:<workspace_id>:run:<run>:CHUTES_WORKSPACE_RUN_TOKEN\")",
+    "purpose": "workspace:<workspace_id>",
+    "key_name": "CHUTES_WORKSPACE_KEY",
+    "token_name": "CHUTES_WORKSPACE_RUN_TOKEN",
+    "commit_label": "chutes-workspace/v1/commit"
+  },
+  "vectors": {
+    "user_id": "8f3c2a61-5b7d-4e19-a0c4-2d6e9b1f7a35",
+    "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+    "run": 3,
+    "origin": "https://chutes.ai",
+    "key_bytes_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+    "key": "cws1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+    "commit_seed_hex": "378f82b6509f03fe0c3f6da44ea98c2581dc374130e99019616bba430f1d9936",
+    "verify_key": "fOnV6ss6CwztB-iqJLPLWn3BnscZpouCGk-d4Htymwo=",
+    "token_bytes_hex": "202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f",
+    "token": "cww_ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8",
+    "key_secret_id": "fc37dd69-82c3-539f-8fbf-a4e1b448daf3",
+    "token_secret_id": "f9ebd043-3918-5470-92e1-b99ba9a18fc1",
+    "purpose": "workspace:3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43"
+  },
+  "answers": {
+    "released": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "key": "cws1:AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=",
+        "token": "cww_ICEiIyQlJicoKSorLC0uLzAxMjM0NTY3ODk6Ozw9Pj8"
+      }
+    },
+    "disabled": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "error": "disabled"
+      }
+    },
+    "binding_invalid": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3D9B6F2E-4C1A-4F8E-9B27-6A5C0E1D8F43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {"v": 1, "workspace_id": null, "run": null, "error": "binding_invalid"}
+    },
+    "restricted_launch": {
+      "job_input": "at_activation",
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {"v": 1, "workspace_id": null, "run": null, "error": "restricted_launch"}
+    },
+    "custody_mode_conflict": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "error": "custody_mode_conflict"
+      }
+    },
+    "key_missing": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "error": "key_missing"
+      }
+    },
+    "key_invalid": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "error": "key_invalid"
+      }
+    },
+    "token_missing": {
+      "job_data": {
+        "_disk_gb": 10,
+        "_mounts": [],
+        "_workspace": {
+          "v": 1,
+          "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+          "run": 3,
+          "origin": "https://chutes.ai"
+        }
+      },
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"},
+      "workspace": {
+        "v": 1,
+        "workspace_id": "3d9b6f2e-4c1a-4f8e-9b27-6a5c0e1d8f43",
+        "run": 3,
+        "error": "token_missing"
+      }
+    },
+    "unbound": {
+      "job_data": {"_disk_gb": 10, "_mounts": [], "prompt": "the job's input"},
+      "secrets": {"PYTHONDONTWRITEBYTECODE": "1", "SGLANG_DISABLE_CUDNN_CHECK": "1"}
+    }
+  },
+  "sdk_rules": [
+    "With job_data._workspace present, the answer must carry workspace with no error, and workspace.workspace_id and workspace.run must equal the binding's; anything else fails closed before user code.",
+    "A workspace object without a job_data._workspace binding fails closed.",
+    "A restricted launch (job_input instead of job_data) carrying a workspace object fails closed.",
+    "workspace.key and workspace.token are held in memory only: never os.environ, never a log line, never job output.",
+    "With neither job_data._workspace nor workspace, the job runs without a workspace."
+  ],
+  "routes": {
+    "key": {
+      "request": "POST /operator-cloud/workspaces/key {workspace_id, not_after}",
+      "answer": "{secret_id, created, verify_key}",
+      "codes": {
+        "403": "operator_cloud_not_enabled_for_account",
+        "409": ["custody_mode_conflict", "state_key_foreign"],
+        "410": "request_expired",
+        "422": ["request_deadline_too_far", "a non-canonical workspace_id (validation error)"],
+        "503": ["agent_state_key_unavailable", "agent_state_key_outcome_unknown"]
+      }
+    },
+    "run_token": {
+      "request": "POST /operator-cloud/workspaces/run-token {workspace_id, run, token}",
+      "answer": "{secret_id, created}",
+      "codes": {
+        "403": "operator_cloud_not_enabled_for_account",
+        "404": "workspace_not_found",
+        "409": ["custody_mode_conflict", "run_token_conflict"],
+        "422": [
+          "run_token_invalid (a token not in the token format; the value is never echoed)",
+          "a non-canonical workspace_id or a run outside 1..2147483647 (validation error)"
+        ],
+        "503": ["workspace_run_token_unavailable", "workspace_run_token_outcome_unknown"]
+      }
+    },
+    "flag": "operator_cloud_workspace_state_enabled (default off); off, neither route is mounted and a request is answered 404 Not Found",
+    "job_creation": {
+      "where": "POST /jobs/{chute_id}/{method} with job_args._workspace",
+      "codes": {
+        "400": [
+          "workspace_state_disabled",
+          "workspace_binding_invalid",
+          "workspace_requires_cpu_tee_chute",
+          "workspace_requires_external_egress",
+          "workspace_storage_mode_conflict"
+        ],
+        "404": ["workspace_not_found", "run_token_not_found"],
+        "409": "custody_mode_conflict"
+      }
+    }
+  }
+}

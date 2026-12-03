@@ -1,0 +1,38 @@
+{
+  "schema": "chutes.receipt-anchors.v1",
+  "environment": "vms",
+  "receipt_public_keys": [
+    {
+      "key_id": "585bd718ad90eb8b072ab2c1f7328126fff20f586a5ccd59ef1c4b4df9aa7f78",
+      "pem": "-----BEGIN PUBLIC KEY-----\nMCowBQYDK2VwAyEA5AlQhzuQxAcwfYRZL0/m4TxVo5UD02AJ1whk66mtN20=\n-----END PUBLIC KEY-----\n"
+    }
+  ],
+  "provenance_public_key": {
+    "spki_sha256": "c0062e5afa85be4aeb9ea223f18004c7ce40a75972ebba45b0de13f02ed985f1",
+    "pem_sha256": "1fb8d56153d8fad2ab5ea63f44536577d8be55241d7244d349e495a9a60f2fc2",
+    "pem": "-----BEGIN PUBLIC KEY-----\nMFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEfVDsJy3El8IPMJdwqwteRo0a/mLo\nIUIH3YXxO7lzFwCuKYyDrOYSKTxArPqY16lUXfEIWaqj5N6hFGSq4Ffecw==\n-----END PUBLIC KEY-----\n"
+  },
+  "l0_publisher_registry": {
+    "keys": [
+      {
+        "enabled": true,
+        "epoch": 1,
+        "key_id": "vms-site-20261027",
+        "not_after": "2027-10-27T00:59:05Z",
+        "not_before": "2026-10-27T00:59:05Z",
+        "public_key": "oZBG2p6AYgCt0zHoMY2FGGk7U3BOk4web6t1bcp0GWQ="
+      }
+    ],
+    "schema": "chutes.l0-publisher-keys",
+    "version": 1
+  },
+  "policy": {
+    "require_transparency": true,
+    "require_hardware_qualified": true,
+    "require_reproduced": true,
+    "require_active_release": false,
+    "accepted_advisory_ids": [],
+    "min_image_version": null,
+    "allow_dev_identity": false
+  }
+}

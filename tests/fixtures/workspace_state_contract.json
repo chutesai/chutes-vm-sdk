@@ -1,0 +1,1505 @@
+{
+  "contract": "chutes-workspace-state",
+  "scope": "The fixed protocol for POST /api/compute/workspace/v1/state and the job_args _workspace binding of a Deploy workspace (default tier, custody chutes_escrow: Chutes holds the workspace key). The website serves it; the SDK tests its workspace /state client against these examples. Every request, response and error example is exactly the canonical form: all fields present. 'defaults' lists the accepted shorter forms and their canonical form. URLs, signatures and digests are fixture values, not real objects.",
+  "path": "/api/compute/workspace/v1/state",
+  "method": "POST",
+  "protocol": 1,
+  "binding_key": "_workspace",
+  "token_prefix": "cww_",
+  "token_pattern": "^cww_[A-Za-z0-9_-]{43}$",
+  "object_prefix": "w1",
+  "object_names": {
+    "commit": "w1/<sid>/<seq:012d>/c",
+    "manifest": "w1/<sid>/<seq:012d>/m",
+    "part": "w1/<sid>/<seq:012d>/p<index:04d>"
+  },
+  "labels": {
+    "part": "chutes-workspace/v1/part",
+    "manifest": "chutes-workspace/v1/manifest",
+    "commit": "chutes-workspace/v1/commit"
+  },
+  "product": "deploy",
+  "custody": "chutes_escrow",
+  "ops": [
+    "describe",
+    "restored",
+    "begin",
+    "commit",
+    "abort",
+    "checkpoint_skipped",
+    "restore_failed",
+    "state_unavailable",
+    "poll"
+  ],
+  "limits": {
+    "poll_seconds": 60,
+    "poll_min_seconds": 30,
+    "poll_max_seconds": 600,
+    "checkpoint_seconds": 600,
+    "checkpoint_min_seconds": 300,
+    "checkpoint_max_seconds": 3600,
+    "record_bytes": 1048576,
+    "tag_bytes": 16,
+    "part_records": 256,
+    "part_max_bytes": 268439552,
+    "max_parts": 256,
+    "manifest_header_bytes": 101,
+    "manifest_min_bytes": 119,
+    "manifest_max_bytes": 65536,
+    "statement_max_bytes": 65536,
+    "max_bytes_cap": 10737418240,
+    "max_run": 2147483647
+  },
+  "error_status": {
+    "credential_ended": 401,
+    "head_mismatch": 409,
+    "restore_receipt_missing": 409,
+    "attempt_abandoned": 409,
+    "commit_refused": 409,
+    "state_too_large": 413,
+    "prune_pending": 429,
+    "rate_limited": 429,
+    "workspace_paused": 409
+  },
+  "binding": {
+    "valid": [
+      {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "https://vms.chutes.ai"
+      },
+      {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 1,
+        "origin": "http://127.0.0.1:4321"
+      }
+    ],
+    "job_args": [
+      {
+        "name": "deploy_job_run_2",
+        "value": {
+          "_disk_gb": 20,
+          "_workspace": {
+            "v": 1,
+            "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+            "run": 2,
+            "origin": "https://vms.chutes.ai"
+          }
+        }
+      }
+    ]
+  },
+  "exchanges": [
+    {
+      "name": "describe_genesis",
+      "note": "first_committed_at is null: the run starts from the image's /app/workspace",
+      "request": {
+        "protocol": 1,
+        "op": "describe",
+        "selftest": {
+          "passed": true,
+          "cryptography": "47.0.0"
+        }
+      },
+      "status": 200,
+      "response": {
+        "sid": "8e2f4a6c0b1d43e5a7c9e1f3b5d7a9c1",
+        "incarnation": 1,
+        "checkpoint_seconds": 600,
+        "head": null,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_with_head",
+      "note": "a Continue (run 2): restore this head or end before user code",
+      "request": {
+        "protocol": 1,
+        "op": "describe",
+        "selftest": {
+          "passed": true,
+          "cryptography": "47.0.0"
+        }
+      },
+      "status": 200,
+      "response": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "restored",
+      "request": {
+        "protocol": 1,
+        "op": "restored",
+        "seq": 2,
+        "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d"
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "begin_first_save",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": null,
+        "parent_statement_sha256": null,
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 3345792
+          }
+        ],
+        "manifest_bytes": 640,
+        "request_id": null,
+        "final": false
+      },
+      "status": 200,
+      "response": {
+        "seq": 1,
+        "expires_at": 1792001100,
+        "parts": [
+          {
+            "index": 0,
+            "url": "https://storage.googleapis.com/example-agent-state/w1/8e2f4a6c0b1d43e5a7c9e1f3b5d7a9c1/000000000001/p0000?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+            "headers": {
+              "x-goog-if-generation-match": "0",
+              "x-goog-content-length-range": "0,3345792"
+            }
+          }
+        ],
+        "m": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/8e2f4a6c0b1d43e5a7c9e1f3b5d7a9c1/000000000001/m?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,640"
+          }
+        },
+        "c": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/8e2f4a6c0b1d43e5a7c9e1f3b5d7a9c1/000000000001/c?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,65536"
+          }
+        },
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "begin_after_restore",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 200,
+      "response": {
+        "seq": 3,
+        "expires_at": 1792001100,
+        "parts": [
+          {
+            "index": 0,
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000003/p0000?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+            "headers": {
+              "x-goog-if-generation-match": "0",
+              "x-goog-content-length-range": "0,268439552"
+            }
+          },
+          {
+            "index": 1,
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000003/p0001?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+            "headers": {
+              "x-goog-if-generation-match": "0",
+              "x-goog-content-length-range": "0,2102200"
+            }
+          }
+        ],
+        "m": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000003/m?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,812"
+          }
+        },
+        "c": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000003/c?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,65536"
+          }
+        },
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "begin_final",
+      "note": "the run's one final attempt (stop signal or job end)",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": true
+      },
+      "status": 200,
+      "response": {
+        "seq": 4,
+        "expires_at": 1792001100,
+        "parts": [
+          {
+            "index": 0,
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000004/p0000?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+            "headers": {
+              "x-goog-if-generation-match": "0",
+              "x-goog-content-length-range": "0,2102200"
+            }
+          }
+        ],
+        "m": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000004/m?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,812"
+          }
+        },
+        "c": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000004/c?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,65536"
+          }
+        },
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "commit",
+      "request": {
+        "protocol": 1,
+        "op": "commit",
+        "seq": 3,
+        "c_generation": 1792000460123456
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "abort",
+      "request": {
+        "protocol": 1,
+        "op": "abort",
+        "seq": 3
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "checkpoint_skipped_space",
+      "request": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "insufficient_space",
+        "need_bytes": 4563402752,
+        "free_bytes": 1073741824,
+        "limit_bytes": null
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "checkpoint_skipped_too_large",
+      "request": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "too_large",
+        "need_bytes": 6442450944,
+        "free_bytes": null,
+        "limit_bytes": 5368709120
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "checkpoint_skipped_unreadable",
+      "request": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "unreadable_files",
+        "need_bytes": null,
+        "free_bytes": null,
+        "limit_bytes": null
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "restore_failed",
+      "request": {
+        "protocol": 1,
+        "op": "restore_failed",
+        "reason": "digest_mismatch"
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "restore_failed_transport",
+      "request": {
+        "protocol": 1,
+        "op": "restore_failed",
+        "reason": "transport"
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "state_unavailable_selftest",
+      "request": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "selftest_failed",
+        "selftest": {
+          "passed": false,
+          "cryptography": "47.0.0"
+        }
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "state_unavailable_key_missing",
+      "request": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "key_missing",
+        "selftest": null
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "state_unavailable_workspace_unusable",
+      "request": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "workspace_unusable",
+        "selftest": {
+          "passed": true,
+          "cryptography": "47.0.0"
+        }
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "poll_genesis",
+      "request": {
+        "protocol": 1,
+        "op": "poll",
+        "head_seq": null,
+        "checked_at": null
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "poll_idle",
+      "request": {
+        "protocol": 1,
+        "op": "poll",
+        "head_seq": 3,
+        "checked_at": 1792001700.5
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "poll_checkpoint_now",
+      "note": "the owner's Stop (or request_checkpoint) asks for one attempt now",
+      "request": {
+        "protocol": 1,
+        "op": "poll",
+        "head_seq": 3,
+        "checked_at": 1792001700.5
+      },
+      "status": 200,
+      "response": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": {
+          "request_id": "6a1f3c5e-7b9d-4e2f-8a0c-1e3f5a7b9c2d"
+        }
+      }
+    },
+    {
+      "name": "begin_checkpoint_now",
+      "note": "echoes checkpoint_now.request_id; allowed despite the begin interval",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 3,
+        "parent_statement_sha256": "0000000000000000000000000000000000000000000000000000000000000001",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": "6a1f3c5e-7b9d-4e2f-8a0c-1e3f5a7b9c2d",
+        "final": false
+      },
+      "status": 200,
+      "response": {
+        "seq": 5,
+        "expires_at": 1792001100,
+        "parts": [
+          {
+            "index": 0,
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000005/p0000?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+            "headers": {
+              "x-goog-if-generation-match": "0",
+              "x-goog-content-length-range": "0,2102200"
+            }
+          }
+        ],
+        "m": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000005/m?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,812"
+          }
+        },
+        "c": {
+          "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000005/c?X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T121000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host%3Bx-goog-content-length-range%3Bx-goog-if-generation-match&X-Goog-Signature=00",
+          "headers": {
+            "x-goog-if-generation-match": "0",
+            "x-goog-content-length-range": "0,65536"
+          }
+        },
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    }
+  ],
+  "errors": [
+    {
+      "name": "begin_stale_parent",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 409,
+      "response": {
+        "detail": "The checkpoint's parent is not this workspace's current save.",
+        "code": "head_mismatch",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "begin_before_restore",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 409,
+      "response": {
+        "detail": "Restore this workspace's save before saving again.",
+        "code": "restore_receipt_missing",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "begin_too_large",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 268439552
+          },
+          {
+            "index": 2,
+            "bytes": 268439552
+          },
+          {
+            "index": 3,
+            "bytes": 268439552
+          },
+          {
+            "index": 4,
+            "bytes": 268439552
+          },
+          {
+            "index": 5,
+            "bytes": 268439552
+          },
+          {
+            "index": 6,
+            "bytes": 268439552
+          },
+          {
+            "index": 7,
+            "bytes": 268439552
+          },
+          {
+            "index": 8,
+            "bytes": 268439552
+          },
+          {
+            "index": 9,
+            "bytes": 268439552
+          },
+          {
+            "index": 10,
+            "bytes": 268439552
+          },
+          {
+            "index": 11,
+            "bytes": 268439552
+          },
+          {
+            "index": 12,
+            "bytes": 268439552
+          },
+          {
+            "index": 13,
+            "bytes": 268439552
+          },
+          {
+            "index": 14,
+            "bytes": 268439552
+          },
+          {
+            "index": 15,
+            "bytes": 268439552
+          },
+          {
+            "index": 16,
+            "bytes": 268439552
+          },
+          {
+            "index": 17,
+            "bytes": 268439552
+          },
+          {
+            "index": 18,
+            "bytes": 268439552
+          },
+          {
+            "index": 19,
+            "bytes": 268439552
+          },
+          {
+            "index": 20,
+            "bytes": 268439552
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 413,
+      "response": {
+        "detail": "This checkpoint is larger than the workspace's save limit.",
+        "code": "state_too_large",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "begin_prune_pending",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 429,
+      "response": {
+        "detail": "Earlier save attempts are still being removed.",
+        "code": "prune_pending",
+        "retry_after": 960
+      }
+    },
+    {
+      "name": "begin_rate_limited",
+      "request": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      },
+      "status": 429,
+      "response": {
+        "detail": "Too many workspace state requests. Try again later.",
+        "code": "rate_limited",
+        "retry_after": 75
+      }
+    },
+    {
+      "name": "commit_abandoned",
+      "request": {
+        "protocol": 1,
+        "op": "commit",
+        "seq": 3,
+        "c_generation": 1792000460123456
+      },
+      "status": 409,
+      "response": {
+        "detail": "This save attempt was abandoned.",
+        "code": "attempt_abandoned",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "commit_refused",
+      "request": {
+        "protocol": 1,
+        "op": "commit",
+        "seq": 3,
+        "c_generation": 1792000460123456
+      },
+      "status": 409,
+      "response": {
+        "detail": "The commit statement did not verify.",
+        "code": "commit_refused",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "poll_ended",
+      "request": {
+        "protocol": 1,
+        "op": "poll",
+        "head_seq": 3,
+        "checked_at": null
+      },
+      "status": 401,
+      "response": {
+        "detail": "This workspace credential is not active.",
+        "code": "credential_ended",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "describe_paused",
+      "note": "a saved workspace whose head record is missing (store_inconsistent)",
+      "request": {
+        "protocol": 1,
+        "op": "describe",
+        "selftest": {
+          "passed": true,
+          "cryptography": "47.0.0"
+        }
+      },
+      "status": 409,
+      "response": {
+        "detail": "This workspace is paused. Its saved data is kept; retry or erase it.",
+        "code": "workspace_paused",
+        "retry_after": null
+      }
+    }
+  ],
+  "defaults": [
+    {
+      "name": "begin_without_final_or_request_id",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812
+      },
+      "canonical": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": 2,
+        "parent_statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 268439552
+          },
+          {
+            "index": 1,
+            "bytes": 2102200
+          }
+        ],
+        "manifest_bytes": 812,
+        "request_id": null,
+        "final": false
+      }
+    },
+    {
+      "name": "checkpoint_skipped_without_sizes",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "timeout"
+      },
+      "canonical": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "timeout",
+        "need_bytes": null,
+        "free_bytes": null,
+        "limit_bytes": null
+      }
+    },
+    {
+      "name": "state_unavailable_without_selftest",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "workspace_unusable"
+      },
+      "canonical": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "workspace_unusable",
+        "selftest": null
+      }
+    },
+    {
+      "name": "response_without_checkpoint_now",
+      "kind": "response",
+      "op": "poll",
+      "value": {
+        "next_poll_seconds": 60
+      },
+      "canonical": {
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "error_without_retry_after",
+      "kind": "error",
+      "op": null,
+      "value": {
+        "detail": "This workspace is paused. Its saved data is kept; retry or erase it.",
+        "code": "workspace_paused"
+      },
+      "canonical": {
+        "detail": "This workspace is paused. Its saved data is kept; retry or erase it.",
+        "code": "workspace_paused",
+        "retry_after": null
+      }
+    }
+  ],
+  "invalid": [
+    {
+      "name": "unknown_op",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "save"
+      }
+    },
+    {
+      "name": "protocol_2",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 2,
+        "op": "poll",
+        "head_seq": null,
+        "checked_at": null
+      }
+    },
+    {
+      "name": "extra_field",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "poll",
+        "head_seq": null,
+        "checked_at": null,
+        "reports": true
+      }
+    },
+    {
+      "name": "begin_final_not_boolean",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": null,
+        "parent_statement_sha256": null,
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 3345792
+          }
+        ],
+        "manifest_bytes": 640,
+        "request_id": null,
+        "final": 1
+      }
+    },
+    {
+      "name": "begin_final_text",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "begin",
+        "parent_seq": null,
+        "parent_statement_sha256": null,
+        "parts": [
+          {
+            "index": 0,
+            "bytes": 3345792
+          }
+        ],
+        "manifest_bytes": 640,
+        "request_id": null,
+        "final": "true"
+      }
+    },
+    {
+      "name": "skipped_backup_failed",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "backup_failed",
+        "need_bytes": null,
+        "free_bytes": null,
+        "limit_bytes": null
+      }
+    },
+    {
+      "name": "skipped_too_large_without_limit",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "too_large",
+        "need_bytes": 6442450944,
+        "free_bytes": null,
+        "limit_bytes": null
+      }
+    },
+    {
+      "name": "skipped_too_large_without_need",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "too_large",
+        "need_bytes": null,
+        "free_bytes": null,
+        "limit_bytes": 5368709120
+      }
+    },
+    {
+      "name": "skipped_space_without_sizes",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "checkpoint_skipped",
+        "reason": "insufficient_space",
+        "need_bytes": null,
+        "free_bytes": null,
+        "limit_bytes": null
+      }
+    },
+    {
+      "name": "restore_failed_import_failed",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "restore_failed",
+        "reason": "import_failed"
+      }
+    },
+    {
+      "name": "restore_failed_import_incomplete",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "restore_failed",
+        "reason": "import_incomplete"
+      }
+    },
+    {
+      "name": "state_unavailable_unknown_reason",
+      "kind": "request",
+      "op": null,
+      "value": {
+        "protocol": 1,
+        "op": "state_unavailable",
+        "reason": "disk_full",
+        "selftest": null
+      }
+    },
+    {
+      "name": "describe_without_workspace_id",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_without_max_bytes",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_max_bytes_above_cap",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 10737418241,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_workspace_id_uppercase",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3F1C2A9E-8B4D-4E6F-9A1B-2C3D4E5F6A7B",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_workspace_id_not_uuid4",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3f1c2a9e-8b4d-1e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_without_head",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 2,
+        "checkpoint_seconds": 600,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "describe_run_0",
+      "kind": "response",
+      "op": "describe",
+      "value": {
+        "sid": "c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f",
+        "incarnation": 0,
+        "checkpoint_seconds": 600,
+        "head": {
+          "seq": 2,
+          "statement_sha256": "5b1e9c3f7a2d4e6b8c0a1f3e5d7b9c2a4e6f8b0d1c3a5e7f9b2d4c6a8e0f1b3d",
+          "c": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/c?generation=1792000101234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000101234567
+          },
+          "m": {
+            "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/m?generation=1792000099876543&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+            "generation": 1792000099876543
+          },
+          "parts": [
+            {
+              "index": 0,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0000?generation=1792000041234567&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000041234567
+            },
+            {
+              "index": 1,
+              "url": "https://storage.googleapis.com/example-agent-state/w1/c4a6e8f0b2d44a6c8e0f2b4d6a8c0e2f/000000000002/p0001?generation=1792000098765432&X-Goog-Algorithm=GOOG4-RSA-SHA256&X-Goog-Credential=state-signer%40example-project.iam.gserviceaccount.com%2F20261015%2Fauto%2Fstorage%2Fgoog4_request&X-Goog-Date=20261015T120000Z&X-Goog-Expires=900&X-Goog-SignedHeaders=host&X-Goog-Signature=00",
+              "generation": 1792000098765432
+            }
+          ]
+        },
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "max_bytes": 5368709120,
+        "next_poll_seconds": 60,
+        "checkpoint_now": null
+      }
+    },
+    {
+      "name": "paused_with_retry_after",
+      "kind": "error",
+      "op": null,
+      "value": {
+        "detail": "This workspace is paused. Its saved data is kept; retry or erase it.",
+        "code": "workspace_paused",
+        "retry_after": 60
+      }
+    },
+    {
+      "name": "unknown_error_code",
+      "kind": "error",
+      "op": null,
+      "value": {
+        "detail": "Refused.",
+        "code": "workspace_erased",
+        "retry_after": null
+      }
+    },
+    {
+      "name": "binding_v2",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 2,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_run_bool",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": true,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_run_0",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 0,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_run_above_max",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2147483648,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_run_text",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": "2",
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_workspace_id_uppercase",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3F1C2A9E-8B4D-4E6F-9A1B-2C3D4E5F6A7B",
+        "run": 2,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_workspace_id_not_uuid4",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-1e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "https://vms.chutes.ai"
+      }
+    },
+    {
+      "name": "binding_origin_path",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "https://vms.chutes.ai/api"
+      }
+    },
+    {
+      "name": "binding_origin_plain_http",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "http://site.example"
+      }
+    },
+    {
+      "name": "binding_extra_field",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2,
+        "origin": "https://vms.chutes.ai",
+        "key": "cws1:"
+      }
+    },
+    {
+      "name": "binding_without_origin",
+      "kind": "binding",
+      "op": null,
+      "value": {
+        "v": 1,
+        "workspace_id": "3f1c2a9e-8b4d-4e6f-9a1b-2c3d4e5f6a7b",
+        "run": 2
+      }
+    }
+  ]
+}

@@ -1,0 +1,162 @@
+#!/usr/bin/env python
+
+import typer
+from typer.core import TyperGroup
+from chutes.entrypoint.api_key import create_api_key
+from chutes.entrypoint.deploy import deploy_chute
+from chutes.entrypoint.register import register
+from chutes.entrypoint.login import login
+from chutes.entrypoint.website_auth import auth_app
+from chutes.entrypoint.owner_trust import trust_app
+from chutes.entrypoint.endpoint import endpoint_app
+from chutes.entrypoint.export import export_deployment
+from chutes.entrypoint.build import build_image
+from chutes.entrypoint.report import report_invocation
+from chutes.entrypoint.run import run_chute
+from chutes.entrypoint.fingerprint import change_fingerprint
+from chutes.entrypoint.share import share_chute
+from chutes.entrypoint.warmup import warmup_chute
+from chutes.entrypoint.secret import create_secret
+from chutes.entrypoint.startup_logs import fetch_startup_logs
+from chutes.entrypoint.transfer_balance import transfer_balance
+from chutes.entrypoint.confidential import ATTEST_EPILOG, instance_ssh, instance_connect
+from chutes.entrypoint.jobs import jobs_app
+from chutes.entrypoint.vm import vm_app
+from chutes.entrypoint.custody import custody_app
+from chutes.entrypoint.private_storage import volumes_app, mounts_app
+from chutes.entrypoint.volume import volume_app
+from chutes.entrypoint.container_image import image_app
+from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
+
+# The commands a site's program client lists. Where the installation's site marker makes the site
+# its default profile, every other command and the ``--profile`` option are hidden from help (they
+# still work); without the marker everything is listed.
+SITE_COMMANDS = {"vms": ("auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container")}
+
+
+def _site_profile():
+    """The installation's default site (its site marker), or None, never raising."""
+    from chutes.entrypoint import website_auth
+
+    try:
+        return website_auth.default_profile()
+    except ValueError:
+        return None
+
+
+def _hide_profile_options(command) -> None:
+    for param in getattr(command, "params", ()):
+        if param.name == "profile":
+            param.hidden = True
+    for sub in getattr(command, "commands", {}).values():
+        _hide_profile_options(sub)
+
+
+def site_view(group, site) -> None:
+    """Hide, in ``group`` (the root command), what a client installed for ``site`` does not use."""
+    listed = SITE_COMMANDS.get(site)
+    if listed is None:
+        return
+    for name, command in group.commands.items():
+        if name not in listed:
+            command.hidden = True
+    _hide_profile_options(group)
+
+
+class SiteGroup(TyperGroup):
+    """The root command group: on a site's program client, only that site's commands are listed."""
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        site_view(self, _site_profile())
+
+
+# Never print local variables in a traceback: the owner-VM and volume states in a frame hold keys.
+# Some typer releases the setup.py floor allows default to showing them.
+app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False, cls=SiteGroup)
+app.add_typer(auth_app, name="auth")
+app.add_typer(trust_app, name="trust")
+app.add_typer(endpoint_app, name="endpoint")
+app.command(name="export")(export_deployment)
+
+app.command(name="register", help="Create an account with the chutes run platform!")(register)
+app.command(name="login", help="Login to the chutes platform via browser-based authentication.")(
+    login
+)
+app.command(help="Change your fingerprint!", no_args_is_help=True, name="refinger")(
+    change_fingerprint
+)
+app.command(help="Report an invocation!", no_args_is_help=True, name="report")(report_invocation)
+app.command(help="Run a chute!", no_args_is_help=True, name="run")(run_chute)
+app.command(help="Deploy a chute!", no_args_is_help=True, name="deploy")(deploy_chute)
+app.command(help="Build an image!", no_args_is_help=True, name="build")(build_image)
+app.command(help="Share a chute!", no_args_is_help=True, name="share")(share_chute)
+app.command(help="Warm up a chute!", no_args_is_help=True, name="warmup")(warmup_chute)
+app.command(
+    help="Fetch encrypted startup logs for a private chute.",
+    no_args_is_help=True,
+    name="startup-logs",
+)(fetch_startup_logs)
+app.command(
+    help="Transfer balance to another user.", no_args_is_help=True, name="transfer-balance"
+)(transfer_balance)
+app.command(
+    help="Verify a confidential instance using customer-approved trust inputs, then SSH into it.",
+    epilog=ATTEST_EPILOG,
+    no_args_is_help=False,
+    name="ssh",
+)(instance_ssh)
+app.command(
+    help="Check a container's machine and open a WireGuard tunnel to it.",
+    epilog=ATTEST_EPILOG,
+    no_args_is_help=False,
+    name="connect",
+)(instance_connect)
+
+# Jobs (one-off jobs + SSH/Jupyter rentals)
+app.add_typer(jobs_app, name="jobs")
+app.add_typer(
+    vm_app, name="vm", help="Owner VMs: unlock, key backups, Stop, Start, images and data volumes."
+)
+app.add_typer(custody_app, name="custody")
+# Container volumes on Google Cloud. ChuteFS storage volumes are `chutes chutefs-volumes`, with no
+# `volumes` alias, so the two are never confused.
+app.add_typer(volume_app, name="volume")
+app.add_typer(
+    volumes_app,
+    name="chutefs-volumes",
+    help="ChuteFS storage volumes, where the Chutes API enables them; container volumes are "
+    "`chutes volume`.",
+)
+app.add_typer(mounts_app, name="mounts")
+# Encrypted container images: upload, list, delete, keys, unlock.
+app.add_typer(image_app, name="image")
+# Container deployments: unlock the image or volume key a container waits for (owner-held keys).
+from chutes.entrypoint.container_unlock import container_app  # noqa: E402
+
+app.add_typer(container_app, name="container")
+
+# Chutes
+app.add_typer(chutes_app, name="chutes")
+
+# Images
+app.add_typer(images_app, name="images")
+
+# API Keys
+api_keys_app.command(
+    help="Create an API key for the chutes run platform!",
+    no_args_is_help=True,
+    name="create",
+)(create_api_key)
+app.add_typer(api_keys_app)
+
+# Secrets
+secrets_app.command(
+    help="Create a secret!",
+    no_args_is_help=True,
+    name="create",
+)(create_secret)
+app.add_typer(secrets_app)
+
+if __name__ == "__main__":
+    app()

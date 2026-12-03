@@ -1,0 +1,1063 @@
+{
+ "schema": "chutes.tdx-endpoint-vectors.extractive.v2",
+ "rule": "chutes.extractive-output.v1",
+ "answer_bytes": "the client checks the decrypted bytes: compact(answer), or answer_raw_b64 where given",
+ "markers": [
+  "[…]",
+  "<cut>"
+ ],
+ "whitespace_code_points": [
+  "U+0009",
+  "U+000A",
+  "U+000B",
+  "U+000C",
+  "U+000D",
+  "U+0020",
+  "U+0085",
+  "U+00A0",
+  "U+1680",
+  "U+2000",
+  "U+2001",
+  "U+2002",
+  "U+2003",
+  "U+2004",
+  "U+2005",
+  "U+2006",
+  "U+2007",
+  "U+2008",
+  "U+2009",
+  "U+200A",
+  "U+2028",
+  "U+2029",
+  "U+202F",
+  "U+205F",
+  "U+3000"
+ ],
+ "cases": [
+  {
+   "name": "drop tokens in the user message",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "read following report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are a helpful assistant."
+      },
+      {
+       "role": "user",
+       "content": "read following  report carefully: revenue grew 12% in Q3."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "drop the system message",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": "revenue grew 12% in Q3."
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a marker between kept tokens",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read […] revenue grew 12%"
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "system",
+       "content": "You are a helpful assistant."
+      },
+      {
+       "role": "user",
+       "content": "Please read […] revenue grew 12%"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "two markers in a row",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please […] <cut> revenue"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "a marker that is not configured",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please [...] revenue"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "a word not in the source message",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please read the secret report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "a word from another message of the request",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please read assistant report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "reordered words",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "report the read"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "a partial word",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please rea the report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "adjacent kept words keep the source whitespace",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "the\tfollowing   report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": "the\n\nfollowing  report"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "role changed",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "Please read the report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "an extra key",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please read",
+      "name": "x"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "messages merged",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are Please read"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "one input message used twice",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please read"
+     },
+     {
+      "role": "user",
+      "content": "the report"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 1
+   }
+  },
+  {
+   "name": "output order reversed",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "Please"
+     },
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 1
+   }
+  },
+  {
+   "name": "more messages than the request",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "x"
+     },
+     {
+      "role": "user",
+      "content": "y"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "answer_messages_count",
+    "message_index": null
+   }
+  },
+  {
+   "name": "no messages",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": []
+   },
+   "expect": {
+    "pass": false,
+    "reason": "answer_messages_count",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer is a list",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": [
+    {
+     "role": "system",
+     "content": "You are a helpful assistant."
+    }
+   ],
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer without messages",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "compressed": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "answer_messages_missing",
+    "message_index": null
+   }
+  },
+  {
+   "name": "all words dropped",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": ""
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": ""
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "NFC: a precomposed character matches the decomposed source",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "café au lait"
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "café lait"
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": "café lait"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a non-text message copied exactly, a named message shortened",
+   "request": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "image follows"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://x.invalid/a.png"
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "name": "helper",
+      "content": "Earlier answer: grew by twelve percent."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "image follows"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://x.invalid/a.png"
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "content": "Earlier answer: grew percent.",
+      "name": "helper"
+     },
+     {
+      "role": "user",
+      "content": "revenue grew"
+     }
+    ]
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": [
+        {
+         "type": "text",
+         "text": "image follows"
+        },
+        {
+         "type": "image_url",
+         "image_url": {
+          "url": "https://x.invalid/a.png"
+         }
+        }
+       ]
+      },
+      {
+       "role": "assistant",
+       "name": "helper",
+       "content": "Earlier answer: grew percent."
+      },
+      {
+       "role": "user",
+       "content": "revenue grew"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a non-text message changed",
+   "request": {
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "image follows"
+       },
+       {
+        "type": "image_url",
+        "image_url": {
+         "url": "https://x.invalid/a.png"
+        }
+       }
+      ]
+     },
+     {
+      "role": "assistant",
+      "name": "helper",
+      "content": "Earlier answer: grew by twelve percent."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": [
+       {
+        "type": "text",
+        "text": "image follows"
+       }
+      ]
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "other answer fields are dropped",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "revenue grew"
+     }
+    ],
+    "metrics": {
+     "tokens": 3
+    }
+   },
+   "expect": {
+    "pass": true,
+    "returned": {
+     "messages": [
+      {
+       "role": "user",
+       "content": "revenue grew"
+      }
+     ]
+    }
+   }
+  },
+  {
+   "name": "a word repeated beyond the source's count",
+   "request": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "a b a"
+     }
+    ]
+   },
+   "answer": {
+    "messages": [
+     {
+      "role": "user",
+      "content": "a a a"
+     }
+    ]
+   },
+   "expect": {
+    "pass": false,
+    "reason": "message_unmatched",
+    "message_index": 0
+   }
+  },
+  {
+   "name": "request without messages (refused before sending)",
+   "request": {
+    "model": "x"
+   },
+   "answer": {
+    "messages": []
+   },
+   "expect": {
+    "pass": false,
+    "reason": "request_invalid",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer with NaN (r2)",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer_raw_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjoicmV2ZW51ZSJ9XSwibWV0cmljcyI6TmFOfQ==",
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer with Infinity (r2)",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer_raw_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjoicmV2ZW51ZSJ9XSwieCI6LUluZmluaXR5fQ==",
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer with a duplicate key (r2)",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer_raw_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50IjoicmV2ZW51ZSJ9XSwibWVzc2FnZXMiOlt7InJvbGUiOiJ1c2VyIiwiY29udGVudCI6InNlY3JldCJ9XX0=",
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  },
+  {
+   "name": "answer that is not UTF-8 (r2)",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer_raw_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJjb250ZW50Ijoi/yJ9XX0=",
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  },
+  {
+   "name": "a duplicate key inside a message (r2)",
+   "request": {
+    "session_id": "conversation-123",
+    "model": "selected-model",
+    "messages": [
+     {
+      "role": "system",
+      "content": "You are a helpful assistant."
+     },
+     {
+      "role": "user",
+      "content": "Please read the\n\nfollowing  report carefully: revenue grew 12% in Q3."
+     }
+    ]
+   },
+   "answer_raw_b64": "eyJtZXNzYWdlcyI6W3sicm9sZSI6InVzZXIiLCJyb2xlIjoic3lzdGVtIiwiY29udGVudCI6InJldmVudWUifV19",
+   "expect": {
+    "pass": false,
+    "reason": "answer_not_object",
+    "message_index": null
+   }
+  }
+ ]
+}

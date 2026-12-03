@@ -1,0 +1,70 @@
+{
+  "contract": "chutes-workspace-format",
+  "scope": "Full-format known-answer vector of the workspace profile (labels chutes-workspace/v1/{part,manifest,commit}, objects w1/<sid>/<seq:012d>/, key value cws1:). key_hex, salt, sid and seq are fixed; plaintext is the zlib-compressed tar (base64); part, m and c are the objects a checkpoint writes for it (base64), named object_names; verify_key is the raw Ed25519 public key of HKDF-SHA256(key, no salt, 'chutes-workspace/v1/commit'), which the Chutes validator returns when it creates the workspace key. The construction is the agent profile's; only the labels, key prefix and object prefix differ. chutes/workspace/envelope.py embeds the same vector for its start-up self-test, and the website checks it too.",
+  "profile": "workspace",
+  "labels": {
+    "part": "chutes-workspace/v1/part",
+    "manifest": "chutes-workspace/v1/manifest",
+    "commit": "chutes-workspace/v1/commit"
+  },
+  "key_hex": "a0a1a2a3a4a5a6a7a8a9aaabacadaeafb0b1b2b3b4b5b6b7b8b9babbbcbdbebf",
+  "key_value": "cws1:oKGio6SlpqeoqaqrrK2ur7CxsrO0tba3uLm6u7y9vr8=",
+  "salt": "c0c1c2c3c4c5c6c7c8c9cacbcccdcecfd0d1d2d3d4d5d6d7d8d9dadbdcdddedf",
+  "sid": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+  "seq": 1,
+  "m_generation": 1792000000000101,
+  "p_generation": 1792000000000102,
+  "plaintext": "eJzt1V2OwiAUBeA+uwo2MBZaKOvBkRkbK20A47h7kTQ20Uz8SamT6fleaPpyCYd7ObR26zr1qfMsGRpISuNKb9f4zURRlZL3/6WsREZEui0N9s4rG0pOUesPOlzyXyuv0lyCmL8Qj+fPqGQU+U9hyH+jm6Zd+h8/eo1zqBXnv+fPi6v8WfjOyCSZzDz/mDr5su2OKNJp62rntfHkci8W794hpDT0f6O8duM3f9bPfymfmP8lFaH/i3QjaTDz/r96/+OJf6hvVZvxzv3u/L/JX/IqvP9sisdp5vk3tdm6vDv6TWtS1Xih/0vBQv/ne2fzVW36/ZUpNjfz/AEAAAAAAAAAAAAAAOB/OQHVHpBb",
+  "body": {
+    "tar_sha256": "dd8ca32c3ed4cf0db0706276cc260978c0f889563cc1f96b98a4ce166f236df5",
+    "tar_bytes": 10240,
+    "restore_space_bytes": 34,
+    "workspace": {
+      "files": 1,
+      "bytes": 34,
+      "special": 0
+    },
+    "incarnation": 1,
+    "created_at": 1792000000
+  },
+  "members": [
+    "workspace",
+    "workspace/data",
+    "workspace/hello.txt",
+    "workspace/latest",
+    "workspace/data/hello-again.txt",
+    "links/python"
+  ],
+  "verify_key": "de5d104628628d9e63cbf79835a7e7e8fa001c7514de241f3e876940e439af9a",
+  "part": "KWCJRYHlP99MPPzjx9qWnjZpliK50H3ssXTSMcuwRNGAwGsh6sXIyc0AAyYNUWFvccEAoD5GGV8JLxGnj2CNJ2Y46m6w4fdyTYAvoghFuG1Dk6A7jkXxUveNoHjBmnr0yUFcudAgFpCRfilJ0TLO52+OdoQX34NtBDzowjJwZ63ZIiPgOx1k2OXzjnYNQa7cuBJVvoarClL/RnpaE0vHJUcuJzzVd4P6B8aJsKdwIC1uN+qXl8SwRfiF420UkFeXOQROJIqwHBAzGxVg+8PnfWX8g7JK0WmoJQXXAh15V4hVsZE97LX+nycsc2py3hHOYJv0EvkEZ38AFhNxWB1ZcJzm8b9134SG5qTmMc6DzJhc7ZionfK36cpGwMXBrg==",
+  "m": "Q0FTMQEPHi08S1ppeIeWpbTD0uHwAAAAAAAAAAHAwcLDxMXGx8jJysvMzc7P0NHS09TV1tfY2drb3N3e3wAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAADrm/E8RDQ+3YAFvaF872EDZoQj+BiZtN+frB2L7tunRi3ebkvAtVPhluiNZ9oHDCH3rUdBDBuA9qlGmRlhapwma5WHXfAljzVZhuiUIxmTTqqUSdK5eAyqKXZJwjgmjN8Gx3yaK/vmlcV7OeiPKkL527F/ddvsSmtaJmOme2mnC+kBt+MpNkAikRasRBTOgCwTUUQu7KWLk7jzWl78Q+xmVRKSW30f059c/doNouTvuJJHgOnjyetKwLvngwlW2jsKUlM7xizdylGAwRmZRfilpmaqh9Eo0XVaApS0n2/FRQhwSoxespM1DUfLuGryDH4SnxelRxLsxvJwOnFHnghb+eJ2ap8G+nZjUW4OFDxMuqm/OUKhr62VSjYpv49BrwsIMH+s7nf2QfxXRbKOVbIILYNkFdI6nYW8W9k9vtnEPlLpb3S0J+xxVmkJKcB0vqvjotZwLEyJvG3zv/iviKHkPN/fEJ7wl/STx5jSTZDkbdd//g24ToP1aZZm4v8=",
+  "c": "eyJzaWduYXR1cmUiOiIwRjhPRGkxeDNERkh1aVVKWm5nTVYyWkpGZW95Q21fZHZjdWJncTVVTVJ4cTdLMWZxNVB4MHN5RjRMM1dQYjRjRDdqX2JDSHBHQjQ3X0JuUGZ4MTRCUT09Iiwic3RhdGVtZW50Ijp7ImNyZWF0ZWRfYXQiOjE3OTIwMDAwMDAsImluY2FybmF0aW9uIjoxLCJtYW5pZmVzdCI6eyJieXRlcyI6NDgyLCJnZW5lcmF0aW9uIjoxNzkyMDAwMDAwMDAwMTAxLCJzaGEyNTYiOiI0ODllNGI2ZjBiOTA2OGJlY2Y0ZmZjNzk2NTU3NThmNzVkMzEzOGNhMjYxODU0Y2I5YWIyZDUwMTFmNDEzNmVjIn0sInBhcmVudF9zZXEiOm51bGwsInBhcmVudF9zdGF0ZW1lbnRfc2hhMjU2IjpudWxsLCJwYXJ0cyI6W3siYnl0ZXMiOjI4NiwiZ2VuZXJhdGlvbiI6MTc5MjAwMDAwMDAwMDEwMiwiaW5kZXgiOjAsInNoYTI1NiI6IjZhNDI1ODBmZjcwMTA5NmI5MzQ2YWQ0ODgwODVkMjkwNmJlYjlhZmMxMjdjMzY0NDcwMzA4ODcyODE0ZjI0MDkifV0sInNlcSI6MSwic2lkIjoiMGYxZTJkM2M0YjVhNjk3ODg3OTZhNWI0YzNkMmUxZjAiLCJ2IjoxfX0=",
+  "statement_sha256": "4ff0d642c8f65c9edec92527ef0b5bb98c3cbfbfdff7aeb41bd6b0c28dd03350",
+  "object_names": {
+    "p0000": "w1/0f1e2d3c4b5a69788796a5b4c3d2e1f0/000000000001/p0000",
+    "m": "w1/0f1e2d3c4b5a69788796a5b4c3d2e1f0/000000000001/m",
+    "c": "w1/0f1e2d3c4b5a69788796a5b4c3d2e1f0/000000000001/c"
+  },
+  "statement": {
+    "created_at": 1792000000,
+    "incarnation": 1,
+    "manifest": {
+      "bytes": 482,
+      "generation": 1792000000000101,
+      "sha256": "489e4b6f0b9068becf4ffc79655758f75d3138ca261854cb9ab2d5011f4136ec"
+    },
+    "parent_seq": null,
+    "parent_statement_sha256": null,
+    "parts": [
+      {
+        "bytes": 286,
+        "generation": 1792000000000102,
+        "index": 0,
+        "sha256": "6a42580ff701096b9346ad488085d2906beb9afc127c364470308872814f2409"
+      }
+    ],
+    "seq": 1,
+    "sid": "0f1e2d3c4b5a69788796a5b4c3d2e1f0",
+    "v": 1
+  }
+}

@@ -1,0 +1,20 @@
+# The Chutes runtime bundle (/chutes). Build it with make-bundle.py, which writes the context
+# (this recipe, lock.json, the runtime wheel, debian.sources and packages.txt from lock.json) and
+# runs buildah, podman or docker with --build-arg DEBIAN_IMAGE=<lock.json debian.image>.
+#
+# Stage "build" is the digest-pinned Debian 13 image with build tools from the snapshot it was
+# made from; build.py fetches every other input by URL and refuses any digest that differs from
+# lock.json. The final stage holds only the outputs: chutes-runtime.tar, its sha256 and
+# MANIFEST.json. Nothing here runs on a customer image.
+ARG DEBIAN_IMAGE
+FROM ${DEBIAN_IMAGE} AS build
+COPY debian.sources /etc/apt/sources.list.d/debian.sources
+COPY packages.txt /recipe/packages.txt
+RUN apt-get -o Acquire::Check-Valid-Until=false update \
+    && DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends $(cat /recipe/packages.txt) \
+    && rm -rf /var/lib/apt/lists/*
+COPY . /recipe
+RUN python3 -I /recipe/build.py --recipe /recipe --work /work --output /out
+
+FROM scratch
+COPY --from=build /out/ /

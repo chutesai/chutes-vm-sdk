@@ -90,9 +90,10 @@ class DocumentRefused(ValueError):
     """A measurement document did not verify: ``code`` is one of ``document_too_large``,
     ``document_signature_invalid``, ``document_invalid`` or ``document_image_mismatch``."""
 
-    def __init__(self, code: str):
+    def __init__(self, code: str, detail: str = ""):
         self.code = code
-        super().__init__(code)
+        self.detail = detail
+        super().__init__(f"{code}: {detail}" if detail else code)
 
 
 class AdmissionUnavailable(RuntimeError):
@@ -399,8 +400,12 @@ def _entry_ok(entry) -> bool:
 def parse_document(raw, signature_b64, public_raw: bytes, image_sha256: str) -> list:
     """A measurement document's checks, in order: size; the Ed25519 signature over the exact
     bytes (nothing is parsed before it passes); strict JSON of exactly ``{type, image_sha256,
-    accept}``; the fields and 1..32 entries of either form; ``image_sha256`` the endpoint's.
-    Returns the entries or raises :class:`DocumentRefused`."""
+    accept}``; the fields and 1..32 entries of either form, none with an all-zero ``rtmr2``;
+    ``image_sha256`` the endpoint's. Returns the entries or raises :class:`DocumentRefused`.
+
+    An all-zero RTMR2 means no boot loader measurement reached it: systemd-stub 255 measures into
+    the vTPM only, so a command line it takes from a boot entry, or a file it reads from the ESP,
+    is covered by no TDX register. Such a document pins nothing the image boots."""
     from cryptography.exceptions import InvalidSignature
     from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PublicKey
 
@@ -431,6 +436,12 @@ def parse_document(raw, signature_b64, public_raw: bytes, image_sha256: str) -> 
         or not all(_entry_ok(entry) for entry in entries)
     ):
         raise DocumentRefused("document_invalid")
+    if any(entry["rtmr2"] == ZERO_REGISTER for entry in entries):
+        raise DocumentRefused(
+            "document_invalid",
+            "an entry's rtmr2 is all zero: no boot loader measurement reached it "
+            "(systemd-stub 257 or later measures into RTMR2)",
+        )
     if value["image_sha256"] != image_sha256:
         raise DocumentRefused("document_image_mismatch")
     return entries
@@ -789,7 +800,7 @@ async def evaluate(
             checks.append(_sub(f"document {number}", True, f"{len(entries)} entries"))
         except DocumentRefused as exc:
             parsed_documents.append(None)
-            checks.append(_sub(f"document {number}", False, exc.code))
+            checks.append(_sub(f"document {number}", False, str(exc)))
     unverified = [name for name in ("quote", "binding") if rows[name]["status"] != "pass"]
     if all(entries is None for entries in parsed_documents):
         # Decided here, from the listing and the trust file alone.

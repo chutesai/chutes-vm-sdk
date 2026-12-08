@@ -481,6 +481,26 @@ def test_measurements_add_checks_the_document_first(site, tmp_path):
     assert base64.b64decode(body["document_b64"]) == raw and body["signature_b64"] == signature
 
 
+def test_measurements_add_refuses_an_all_zero_rtmr2(site, tmp_path):
+    """A document with an all-zero RTMR2 (systemd-stub 255) is refused here, before any upload."""
+    _uploaded(site)
+    site.store.body["archive_sha256"] = VECTORS["measurements.json"]["image_sha256"]
+    raw, signature = document([exact_entry(rtmr2=vm_verify.ZERO_REGISTER)])
+    (tmp_path / "m.json").write_bytes(raw)
+    (tmp_path / "m.json.sig").write_text(signature)
+    outcome = run(
+        "vm",
+        "measurements",
+        "add",
+        IMAGE_ID,
+        str(tmp_path / "m.json"),
+        str(tmp_path / "m.json.sig"),
+    )
+    assert outcome.exit_code == 2 and "vm_measurement_document_invalid" in outcome.output
+    assert "rtmr2 is all zero" in outcome.output
+    assert calls(site, "vm-endpoint-images/measurements-add") == []
+
+
 def test_measurements_add_refuses_a_document_for_another_image(site, tmp_path):
     _uploaded(site)
     raw, signature = document([exact_entry()])

@@ -20,6 +20,7 @@ from tests.test_confidential_placement_identity import (
     _discovery,
     _identity,
     _status,
+    unchecked_wg_answer,
 )
 
 # Captured at import, before any Harness replaces the module attribute with its stub.
@@ -56,6 +57,9 @@ def _guest(request):
 
 def _run(monkeypatch, tmp_path, name):
     harness = Harness(monkeypatch, tmp_path, guest=_guest)
+    # The client refuses this /wg/peer answer before printing or writing any of it
+    # (test_connect_wireguard_answer); here the console's own inertness is tested on its values.
+    unchecked_wg_answer(monkeypatch)
     out = io.StringIO()
     monkeypatch.setattr(
         confidential, "console", Console(file=out, width=4000, color_system=None, emoji=False)

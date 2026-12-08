@@ -21,7 +21,7 @@ from chutes.endpoint.client import _http_error  # noqa: E402
 from chutes.entrypoint import cpu_e2e, owner_vm_firmware  # noqa: E402
 from vm_endpoint_support import FIXTURES, VECTORS, FakeResponse  # noqa: E402
 
-SHA256SUMS_DIGEST = "bb3a819834757b12ce00eadfa22df64f3613fa32527b80284a86146cd59b301d"
+SHA256SUMS_DIGEST = "342eab976fc841df56694e03f1fdb09010a31481e0c50cc121697a8585d2a5f8"
 
 
 def test_the_fixture_copies_are_the_contract_vectors():

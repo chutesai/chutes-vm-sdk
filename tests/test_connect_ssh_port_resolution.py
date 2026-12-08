@@ -11,7 +11,7 @@ import typer
 from rich.console import Console
 
 from chutes.entrypoint import confidential
-from tests.test_confidential_placement_identity import Harness
+from tests.test_confidential_placement_identity import Harness, unchecked_wg_answer
 from tests.test_confidential_placement_identity import _discovery as _connect_discovery
 
 _MANIFEST = "/trusted/user/manifest.json"
@@ -140,6 +140,9 @@ def test_connect_hint_is_shell_quoted_and_printed_without_markup(monkeypatch, tm
     harness = Harness(
         monkeypatch, tmp_path, discovery=_connect_discovery(ssh_port=2202), guest=guest
     )
+    # The answer check refuses this overlay address (test_connect_wireguard_answer); the hint's
+    # own quoting is tested on it here.
+    unchecked_wg_answer(monkeypatch)
     out = io.StringIO()
     monkeypatch.setattr(confidential, "console", Console(file=out, width=4000, color_system=None))
     result = harness.run("connect")

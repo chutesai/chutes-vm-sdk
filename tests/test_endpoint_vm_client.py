@@ -369,6 +369,31 @@ def test_documents_for_another_image_are_unsigned(site, verifiers):
     assert failed(exc) == ("endpoint_vm_measurements_unsigned", ["measurements"])
 
 
+def test_an_all_zero_rtmr2_document_is_refused_even_when_the_quote_matches(site, verifiers):
+    """systemd-stub 255 leaves RTMR2 all zero: a document with such an entry pins no command line
+    and is invalid, so a VM whose quote matches it is still unsigned."""
+    zero = vm_verify.ZERO_REGISTER
+    vm = Vm()
+    vm.quote_options["registers"] = {**REGISTERS, "rtmr2": zero}
+    validator = VmValidator([vm], documents=[document([exact_entry(rtmr2=zero)])])
+    client = make_client(site, validator)
+    with pytest.raises(EndpointVerificationFailed) as exc:
+        client.call("/v1/compress", BODY)
+    assert failed(exc) == ("endpoint_vm_measurements_unsigned", ["measurements"])
+    row = next(row for row in exc.value.rows if row["row"] == "measurements")
+    assert row["checks"][0]["status"] == "fail"
+    assert row["checks"][0]["detail"].startswith("document_invalid: an entry's rtmr2 is all zero")
+
+
+def test_one_all_zero_rtmr2_entry_refuses_the_whole_document(site, verifiers):
+    """The good entry beside it does not rescue the document."""
+    entries = [exact_entry(), follow_entry(rtmr2=vm_verify.ZERO_REGISTER)]
+    validator = VmValidator([Vm()], documents=[document(entries)])
+    with pytest.raises(EndpointVerificationFailed) as exc:
+        make_client(site, validator).call("/v1/compress", BODY)
+    assert failed(exc) == ("endpoint_vm_measurements_unsigned", ["measurements"])
+
+
 def test_an_invalid_first_document_is_skipped_and_named(site, verifiers):
     good = document([exact_entry()])
     bad = (good[0] + b" ", good[1])

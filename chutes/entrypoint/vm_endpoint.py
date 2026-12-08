@@ -677,7 +677,7 @@ def add_measurements(
         raise VmEndpointRefusal(
             f"vm_measurement_{exc.code}",
             f"the document does not verify for image {image_id} under its measurement key "
-            f"{image['measurement_key_sha256']} ({exc.code})",
+            f"{image['measurement_key_sha256']} ({exc})",
         ) from None
     answer = store.call(
         "measurements-add",

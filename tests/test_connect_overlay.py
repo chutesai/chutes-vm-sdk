@@ -11,18 +11,19 @@ import pytest
 import chutes.entrypoint.confidential as c
 import chutes.entrypoint.website_auth as auth
 from runtime_statement_support import (  # noqa: F401 - attest_fixture registers "attest"
+    WG_SERVER_KEY,
     Site,
     attest_fixture,
 )
 from test_connect_profile_ssh_key import PEER, STATUS, Guest
 
-CONF = """[Interface]
+CONF = f"""[Interface]
 PrivateKey = client-priv-existing
 Address = 10.66.0.7/32
 MTU = 1280
 
 [Peer]
-PublicKey = server-pub
+PublicKey = {WG_SERVER_KEY}
 Endpoint = 198.51.100.7:51820
 AllowedIPs = 10.66.0.0/24
 PersistentKeepalive = 25
@@ -47,7 +48,7 @@ class OverlayGuest(Guest):
         if request.url.path == "/wg/peer":
             self.peers.append(json.loads(request.content)["client_pubkey"])
             body = {
-                "server_pubkey": "server-pub",
+                "server_pubkey": WG_SERVER_KEY,
                 "listen_port": 51820,
                 "overlay_server_ip": "10.66.0.1",
                 "overlay_client_ip": self.client_ip,

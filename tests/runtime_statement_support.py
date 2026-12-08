@@ -39,6 +39,8 @@ JOB_B = str(uuid5(UUID(OWNER), REVIEW_B))
 CHUTE_ID = "22222222-2222-4222-8222-222222222222"
 CHUTE_VERSION = "33333333-3333-4333-8333-333333333333"
 DIGEST = "sha256:" + "d" * 64
+# The guest's WireGuard public key in /wg/peer answers (base64 of 32 bytes, as the client checks).
+WG_SERVER_KEY = base64.b64encode(b"s" * 32).decode()
 CODE = "c" * 64
 IMAGE_SHA256 = "87ad2bcf9ceb32a6c3ef71d8b54735c31b01b679e0b38fe098bdcbb81d5818ce"
 MEASUREMENT_NAME = "cpu-gcp-snp-milan-1.14.0+deploy-4vcpu"
@@ -1273,7 +1275,7 @@ class Site:
             return httpx.Response(
                 200,
                 json={
-                    "server_pubkey": "server-pub",
+                    "server_pubkey": WG_SERVER_KEY,
                     "listen_port": 51820,
                     "overlay_server_ip": "10.66.0.1",
                     "overlay_client_ip": "10.66.0.2",

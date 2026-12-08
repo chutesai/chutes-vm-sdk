@@ -2002,6 +2002,98 @@ def _wgquick(conf_path: "Path", action: str, use_sudo: bool) -> int:
     return subprocess.run(full).returncode  # nosec B603 - fixed argv, no shell
 
 
+class WireGuardAnswerRefused(RuntimeError):
+    """The guest's /wg/peer answer holds a value this client does not write into the wg-quick
+    file (which ``--sudo`` runs as root); nothing is written."""
+
+
+# The /wg/peer fields that reach the tunnel file, the known_hosts file or the ssh command line.
+WG_ANSWER_FIELDS = (
+    "server_pubkey",
+    "listen_port",
+    "overlay_server_ip",
+    "overlay_client_ip",
+    "overlay_cidr",
+)
+# RFC 1918. The tunnel file gives the client a /32, so the overlay is IPv4.
+_WG_PRIVATE_NETWORKS = tuple(
+    ipaddress.IPv4Network(network) for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")
+)
+
+
+def _wg_port_ok(value) -> bool:
+    return type(value) is int and 1 <= value <= 65535
+
+
+def _wg_peer_answer(wg, wg_port: Optional[int]) -> dict:
+    """The guest's /wg/peer answer, checked before any of it is written or used: no field holds a
+    control character or line break; ``server_pubkey`` is a WireGuard key (canonical base64 of 32
+    bytes); ``listen_port`` (and ``--wg-port``, which replaces it) an integer from 1 to 65535;
+    ``overlay_cidr`` an IPv4 network in canonical CIDR form inside RFC 1918; ``overlay_client_ip``
+    and ``overlay_server_ip`` canonical IPv4 addresses in it. Returns those fields, the port the
+    file uses as ``listen_port``; else :class:`WireGuardAnswerRefused`."""
+    import base64
+    import binascii
+    import unicodedata
+
+    def refuse(what: str):
+        return WireGuardAnswerRefused(
+            f"the guest's /wg/peer answer was refused and no tunnel file was written: {what}"
+        )
+
+    if not isinstance(wg, dict):
+        raise refuse("it is not a JSON object")
+    for name in WG_ANSWER_FIELDS:
+        if name not in wg:
+            raise refuse(f"it has no {name}")
+        value = wg[name]
+        if isinstance(value, str) and any(
+            unicodedata.category(char)[0] == "C" or unicodedata.category(char) in ("Zl", "Zp")
+            for char in value
+        ):
+            raise refuse(f"{name} contains a control character or line break")
+    key = wg["server_pubkey"]
+    try:
+        raw = base64.b64decode(key, validate=True) if isinstance(key, str) else b""
+    except (binascii.Error, ValueError):
+        raw = b""
+    if len(raw) != 32 or base64.b64encode(raw).decode("ascii") != key:
+        raise refuse("server_pubkey is not a WireGuard public key (base64 of 32 bytes)")
+    if not _wg_port_ok(wg["listen_port"]):
+        raise refuse("listen_port is not an integer from 1 to 65535")
+    if wg_port is not None and not _wg_port_ok(wg_port):
+        raise refuse("the WireGuard port is not an integer from 1 to 65535")
+    cidr = wg["overlay_cidr"]
+    try:
+        network = ipaddress.IPv4Network(cidr, strict=True) if isinstance(cidr, str) else None
+    except ValueError:
+        network = None
+    if network is None or str(network) != cidr:
+        raise refuse("overlay_cidr is not an IPv4 network in CIDR form (such as 10.66.0.0/24)")
+    if not any(network.subnet_of(private) for private in _WG_PRIVATE_NETWORKS):
+        raise refuse(
+            f"overlay_cidr {network} is not a private prefix "
+            "(10.0.0.0/8, 172.16.0.0/12 or 192.168.0.0/16)"
+        )
+    for name in ("overlay_client_ip", "overlay_server_ip"):
+        value = wg[name]
+        try:
+            address = ipaddress.IPv4Address(value) if isinstance(value, str) else None
+        except ValueError:
+            address = None
+        if address is None or str(address) != value:
+            raise refuse(f"{name} is not an IPv4 address")
+        if address not in network:
+            raise refuse(f"{name} {address} is not in overlay_cidr {network}")
+    return {
+        "server_pubkey": key,
+        "listen_port": wg_port or wg["listen_port"],
+        "overlay_server_ip": wg["overlay_server_ip"],
+        "overlay_client_ip": wg["overlay_client_ip"],
+        "overlay_cidr": cidr,
+    }
+
+
 def _establish_wg_tunnel(
     resolved_host: str,
     provision_port: int,
@@ -2057,11 +2149,14 @@ def _establish_wg_tunnel(
         if resp.status_code != 200:
             raise RuntimeError(f"/wg/peer {resp.status_code}: {resp.text.strip()}")
         wg = resp.json()
+        # Every value written below is checked first: the file runs under `sudo wg-quick`, which
+        # also runs any PostUp line a value could smuggle in.
+        answer = _wg_peer_answer(wg, wg_port)
         if overlay is not None and wg.get("overlay") != overlay:
             raise OverlayRefused(f"The guest did not grant an SSH-only ({overlay}) peer.")
         if existing is not None and (
-            wg.get("overlay_client_ip") != existing["address"]
-            or wg.get("server_pubkey") != existing["server_pubkey"]
+            answer["overlay_client_ip"] != existing["address"]
+            or answer["server_pubkey"] != existing["server_pubkey"]
         ):
             raise RuntimeError(
                 "The guest answered the refresh with another peer or key; the tunnel is not "
@@ -2074,19 +2169,19 @@ def _establish_wg_tunnel(
             if status_resp.status_code == 200
             else []
         )
-    server_pub = wg["server_pubkey"]
-    listen_port = wg_port or wg["listen_port"]
+    server_pub = answer["server_pubkey"]
+    listen_port = answer["listen_port"]
     # MTU 1280: WireGuard adds 80 bytes and paths below 1500 (a GCP VPC is 1460) drop full-size
     # encapsulated packets; the MTU also caps the client's advertised TCP MSS.
     conf = (
         "[Interface]\n"
         f"PrivateKey = {client_priv}\n"
-        f"Address = {wg['overlay_client_ip']}/32\n"
+        f"Address = {answer['overlay_client_ip']}/32\n"
         f"MTU = {_WG_CLIENT_MTU}\n\n"
         "[Peer]\n"
         f"PublicKey = {server_pub}\n"
         f"Endpoint = {resolved_host}:{listen_port}\n"
-        f"AllowedIPs = {wg['overlay_cidr']}\n"
+        f"AllowedIPs = {answer['overlay_cidr']}\n"
         "PersistentKeepalive = 25\n"
     )
     if existing is None:
@@ -2103,9 +2198,9 @@ def _establish_wg_tunnel(
     return {
         "server_pub": server_pub,
         "listen_port": listen_port,
-        "overlay_server_ip": wg["overlay_server_ip"],
-        "overlay_client_ip": wg["overlay_client_ip"],
-        "overlay_cidr": wg["overlay_cidr"],
+        "overlay_server_ip": answer["overlay_server_ip"],
+        "overlay_client_ip": answer["overlay_client_ip"],
+        "overlay_cidr": answer["overlay_cidr"],
         "host_keys": host_keys,
         "conf_path": conf_path,
     }

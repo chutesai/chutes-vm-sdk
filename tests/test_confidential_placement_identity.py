@@ -19,7 +19,11 @@ from chutes.util.placement_identity import (
     identity_mismatches,
     project_statement_identity,
 )
-from runtime_statement_support import Site, attest_fixture  # noqa: F401 - the "attest" fixture
+from runtime_statement_support import (  # noqa: F401 - the "attest" fixture
+    WG_SERVER_KEY,
+    Site,
+    attest_fixture,
+)
 
 API = "https://api.example"
 # The real client, captured once: every Harness wraps this, never an earlier Harness's wrapper.
@@ -169,7 +173,7 @@ class Harness:
             return httpx.Response(
                 200,
                 json={
-                    "server_pubkey": "server-pub",
+                    "server_pubkey": WG_SERVER_KEY,
                     "listen_port": 51820,
                     "overlay_server_ip": "10.66.0.1",
                     "overlay_client_ip": "10.66.0.2",
@@ -199,6 +203,18 @@ class Harness:
             *extra,
         ]
         return CliRunner().invoke(app, args)
+
+
+def unchecked_wg_answer(monkeypatch):
+    """Pass the guest's /wg/peer answer through without ``_wg_peer_answer``: the tests of the
+    console's and the ssh hint's own quoting feed them overlay addresses and keys that the answer
+    check refuses (test_connect_wireguard_answer)."""
+
+    def unchecked(wg, wg_port):
+        answer = {name: wg[name] for name in confidential.WG_ANSWER_FIELDS}
+        return {**answer, "listen_port": wg_port or wg["listen_port"]}
+
+    monkeypatch.setattr(confidential, "_wg_peer_answer", unchecked)
 
 
 def test_a_receipt_with_b_token_same_key_is_refused(monkeypatch, tmp_path):

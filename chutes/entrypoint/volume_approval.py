@@ -1234,9 +1234,13 @@ def approve_waiting(profile: str, item: dict, *, confirm: Callable, echo: Callab
 
 # A measured guest naming volume-custody/v1 in its status capabilities states, in its tokened
 # /provision/status, the volume its placement opened: member_volume null or exactly
-# MEMBER_VOLUME_KEYS (kid and the approval fields set exactly for chutes_vault).
+# MEMBER_VOLUME_KEYS (kid and the approval fields set exactly for chutes_vault). One that also names
+# volume-custody/v2 states member_volume_approval_key: the approval key the key service's signed
+# release named for a chutes_vault volume (the key sealed into the volume), null otherwise.
 VOLUME_CUSTODY_CAPABILITY = "volume-custody/v1"
+VOLUME_APPROVAL_KEY_CAPABILITY = "volume-custody/v2"
 MEMBER_VOLUME = "member_volume"
+MEMBER_VOLUME_APPROVAL_KEY = "member_volume_approval_key"
 MEMBER_VOLUME_KEYS = frozenset(
     {"storage_uuid", "custody", "initialized", "kid", "approval_sha256", "approval_sequence"}
 )
@@ -1264,6 +1268,10 @@ MACHINE_OTHER_KID = (
 MACHINE_OTHER_APPROVAL = (
     "The machine opened volume {name} under approval {sequence}, but that approval's document "
     "differs from your approval {sequence} on the site. " + STOP
+)
+MACHINE_OTHER_APPROVAL_KEY = (
+    "The machine opened volume {name} with a key the key service released under another approval "
+    "key than yours. " + STOP
 )
 MACHINE_OTHER_VOLUME = (
     "The machine opened volume {name}, not volume {expected} attached to this job. Do not use "
@@ -1306,6 +1314,41 @@ def valid_member_volume(value) -> bool:
     )
 
 
+def _owner_approval_key(profile: str, volume_id: str, view: Optional[dict]) -> Optional[str]:
+    """The approval key this computer knows the volume was made for: its own approval key, else
+    the approval key of a creation receipt verified under the pinned service key (kept on this
+    computer, else the site's view); None when it knows neither."""
+    from chutes.entrypoint import container_image as ci
+
+    try:
+        record = load_record(profile)
+    except VolumeRefusal:
+        record = None
+    if record is not None:
+        return record["approval_key"]
+    try:
+        key, kid = pinned(profile)
+    except VolumeRefusal:
+        return None
+    receipts = []
+    try:
+        path = _receipt_path(profile, volume_id)
+        if os.path.lexists(path):
+            receipts.append(json.loads(ci._read_private(path, MAX_RECEIPT_BYTES * 2, "volume_receipt_invalid")))
+    except (ValueError, OSError, ci.ImageRefusal):
+        pass
+    if view is not None:
+        receipts.append(view.get("key_receipt"))
+    for receipt in receipts:
+        try:
+            document = creation_receipt(receipt, key)
+        except ApprovalInvalid:
+            continue
+        if document["kid"] == kid and document["volume_id"] == volume_id:
+            return document["approval_key"]
+    return None
+
+
 def _site_volumes(profile: str) -> Optional[list]:
     """The site's views of the account's volumes (best effort: None when it does not say)."""
     try:
@@ -1334,7 +1377,8 @@ def machine_volume_lines(
     attested channel): the lines to print, or :class:`MachineVolumeRefusal` before any key push or
     tunnel. The machine must have opened the job's attached volume with the site's custody, and
     ``chutes_vault`` (required when the site or a verified creation receipt says Chutes-managed)
-    with the pinned service's kid and, when known, the current approval's sha256."""
+    with the pinned service's kid, when known the current approval's sha256 and, from a machine
+    that states it (``volume-custody/v2``), the owner's approval key."""
     capabilities = status.get("capabilities") if isinstance(status, dict) else None
     if not isinstance(capabilities, list) or VOLUME_CUSTODY_CAPABILITY not in capabilities:
         return [NO_CUSTODY_STATEMENT]
@@ -1342,6 +1386,17 @@ def machine_volume_lines(
         raise MachineVolumeRefusal(MACHINE_INVALID)
     member = status[MEMBER_VOLUME]
     if member is not None and not valid_member_volume(member):
+        raise MachineVolumeRefusal(MACHINE_INVALID)
+    states_key = VOLUME_APPROVAL_KEY_CAPABILITY in capabilities
+    stated_key = status.get(MEMBER_VOLUME_APPROVAL_KEY)
+    if states_key and (
+        MEMBER_VOLUME_APPROVAL_KEY not in status
+        or (
+            stated_key is not None
+            if member is None or member["custody"] != broker.VAULT_CUSTODY
+            else not (isinstance(stated_key, str) and _APPROVAL_KEY.fullmatch(stated_key))
+        )
+    ):
         raise MachineVolumeRefusal(MACHINE_INVALID)
     views = (site_volumes(profile) if profile else None) or []
     attached = [
@@ -1387,4 +1442,14 @@ def machine_volume_lines(
         if expected_sha256 is not None and expected_sha256 != member["approval_sha256"]:
             raise MachineVolumeRefusal(MACHINE_OTHER_APPROVAL.format(name=name, sequence=sequence))
         detail = f"; key service kid {member['kid']}, approval {sequence}"
+        if states_key:
+            owner_key = _owner_approval_key(profile, volume_id, view) if profile else None
+            if owner_key is not None and owner_key != stated_key:
+                raise MachineVolumeRefusal(MACHINE_OTHER_APPROVAL_KEY.format(name=name))
+            detail += (
+                ", your approval key"
+                if owner_key is not None
+                else f"; approval key {stated_key}, not checked here: this computer keeps no "
+                "approval key or receipt for this volume"
+            )
     return [f"Volume {name}: {MACHINE_LABELS[custody]} (stated by the verified machine{detail})"]

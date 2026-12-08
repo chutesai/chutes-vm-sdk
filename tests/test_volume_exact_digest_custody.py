@@ -476,13 +476,22 @@ def _member(custody="chutes_vault", **changes):
     return value
 
 
-def _status(member=None, *, capable=True, absent=False):
+def _status(member=None, *, capable=True, absent=False, approval_key=...):
+    """The guest's tokened status; ``approval_key`` given (a key or None), a ``volume-custody/v2``
+    guest's, which also states the approval key the key service's release named."""
     status = {"provisioned": True, "capabilities": ["gateway-peer/v1"]}
     if capable:
         status["capabilities"].append(va.VOLUME_CUSTODY_CAPABILITY)
     if not absent:
         status["member_volume"] = member
+    if approval_key is not ...:
+        status["capabilities"].append(va.VOLUME_APPROVAL_KEY_CAPABILITY)
+        status["member_volume_approval_key"] = approval_key
     return status
+
+
+OWNER_KEY = VECTORS["phrase"]["approval_key"]
+STRANGER_KEY = _raw(ed25519.Ed25519PrivateKey.generate())
 
 
 def _attached(view, job=JOB):
@@ -576,6 +585,64 @@ def test_another_kid_or_approval_is_refused(machine):
     )
 
 
+def test_a_machine_stating_the_owner_s_approval_key_is_named_so(machine):
+    member = _member(approval_sha256=machine["approval_sha256"])
+    assert _lines(_status(member, approval_key=OWNER_KEY)) == [
+        f"Volume data-1: Chutes-managed key (stated by the verified machine; key service kid "
+        f"{va.KEY_VAULT_KID}, approval 1, your approval key)"
+    ]
+
+
+def test_a_release_under_another_approval_key_is_refused(machine):
+    """A key released for another approval key than the owner's (a volume bound to a blob the
+    owner never saw) stops Connect before any key push or tunnel."""
+    member = _member(approval_sha256=machine["approval_sha256"])
+    with pytest.raises(va.MachineVolumeRefusal) as refused:
+        _lines(_status(member, approval_key=STRANGER_KEY))
+    assert str(refused.value) == (
+        "The machine opened volume data-1 with a key the key service released under another "
+        "approval key than yours. Do not use this volume: stop this deployment."
+    )
+
+
+def test_the_owner_s_key_comes_from_a_verified_receipt_without_a_key_record(
+    machine, vault, keystore
+):
+    va.key_line(PROFILE, broker.validate_volume(vault.volume, "get"))  # keeps the receipt
+    keystore.unlink()  # this computer keeps no approval key
+    member = _member(approval_sha256=machine["approval_sha256"])
+    assert _lines(_status(member, approval_key=OWNER_KEY))[0].endswith(
+        "approval 1, your approval key)"
+    )
+    with pytest.raises(va.MachineVolumeRefusal, match="another approval key"):
+        _lines(_status(member, approval_key=STRANGER_KEY))
+    # Neither a key nor a receipt it can verify: the stated key is shown, not checked.
+    (keystore.parent / va.RECEIPTS_DIR / f"{VOLUME}.json").unlink()
+    machine["views"] = [dict(machine["views"][0], key_receipt=None)]
+    assert _lines(_status(member, approval_key=STRANGER_KEY))[0].endswith(
+        f"approval 1; approval key {STRANGER_KEY}, not checked here: this computer keeps no "
+        "approval key or receipt for this volume)"
+    )
+
+
+@pytest.mark.parametrize(
+    "status",
+    [
+        _status(_member(), approval_key=None),
+        _status(_member(), approval_key="short"),
+        _status(_member("owner"), approval_key=OWNER_KEY),
+        _status(None, approval_key=OWNER_KEY),
+        {
+            "capabilities": [va.VOLUME_CUSTODY_CAPABILITY, va.VOLUME_APPROVAL_KEY_CAPABILITY],
+            "member_volume": _member(),
+        },
+    ],
+)
+def test_a_malformed_approval_key_statement_is_refused(machine, status):
+    with pytest.raises(va.MachineVolumeRefusal, match="not valid"):
+        _lines(status)
+
+
 def test_another_volume_than_the_job_s_is_refused(machine, vault):
     with pytest.raises(va.MachineVolumeRefusal) as refused:
         _lines(_status(_member("chutes_escrow", storage_uuid=OTHER_VOLUME)))
@@ -660,15 +727,18 @@ from test_connect_profile_ssh_key import PEER, PUSH, STATUS, Guest  # noqa: E402
 
 
 class CustodyGuest(Guest):
-    def __init__(self, site, member, *, capable=True, **kwargs):
+    def __init__(self, site, member, *, capable=True, approval_key=..., **kwargs):
         super().__init__(site, **kwargs)
-        self.member, self.capable = member, capable
+        self.member, self.capable, self.approval_key = member, capable, approval_key
 
     def status(self):
         body = super().status()
         if self.capable:
             body["capabilities"] = [va.VOLUME_CUSTODY_CAPABILITY]
             body["member_volume"] = copy.deepcopy(self.member)
+            if self.approval_key is not ...:
+                body["capabilities"].append(va.VOLUME_APPROVAL_KEY_CAPABILITY)
+                body["member_volume_approval_key"] = self.approval_key
         return body
 
 
@@ -719,6 +789,18 @@ def test_connect_names_the_machine_s_volume_and_connects(connect):
     ) in outcome.output.splitlines()
     assert connect.requests[:4] == [STATUS, PUSH, STATUS, PEER]
     assert ("volumes/list", {}) in connect.broker_calls
+
+
+def test_connect_refuses_a_release_under_another_approval_key(connect, monkeypatch):
+    # This computer keeps the owner's approval key.
+    monkeypatch.setattr(
+        va, "load_record", lambda profile: {"approval_key": OWNER_KEY, "owner_id": None}
+    )
+    guest = CustodyGuest(connect, _member(), approval_key=STRANGER_KEY)
+    outcome = connect.run("connect")
+    assert outcome.exit_code == 2, outcome.output
+    assert "released under another approval key than yours" in " ".join(outcome.output.split())
+    assert connect.requests == [STATUS] and guest.pushed == []
 
 
 def test_connect_with_no_key_push_checks_before_anything_else(connect):

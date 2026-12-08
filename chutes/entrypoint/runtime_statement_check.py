@@ -147,6 +147,35 @@ IMAGE_SCHEME = "ocicrypt-jwe/v1"
 PURPOSE = "purpose"
 PURPOSE_IMAGE_KEY = "image-key"
 # Checking an encrypted image's runtime statement needs chutes-attest 0.7.1 or later.
+# chutes-runtime-events/v1 (attested container identity): an image whose signed manifest names
+# ``runtime_events`` records its agent-ready, guest-ops, placement, key-release and teardown events
+# in the runtime register (TDX RTMR3, Google Cloud SEV-SNP the vTPM's PCR15; bare-metal SEV-SNP keeps
+# the log under the signed statement only). chutes-attest 0.9.0 replays the log in its hardware
+# rows (``runtime_events``, ``runtime_events_placement``); an older one cannot.
+RUNTIME_EVENTS_PROTOCOL = "chutes-runtime-events/v1"
+RUNTIME_EVENTS_ATTEST_MIN_VERSION = (0, 9, 0)
+RUNTIME_EVENTS_SUBCHECKS = ("runtime_events", "runtime_events_placement")
+# The client floor: True once every image line the site offers records runtime events; from then
+# on an image without them is refused (no downgrade). False until that line is out.
+REQUIRE_RUNTIME_EVENTS = False
+RUNTIME_EVENTS_ATTEST_LINE = (
+    "This job's image records runtime events (chutes-runtime-events/v1), and the installed "
+    "chutes-attest cannot check them (chutes-attest 0.9.0 or later). Install the current "
+    "program client; refusing to connect."
+)
+RUNTIME_EVENTS_REQUIRED_LINE = (
+    "This job's image records no runtime events, and this client requires them; refusing to "
+    "connect."
+)
+RUNTIME_EVENTS_LINE = (
+    "Runtime events: the machine's runtime register replays to its log ({count} events this "
+    "boot); no operator login was granted in the guest this boot; this placement was recorded "
+    "before any key{earlier}."
+)
+RUNTIME_EVENTS_REPORT_DATA_LINE = (
+    "Runtime events: {count} events this boot, signed by the attested agent and bound into this "
+    "report (bare-metal SEV-SNP has no runtime register); no operator login is recorded."
+)
 IMAGE_ATTEST_MIN_VERSION = (0, 7, 1)
 IMAGE_ATTEST_LINE = (
     "This job runs an encrypted image, and the installed chutes-attest cannot check an encrypted "
@@ -1228,7 +1257,7 @@ async def _tdx_hardware_rows(bundle, identity, document, manifest, now, done):
         _sub(name, False, "chutes-attest returned no such sub-check")
         for name in TDX_REQUIRED_HARDWARE_CHECKS
         if name not in present
-    ]
+    ] + _runtime_events_missing_subs(manifest, present)
     sub = library + missing + [
         _sub(
             "gcp_tdx_owner_rule",
@@ -1449,6 +1478,7 @@ async def gcp_snp_hardware_row(bundle, manifest, gcp_identity, now, done):
             now=int(now.timestamp()),
         )
         sub = _check_rows(checks)
+        sub += _runtime_events_missing_subs(manifest, {row["name"] for row in sub})
         failed = [row["name"] for row in sub if row["status"] != "pass"]
         roots = dict(roots or {})
         passed = bool(sub) and not failed and roots == REQUIRED_ROOTS
@@ -1477,6 +1507,7 @@ async def bm_hardware_row(bundle, manifest, file_tee, now, done):
             now=int(now.timestamp()),
         )
         sub = _check_rows(checks)
+        sub += _runtime_events_missing_subs(manifest, {row["name"] for row in sub})
         failed = [row["name"] for row in sub if row["status"] != "pass"]
         roots = dict(roots or {})
         detail = "trust roots: " + (
@@ -1865,6 +1896,7 @@ async def evaluate(evidence, context, *, now):
             pins.get(IMAGE_ENCRYPTION),
             expected_key_state(context),
         ),
+        *_recorded_placement_subs(statement, pins, loaded_manifest),
     ]
     workload_problems = [item["name"] for item in workload_checks if item["status"] == "fail"]
     done(
@@ -2664,6 +2696,7 @@ async def evaluate_bare_metal(evidence, context, *, now):
             pins.get(IMAGE_ENCRYPTION),
             expected_key_state(context),
         ),
+        *_recorded_placement_subs(statement, pins, loaded_manifest),
     ]
     workload_problems = [item["name"] for item in workload_checks if item["status"] == "fail"]
     done(
@@ -2812,6 +2845,158 @@ def _verified_root(evidence, pins) -> bool:
     )
 
 
+def manifest_runtime_events(manifest_bytes) -> bool:
+    """Whether the signed manifest's document names ``runtime_events`` (read from its bytes, so an
+    older chutes-attest that ignores the block cannot hide it)."""
+    try:
+        document = json.loads(manifest_bytes)
+    except (TypeError, ValueError):
+        return False
+    return isinstance(document, dict) and document.get("runtime_events") is not None
+
+
+def attest_reads_runtime_events() -> bool:
+    """The installed chutes-attest replays runtime events: its protocol module, the statement's
+    ``runtime_events`` field and the manifest's block."""
+    try:
+        import chutes_attest.runtime_events  # noqa: F401
+        from chutes_attest.manifest import MeasurementManifest
+        from chutes_attest.statement import RuntimeStatementV1
+    except ImportError:
+        return False
+    return (
+        "runtime_events" in RuntimeStatementV1.model_fields
+        and "runtime_events" in MeasurementManifest.model_fields
+    )
+
+
+def runtime_events_problem(manifest_bytes) -> Optional[str]:
+    """Before any connection: a manifest naming runtime events needs a chutes-attest that replays
+    them; under :data:`REQUIRE_RUNTIME_EVENTS` a manifest without them is refused."""
+    if manifest_runtime_events(manifest_bytes):
+        return None if attest_reads_runtime_events() else RUNTIME_EVENTS_ATTEST_LINE
+    return RUNTIME_EVENTS_REQUIRED_LINE if REQUIRE_RUNTIME_EVENTS else None
+
+
+def _require_runtime_events_reader(manifest_bytes) -> None:
+    problem = runtime_events_problem(manifest_bytes)
+    if problem is not None:
+        typer.echo(problem, err=True)
+        raise typer.Exit(code=1)
+
+
+def _runtime_events_missing_subs(manifest, present) -> list:
+    """Failing sub-checks for the runtime-events rows a manifest naming runtime events requires
+    and chutes-attest did not return."""
+    if getattr(manifest, "runtime_events", None) is None:
+        return []
+    return [
+        _sub(name, False, "chutes-attest returned no such sub-check")
+        for name in RUNTIME_EVENTS_SUBCHECKS
+        if name not in present
+    ]
+
+
+def recorded_placement(statement, manifest):
+    """The open placement of the statement's verified runtime event log (``State.current``), or
+    None when the manifest names no runtime events. Raises when the log does not read."""
+    if getattr(manifest, "runtime_events", None) is None:
+        return None
+    from chutes_attest import runtime_events as rt
+    from chutes_attest import runtime_verifier
+
+    log = getattr(statement, "runtime_events", None)
+    if log is None:
+        raise ValueError("the statement carries no runtime event log")
+    register, baseline = runtime_verifier.runtime_events_register(manifest)
+    events = rt.parse_log(
+        log.model_dump(mode="json", by_alias=True), register=register, baseline=baseline
+    )
+    state = rt.evaluate(events, agent_spki_sha256=statement.keys.agent_spki_sha256)
+    return state
+
+
+def _recorded_placement_subs(statement, pins, manifest) -> list:
+    """The ``workload`` row's ``recorded_placement`` sub-check: the placement the machine recorded
+    in its runtime register before any key names the trust file's owner, job, image digest and
+    code hash. None without runtime events (no sub-check)."""
+    try:
+        state = recorded_placement(statement, manifest)
+    except Exception as exc:  # noqa: BLE001 - an unreadable log fails the sub-check
+        return [_sub("recorded_placement", False, f"the runtime event log: {_reason(exc)}")]
+    if state is None:
+        return []
+    current = state.current or {}
+    differs = [
+        name
+        for name, pinned in (
+            ("owner", pins["owner"]),
+            ("job_id", pins["job_id"]),
+            ("container_manifest_digest", pins["container_manifest_digest"]),
+            ("code_sha256", pins["code_sha256"]),
+        )
+        if current.get(name) != pinned
+    ]
+    return [
+        _sub(
+            "recorded_placement",
+            bool(current) and not differs,
+            "the placement recorded in the runtime register before any key is your trust "
+            "file's (owner, job, image digest, code hash)"
+            if current and not differs
+            else (
+                "the runtime register records no open placement"
+                if not current
+                else "the recorded placement differs in " + ", ".join(differs)
+            ),
+        )
+    ]
+
+
+def runtime_events_line(evidence, manifest_bytes) -> Optional[str]:
+    """The pass line about runtime events, or None for an image that records none (the client
+    floor :data:`REQUIRE_RUNTIME_EVENTS` refuses such an image once the line is out)."""
+    statement = evidence.get("statement") if isinstance(evidence, dict) else None
+    log = statement.get("runtime_events") if isinstance(statement, dict) else None
+    if not manifest_runtime_events(manifest_bytes) or not isinstance(log, dict):
+        return None
+    events = log.get("events") or []
+    if log.get("register") == "report-data":
+        return RUNTIME_EVENTS_REPORT_DATA_LINE.format(count=len(events))
+    placements = sum(1 for item in events if str(item.get("label", "")).endswith("/placement"))
+    earlier = placements - 1
+    return RUNTIME_EVENTS_LINE.format(
+        count=len(events),
+        earlier=(
+            f"; {earlier} earlier placement(s) on this machine this boot" if earlier > 0 else ""
+        ),
+    )
+
+
+def _runtime_events_line(evidence, manifest_bytes) -> None:
+    line = runtime_events_line(evidence, manifest_bytes)
+    if line is not None:
+        typer.echo(line)
+
+
+def direct_recorded_placement(result, manifest_bytes) -> Optional[dict]:
+    """After a direct (manifest) verification: the open placement of the quoted runtime event
+    log prefix (``VerificationResult.runtime_events``), or None when the manifest names no runtime
+    events or the platform has no register (bare-metal SEV-SNP). Raises when a manifest naming them
+    produced no passing ``runtime_events`` row."""
+    if not manifest_runtime_events(manifest_bytes):
+        return None
+    row = result.check("runtime_events") if hasattr(result, "check") else None
+    if row is None or not row.passed:
+        raise ValueError("the verification returned no passing runtime_events row")
+    if getattr(row, "skipped", False):
+        return None
+    summary = getattr(result, "runtime_events", None)
+    if not isinstance(summary, dict):
+        raise ValueError("the verification returned no runtime events summary")
+    return summary.get("placement") or {}
+
+
 def _require_image_reader(pins) -> None:
     """A trust file pinned to an encrypted image needs a chutes-attest that reads
     ``workload.image_encryption``, at least 0.7.1; an older one is refused before the fetch."""
@@ -2909,6 +3094,7 @@ def check_or_exit(
         _refuse(f"The runtime statement check cannot run: {exc}.")
     _require_root_reader(context["owner_trust"])
     _require_image_reader(context["owner_trust"])
+    _require_runtime_events_reader(manifest_bytes)
     try:
         # A just-started Google Cloud machine's first answers are asked again.
         evidence = fetch_while_starting(
@@ -2942,6 +3128,7 @@ def check_or_exit(
     if root:
         typer.echo(ROOT_LINE)
     _image_line(context)
+    _runtime_events_line(evidence, manifest_bytes)
     if tee_type == "tdx":
         typer.echo(PROVIDER_LINE_TDX)
     if DEV_STATEMENT_FLAGS[0] in evidence["statement"]["posture"]["dev_flags"]:
@@ -3020,6 +3207,7 @@ def check_bare_metal_or_exit(
         _refuse(f"The runtime statement check cannot run: {exc}.")
     _require_root_reader(context["owner_trust"])
     _require_image_reader(context["owner_trust"])
+    _require_runtime_events_reader(manifest_bytes)
     try:
         evidence = _fetch(fetch_runtime_evidence, context)
     except RuntimeEvidenceUnavailable as exc:
@@ -3069,6 +3257,7 @@ def check_bare_metal_or_exit(
     if root:
         typer.echo(ROOT_LINE)
     _image_line(context)
+    _runtime_events_line(evidence, manifest_bytes)
     if DEV_STATEMENT_FLAGS[0] in evidence["statement"]["posture"]["dev_flags"]:
         typer.echo(ALLOWANCE_LINE)
     if dev_build_accepted(rows):

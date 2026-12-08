@@ -73,6 +73,50 @@ def _verify(job_id: str, paths: dict, response: dict, timeout: float):
     return target, result
 
 
+def _trust_expectation(trust) -> dict:
+    """What the trust file saved at review says the placement runs: the account, the job, the
+    image digest and the code hash."""
+    value = trust.value
+    workload = value["workload"]
+    return {
+        "owner": value["owner"],
+        "job_id": value["review"]["job_id"],
+        "container_manifest_digest": workload["container_manifest_digest"],
+        "code_sha256": workload["code_sha256"],
+    }
+
+
+def _require_recorded_placement(result, manifest_path, config_id, volume_id, expected) -> None:
+    """chutes-runtime-events/v1: on an image whose manifest names runtime events, the placement
+    the machine's register recorded before any key (the quoted log prefix) is the one the key is
+    for: this config and volume, and the trust file's account, job, image digest and code hash.
+    The website names the config; the register decides. Bare-metal SEV-SNP has no register: no
+    recorded placement is checked there (``direct_recorded_placement`` answers None)."""
+    from chutes.entrypoint import runtime_statement_check as check
+    from chutes.entrypoint.confidential import _read_manifest_bytes
+
+    try:
+        manifest_bytes = _read_manifest_bytes(manifest_path)
+    except (OSError, TypeError, ValueError):
+        raise UnlockRefusal(
+            "manifest_unreadable", "the verified measurement manifest could not be read again"
+        ) from None
+    try:
+        recorded = check.direct_recorded_placement(result, manifest_bytes)
+    except ValueError as exc:
+        raise UnlockRefusal("runtime_events_unverified", str(exc)) from None
+    if recorded is None:
+        return
+    volumes = {item.get("id") for item in recorded.get("volumes") or [] if isinstance(item, dict)}
+    differs = [name for name, value in expected.items() if recorded.get(name) != value]
+    if recorded.get("config_id") != config_id or volume_id not in volumes or differs:
+        raise UnlockRefusal(
+            "placement_mismatch",
+            "the machine's runtime register records another placement than the one this key is "
+            "for",
+        )
+
+
 def send_key(
     context, host: str, port: int, config_id: str, storage_uuid: str, key: bytes, timeout: float
 ) -> str:
@@ -157,6 +201,9 @@ def unlock(
             raise UnlockRefusal("placement_unnamed", "the website names no waiting placement")
         if connection.get("storage_uuid") not in (None, volume["id"]):
             raise UnlockRefusal("volume_mismatch", "the waiting placement names another volume")
+        _require_recorded_placement(
+            result, target["manifest_path"], config_id, volume["id"], _trust_expectation(trust)
+        )
         _, _, pinned_ssl_context, _, _ = c._require_verifier()
         context = pinned_ssl_context(result.pinned_cert_pem)
         return send_key(

@@ -1224,6 +1224,15 @@ def _verify_or_exit(
         if problem is not None:
             err_console.print(f"[red]{_console_text(problem)}[/red]\n{_ATTEST_HELP}")
             raise typer.Exit(code=2)
+    # chutes-runtime-events/v1: a manifest naming runtime events needs a chutes-attest that replays
+    # them (an older one would ignore the block); under the client floor an image without them is
+    # refused. Before any connection.
+    from chutes.entrypoint import runtime_statement_check as _statement_check
+
+    problem = _statement_check.runtime_events_problem(manifest_bytes)
+    if problem is not None:
+        err_console.print(f"[red]{_console_text(problem)}[/red]\n{_ATTEST_HELP}")
+        raise typer.Exit(code=2)
     # Discovery may already have run; this still precedes every connection to the instance.
     gcp_tdx = _gcp_identity_split(loaded_manifest, expected_gcp_identity)
     model_a_kwargs = _model_a_identity_inputs(
@@ -1301,6 +1310,13 @@ def _verify_or_exit(
             )
         )
         raise typer.Exit(code=1)
+    try:
+        # A manifest naming runtime events: the quote's register replayed to a log prefix with no
+        # operator login (row runtime_events); a verifier that returned no such row refuses.
+        _statement_check.direct_recorded_placement(result, manifest_bytes)
+    except ValueError as exc:
+        err_console.print(f"[red]{_console_text(exc)}; refusing to connect[/red]")
+        raise typer.Exit(code=1) from None
     if model_a_kwargs:
         _model_a_identity_names_or_exit(result, expected_server_id)
     if statement_inputs is not None:

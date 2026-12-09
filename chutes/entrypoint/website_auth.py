@@ -379,6 +379,10 @@ _TRUST_PATHS = ("trust", "trust-saved")
 # Capabilities a website network's requests also name: pool-receipt-log/v1 reads a bare-metal pool
 # answer's receipt-log rows (owner_trust.POOL_ANSWER_LOG); the vms site requires it.
 POOL_RECEIPT_LOG_CAPABILITY = "pool-receipt-log/v1"
+# catalog-transparency/v1: the website serves the signed catalog with its public Rekor entry (the
+# envelope's ``transparency`` member), and this client then refuses a catalog without a valid one
+# (verified_catalog, catalog_transparency). It is named for a site once that site serves the member.
+CATALOG_TRANSPARENCY_CAPABILITY = "catalog-transparency/v1"
 NETWORK_CAPABILITIES = {"vms": (POOL_RECEIPT_LOG_CAPABILITY,)}
 
 
@@ -793,8 +797,11 @@ def catalog_entry(envelope, selector, *, profile, public_key, now=None):
 def verified_catalog(envelope, *, profile, public_key, now=None):
     """The signed catalog, verified once: the envelope's signature under the configured publisher key,
     then the schema, environment, audience, a lifetime of at most seven days that includes
-    ``now``, at most 256 entries, and the catalog itself active. Returns the catalog."""
-    if not isinstance(envelope, dict) or set(envelope) != {"payload", "signature"}:
+    ``now``, at most 256 entries, and the catalog itself active; then its public Rekor entry (the
+    envelope's ``transparency`` member, :func:`_check_transparency`) when the website serves one,
+    and always for a profile this client names ``catalog-transparency/v1`` to. Returns the
+    catalog."""
+    if not isinstance(envelope, dict) or set(envelope) - {"transparency"} != {"payload", "signature"}:
         raise ValueError("Published connection references are unavailable.")
     raw, signature = _decode(envelope["payload"]), _decode(envelope["signature"])
     verify_signature(raw, signature, public_key)
@@ -814,7 +821,34 @@ def verified_catalog(envelope, *, profile, public_key, now=None):
     ):
         raise ValueError("Published connection references are expired or for another environment.")
     _require_active_reference(catalog)
+    if "transparency" in envelope or CATALOG_TRANSPARENCY_CAPABILITY in client_capabilities(profile):
+        _check_transparency(envelope.get("transparency"), raw, signature, public_key, catalog)
     return catalog
+
+
+def _check_transparency(bundle, raw, signature, public_key, catalog):
+    """The catalog's entry in the public Rekor log (catalog_transparency.verify): this payload,
+    signature and publisher key, logged during the catalog's life. Refuses a catalog without one."""
+    from chutes.entrypoint import catalog_transparency
+
+    if bundle is None:
+        raise ValueError(
+            "This site's catalog came without its public transparency log entry; this client "
+            "accepts only a catalog logged in Rekor."
+        )
+    try:
+        catalog_transparency.verify(
+            bundle,
+            raw,
+            signature,
+            public_key,
+            issued_at=catalog["issued_at"],
+            expires_at=catalog["expires_at"],
+        )
+    except (catalog_transparency.TransparencyError, ValueError, TypeError) as exc:
+        raise ValueError(
+            f"The catalog's public transparency log entry does not verify: {exc}."
+        ) from None
 
 
 # The selector of the customer-VM platform entry (``chutes.cvm-platform.v1``). Readers that select

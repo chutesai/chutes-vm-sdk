@@ -386,7 +386,10 @@ def fetch_trust_catalog(profile: str) -> Optional[dict]:
             session.trust_env = False
             with session.get(
                 auth._profile(profile)["origin"] + TRUST_CATALOG_PATH,
-                headers={"Accept": "application/json"},
+                headers={
+                    "Accept": "application/json",
+                    auth.CAPABILITIES_HEADER: ", ".join(auth.client_capabilities(profile)),
+                },
                 timeout=(5, 30),
                 allow_redirects=False,
                 stream=True,

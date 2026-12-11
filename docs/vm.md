@@ -124,7 +124,7 @@ passes these options to the helper unchanged.
 The SDK runs the helper with its own Python interpreter, which provides `cryptography`. Full
 verification also needs chutes-attest 0.2.0 or newer with its dependencies in that interpreter
 (install 0.9.0 with
-`pip install git+https://github.com/chutesai/chutes-attest@9c9a813f65215d80d15dc1a9c6b8668ecb0924c6`)
+`pip install git+https://github.com/chutesai/chutes-attest@00835de17fab7aa9f435a99f4b3b2ed330d69aee`)
 and `cosign`. A missing requirement is refused before any plan runs.
 
 ### Publication and lifecycle

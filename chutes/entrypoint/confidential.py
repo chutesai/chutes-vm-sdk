@@ -80,7 +80,7 @@ _SNP_MODULE_FLOORS = {2: (SNP_ATTEST_MIN_VERSION, "Turin"), 3: (SNP_V3_ATTEST_MI
 # The chutes-attest release (v0.9.0) and commit the install line pins.
 CHUTES_ATTEST_REPOSITORY = "https://github.com/chutesai/chutes-attest"
 CHUTES_ATTEST_VERSION = "0.9.0"
-CHUTES_ATTEST_COMMIT = "00835de17fab7aa9f435a99f4b3b2ed330d69aee"
+CHUTES_ATTEST_COMMIT = "fad598f261c03c30e8add09e9eb909c9251fbc17"
 CHUTES_ATTEST_INSTALL = (
     f"pip install git+{CHUTES_ATTEST_REPOSITORY}@{CHUTES_ATTEST_COMMIT}"
 )

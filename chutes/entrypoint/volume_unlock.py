@@ -128,24 +128,26 @@ def _require_recorded_placement(result, manifest_path, config_id, volume_id, exp
 
 def machine_capabilities(context, host: str, port: int, timeout: float) -> list:
     """The verified machine's ``/provision/status`` capabilities (the tokenless read, over the
-    attested, pinned TLS channel). A read that fails refuses (transient): a machine that states its
-    volume key facts is never taken for one that does not."""
+    attested, pinned TLS channel); none for a status that lists none, as Connect reads it. A read
+    that fails refuses (transient): a machine that states its volume key facts is never taken for
+    one that does not."""
     import httpx
 
     context.keylog_filename = None
     try:
         with httpx.Client(verify=context, timeout=timeout, trust_env=False) as client:
             response = client.get(f"https://{host}:{port}/provision/status")
-        capabilities = response.json().get("capabilities") if response.status_code == 200 else None
-    except (httpx.HTTPError, ValueError, AttributeError):
-        capabilities = None
-    if not isinstance(capabilities, list):
+        status = response.json() if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError):
+        status = None
+    if not isinstance(status, dict):
         raise UnlockRefusal(
             "machine_status_unreadable",
-            "the machine's provision status did not answer with its capabilities",
+            "the machine's provision status did not answer",
             transient=True,
         )
-    return capabilities
+    capabilities = status.get("capabilities")
+    return capabilities if isinstance(capabilities, list) else []
 
 
 def _applied(response, profile: Optional[str], storage_uuid: str, states_facts: bool) -> str:

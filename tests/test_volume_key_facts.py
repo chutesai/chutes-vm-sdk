@@ -303,9 +303,13 @@ def test_the_capabilities_come_from_the_attested_channel_or_the_unlock_stops(mon
     assert vkf.CAPABILITY in volume_unlock.machine_capabilities(context, "h", 8444, 5)
     assert sent == [("GET", "https://h:8444/provision/status")]
     assert context.keylog_filename is None
+    # A status that lists no capabilities states no volume key facts (as Connect reads it).
+    bare = _Response(200, {"provisioned": True})
+    monkeypatch.setattr(httpx, "Client", _client({"get": bare}, []))
+    assert volume_unlock.machine_capabilities(context, "h", 8444, 5) == []
     for answer in (
         _Response(503, {}),
-        _Response(200, {"provisioned": True}),
+        _Response(200, ["not", "an", "object"]),
         _Response(200, ValueError("not json")),
         httpx.ConnectError("down"),
     ):

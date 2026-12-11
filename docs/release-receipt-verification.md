@@ -14,7 +14,7 @@ The verifier is [chutes-attest](https://github.com/chutesai/chutes-attest), whic
 Install the version the SDK pins, 0.9.0 (tag v0.9.0):
 
 ```sh
-pip install git+https://github.com/chutesai/chutes-attest@5ea365ce1c20374e5a1693781844ac9ee8a17b0f
+pip install git+https://github.com/chutesai/chutes-attest@9c9a813f65215d80d15dc1a9c6b8668ecb0924c6
 ```
 
 It pulls dcap-qvl 0.5.3, the version the validator pins. Before any connection, the SDK refuses a

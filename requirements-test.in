@@ -105,4 +105,4 @@ xxhash==4.0.2
 yarl==1.25.1
 setuptools==84.0.0
 poetry-core==2.4.1
-chutes-attest @ https://github.com/chutesai/chutes-attest/archive/5ea365ce1c20374e5a1693781844ac9ee8a17b0f.tar.gz
+chutes-attest @ https://github.com/chutesai/chutes-attest/archive/9c9a813f65215d80d15dc1a9c6b8668ecb0924c6.tar.gz

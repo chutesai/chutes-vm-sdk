@@ -291,11 +291,11 @@ def test_floor_accepts_current_verifiers(monkeypatch, version):
 def test_attest_help_names_the_repository_install():
     """The install line names chutesai/chutes-attest at the full commit of its 0.9.0 release (tag
     v0.9.0), not a private checkout or a PyPI name."""
-    commit = "5ea365ce1c20374e5a1693781844ac9ee8a17b0f"
+    commit = "9c9a813f65215d80d15dc1a9c6b8668ecb0924c6"
     assert confidential.CHUTES_ATTEST_COMMIT == commit
     assert confidential.CHUTES_ATTEST_INSTALL == (
         "pip install git+https://github.com/chutesai/chutes-attest"
-        "@5ea365ce1c20374e5a1693781844ac9ee8a17b0f"
+        "@9c9a813f65215d80d15dc1a9c6b8668ecb0924c6"
     )
     assert "not published on PyPI" in confidential._ATTEST_HELP
     assert "install 0.9.0 from" in confidential._ATTEST_HELP

@@ -56,6 +56,9 @@ CLIENT_CAPABILITIES = (
     "owner-volume-keys/v1",
     # Volume keys held by the attested key service (volumes/approve).
     "key-vault-volumes/v1",
+    # Images that record chutes-runtime-events/v1: this client replays their runtime register
+    # (runtime_statement_check) and checks the owner's volume key facts the machine states.
+    "runtime-events/v1",
 )
 CAPABILITIES_HEADER = "X-Chutes-Client-Capabilities"
 _active = ContextVar("chutes_website_connection", default=None)

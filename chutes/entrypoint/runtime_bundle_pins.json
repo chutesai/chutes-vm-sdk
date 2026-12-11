@@ -2,10 +2,10 @@
   "schema": "chutes.runtime-bundle-pins.v1",
   "profiles": {
     "vms": {
-      "bundle_sha256": "f753a6af0931965447adeba6c4dd0f0be98e656208f618e84a727fb6213f7783",
-      "layer_diff_id": "sha256:a783c3bf2bab03da7592f9d9684eb7ba7a66b0c438a9b066f107d26903f94fa7",
-      "layer_digest": "sha256:4b22f523117999502413bf152c7c437f3fd8006ea484f9c6ca60c0faa94e290a",
-      "layer_size": 140515491,
+      "bundle_sha256": "fe54f0b79afff8a1a56cc4f943aab8e8bf537172ef8fbfe459fe7215140f18f8",
+      "layer_diff_id": "sha256:095682d490e48a1cd7eb5faf577a2f4250db7ebd4b61fc374de43964d568a57e",
+      "layer_digest": "sha256:96d3628d12dd1bb392bcd039b32e4f5851f0454c4108a197c7bb053aafb2af1c",
+      "layer_size": 140515451,
       "schema": "chutes.runtime-bundle-layer-pin.v1",
       "sdk_version": "0.7.1+vms.1",
       "source_date_epoch": 1792540800,

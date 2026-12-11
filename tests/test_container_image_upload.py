@@ -755,10 +755,10 @@ def test_an_image_builder_with_another_bundle_is_refused(site):
 # The `vms` pin: the layer pin of the runtime bundle this tree builds (runtime-bundle/layer_pin.py,
 # equal to the Chutes validator's). The second pin is a withdrawn one.
 VMS_PIN = {
-    "bundle_sha256": "c7186971796f9783ac7f00d37694ae11d56bfc12c3185549dc30921f1f25a0c0",
-    "layer_diff_id": "sha256:36e68f37efd2381e7470f31febd7896b51ffb84ebefbd076e170d55e1f945c27",
-    "layer_digest": "sha256:76131fd6b812ed37f5933e37ef847ec998cd01fbef8e6135d9180da16b4232b2",
-    "layer_size": 140455225,
+    "bundle_sha256": "8f200e8cfbf3d9340076f9376c360514c561768524ea68155b6b98f7e4087bff",
+    "layer_diff_id": "sha256:5ebb69bdc59ecfcea0877e29cd5b3a6c6dc3fe886cc695ae9ecdfe2c47954a22",
+    "layer_digest": "sha256:28625dd0ff3ed2466860aa5b619d512642e7560afc73fe39e045dde95bfe782c",
+    "layer_size": 140507329,
     "schema": "chutes.runtime-bundle-layer-pin.v1",
     "sdk_version": "0.7.1+vms.1",
     "source_date_epoch": 1792540800,

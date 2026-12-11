@@ -13,6 +13,7 @@ from chutes.entrypoint import volume_approval as va
 from chutes.entrypoint import volume_key_facts as vkf
 from chutes.entrypoint import website_auth as auth
 from chutes.entrypoint.image_unlock import UnlockRefusal
+from runtime_statement_support import attest_fixture  # noqa: F401 - registers "attest"
 
 VOLUME = "9a3e1f6c-2b4d-4e8a-9c1f-0d2e3f4a5b6c"
 OTHER = "0b7e2c1d-3f4a-4b5c-8d6e-7f8091a2b3c4"
@@ -390,3 +391,43 @@ def test_an_alarm_in_the_statement_refuses_before_the_pass_line(phrase, monkeypa
         assert "ALARM: the machine opened volume" in err and check.FAILED_LINE in err
     finally:
         auth._presentation.reset(token)
+
+
+# --- end to end: Connect with a verified statement that carries the facts -------------------------
+
+
+@pytest.fixture
+def site(monkeypatch, tmp_path, attest):
+    from runtime_statement_support import Site
+
+    return Site(monkeypatch, tmp_path, attest)
+
+
+def _statement_facts(site, facts):
+    def add(value):
+        value[vkf.MEMBER] = facts
+
+    site.evidence_options.update(mutate=add)
+
+
+def test_connect_names_the_statement_s_volume_key_of_this_computer(site, phrase, attest):
+    """chutes-attest accepts the statement's ``member_volume_key``; the check passes and names
+    the volume key as this computer's phrase's."""
+    assert "member_volume_key" in attest.statement.RuntimeStatementV1.model_fields
+    _statement_facts(site, _facts(phrase))
+    outcome = site.run("connect")
+    assert outcome.exit_code == 0, outcome.output
+    lines = outcome.output.splitlines()
+    line = next(item for item in lines if item.startswith(f"Volume {VOLUME} (stated by"))
+    assert line.endswith("it is the key of the recovery phrase this computer keeps.")
+    assert lines.index(check.PASS_LINE) < lines.index(line) < lines.index("Verified and connected.")
+
+
+def test_connect_stops_at_a_statement_naming_another_key(site, phrase):
+    _statement_facts(site, _facts("0" * 64))
+    outcome = site.run("connect")
+    assert outcome.exit_code == 1
+    assert "ALARM: the machine opened volume" in outcome.output
+    assert check.PASS_LINE not in outcome.output.splitlines()
+    assert "Verified and connected." not in outcome.output
+    assert site.key_pushes() == []

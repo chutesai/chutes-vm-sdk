@@ -1381,7 +1381,11 @@ def machine_volume_lines(
     tunnel. The machine must have opened the job's attached volume with the site's custody, and
     ``chutes_vault`` (required when the site or a verified creation receipt says Chutes-managed)
     with the pinned service's kid, when known the current approval's sha256 and, from a machine
-    that states it (``volume-custody/v2``), the owner's approval key."""
+    that states it (``volume-custody/v2``), the owner's approval key. An owner-held volume must have
+    been opened, from a machine that states it (``volume-custody/v3``, ``volume_key_facts``), with
+    the key of the recovery phrase this computer keeps for it."""
+    from chutes.entrypoint import volume_key_facts as vkf
+
     capabilities = status.get("capabilities") if isinstance(status, dict) else None
     if not isinstance(capabilities, list) or VOLUME_CUSTODY_CAPABILITY not in capabilities:
         return [NO_CUSTODY_STATEMENT]
@@ -1398,6 +1402,17 @@ def machine_volume_lines(
             stated_key is not None
             if member is None or member["custody"] != broker.VAULT_CUSTODY
             else not (isinstance(stated_key, str) and _APPROVAL_KEY.fullmatch(stated_key))
+        )
+    ):
+        raise MachineVolumeRefusal(MACHINE_INVALID)
+    states_facts = vkf.CAPABILITY in capabilities
+    facts = status.get(vkf.MEMBER)
+    if states_facts and (
+        vkf.MEMBER not in status
+        or (
+            facts is not None
+            if member is None or member["custody"] != "owner"
+            else not (vkf.valid(facts) and facts["storage_uuid"] == member["storage_uuid"])
         )
     ):
         raise MachineVolumeRefusal(MACHINE_INVALID)
@@ -1455,4 +1470,10 @@ def machine_volume_lines(
                 else f"; approval key {stated_key}, not checked here: this computer keeps no "
                 "approval key or receipt for this volume"
             )
+    if custody == "owner" and states_facts:
+        try:
+            line, _ = vkf.compare(facts, profile=profile, volume_id=volume_id, name=name)
+        except vkf.VolumeKeyAlarm as exc:
+            raise MachineVolumeRefusal(str(exc)) from None
+        detail += "; " + line
     return [f"Volume {name}: {MACHINE_LABELS[custody]} (stated by the verified machine{detail})"]

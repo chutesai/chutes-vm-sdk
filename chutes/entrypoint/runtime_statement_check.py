@@ -2979,6 +2979,38 @@ def _runtime_events_line(evidence, manifest_bytes) -> None:
         typer.echo(line)
 
 
+def statement_volume_key_line(evidence) -> Optional[str]:
+    """The owner-held volume's key facts in the verified runtime statement (``member_volume_key``,
+    ``volume_key_facts``), checked against the recovery phrase this computer keeps for the volume:
+    the line to print, None when the statement states none. A machine that opened the volume with
+    another key raises :class:`volume_key_facts.VolumeKeyAlarm`; a malformed member
+    ``ValueError``."""
+    from chutes.entrypoint import volume_key_facts as vkf
+    from chutes.entrypoint.website_auth import _presentation
+
+    statement = evidence.get("statement") if isinstance(evidence, dict) else None
+    if not isinstance(statement, dict) or vkf.MEMBER not in statement:
+        return None
+    facts = statement[vkf.MEMBER]
+    if not vkf.valid(facts):
+        raise ValueError(vkf.INVALID)
+    presentation = _presentation.get()
+    profile = presentation.get("profile") if isinstance(presentation, dict) else None
+    line, _ = vkf.compare(facts, profile=profile, volume_id=facts["storage_uuid"])
+    return f"Volume {facts['storage_uuid']} (stated by the verified machine): {line}."
+
+
+def _volume_key_line(evidence) -> Optional[str]:
+    """:func:`statement_volume_key_line` of a statement that passed; an alarm or a malformed member
+    refuses (exit 1, before the pass line and any key, tunnel or command)."""
+    from chutes.entrypoint import volume_key_facts as vkf
+
+    try:
+        return statement_volume_key_line(evidence)
+    except (vkf.VolumeKeyAlarm, ValueError) as exc:
+        _refuse(str(exc))
+
+
 def direct_recorded_placement(result, manifest_bytes) -> Optional[dict]:
     """After a direct (manifest) verification: the open placement of the quoted runtime event
     log prefix (``VerificationResult.runtime_events``), or None when the manifest names no runtime
@@ -3113,6 +3145,7 @@ def check_or_exit(
         _render(rows, only_failed=not details, details=details)
         typer.echo(FAILED_LINE, err=True)
         raise typer.Exit(code=1)
+    volume_key_line = _volume_key_line(evidence)
     typer.echo(PASS_LINE)
     pins = context["owner_trust"]
     typer.echo(
@@ -3129,6 +3162,8 @@ def check_or_exit(
         typer.echo(ROOT_LINE)
     _image_line(context)
     _runtime_events_line(evidence, manifest_bytes)
+    if volume_key_line is not None:
+        typer.echo(volume_key_line)
     if tee_type == "tdx":
         typer.echo(PROVIDER_LINE_TDX)
     if DEV_STATEMENT_FLAGS[0] in evidence["statement"]["posture"]["dev_flags"]:
@@ -3224,6 +3259,7 @@ def check_bare_metal_or_exit(
         typer.echo(FAILED_LINE, err=True)
         raise typer.Exit(code=1)
     pins, block = context["owner_trust"], context["receipt"]
+    volume_key_line = _volume_key_line(evidence)
     typer.echo(PASS_LINE)
     receipt_line = RECEIPT_LINE_SITE if site_check(context) else RECEIPT_LINE
     typer.echo(
@@ -3258,6 +3294,8 @@ def check_bare_metal_or_exit(
         typer.echo(ROOT_LINE)
     _image_line(context)
     _runtime_events_line(evidence, manifest_bytes)
+    if volume_key_line is not None:
+        typer.echo(volume_key_line)
     if DEV_STATEMENT_FLAGS[0] in evidence["statement"]["posture"]["dev_flags"]:
         typer.echo(ALLOWANCE_LINE)
     if dev_build_accepted(rows):

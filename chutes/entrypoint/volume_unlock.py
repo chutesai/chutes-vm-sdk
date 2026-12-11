@@ -8,6 +8,11 @@ it against the trust file saved at review, without a runtime statement (the cont
 after the volume opens). Only then the key goes, as ``{config_id, storage_uuid, key}``, to
 ``https://<host>:<provision port>/volume-key`` over TLS pinned to the attested key. ``--watch``
 repeats this every 30 s for each waiting deployment whose phrase this computer keeps.
+
+A machine that states its volume key facts (``volume-custody/v3``, ``volume_key_facts``) answers
+a key it already applied (409) with the check, source and boot of the key that opened the volume:
+one that is not this computer's phrase is an alarm, never "already opened". Connect compares the
+same facts after the delivery (the tokened status and the runtime statement).
 """
 
 from __future__ import annotations
@@ -24,6 +29,10 @@ from chutes.entrypoint.image_unlock import UnlockRefusal, _answer_code, _trust
 OUTCOMES = {
     "delivered": "Key sent: the machine accepted it, opens the volume and starts your container.",
     "already_applied": "The machine has already opened this volume.",
+    "already_applied_checked": (
+        "The machine has already opened this volume with the key of the recovery phrase this "
+        "computer keeps."
+    ),
     "not_awaiting": "The machine has no container waiting for this volume's key (it started or ended).",
 }
 WATCH_INTERVAL_SECONDS = 30
@@ -117,10 +126,73 @@ def _require_recorded_placement(result, manifest_path, config_id, volume_id, exp
         )
 
 
+def machine_capabilities(context, host: str, port: int, timeout: float) -> list:
+    """The verified machine's ``/provision/status`` capabilities (the tokenless read, over the
+    attested, pinned TLS channel). A read that fails refuses (transient): a machine that states its
+    volume key facts is never taken for one that does not."""
+    import httpx
+
+    context.keylog_filename = None
+    try:
+        with httpx.Client(verify=context, timeout=timeout, trust_env=False) as client:
+            response = client.get(f"https://{host}:{port}/provision/status")
+        capabilities = response.json().get("capabilities") if response.status_code == 200 else None
+    except (httpx.HTTPError, ValueError, AttributeError):
+        capabilities = None
+    if not isinstance(capabilities, list):
+        raise UnlockRefusal(
+            "machine_status_unreadable",
+            "the machine's provision status did not answer with its capabilities",
+            transient=True,
+        )
+    return capabilities
+
+
+def _applied(response, profile: Optional[str], storage_uuid: str, states_facts: bool) -> str:
+    """A 409 ``volume_key_applied``: from a machine that states its volume key facts, the key that
+    opened the volume must be this computer's phrase's (``volume_key_facts.compare``)."""
+    from chutes.entrypoint import volume_key_facts as vkf
+
+    if not states_facts:
+        return "already_applied"
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    if not isinstance(body, dict) or vkf.MEMBER not in body:
+        raise UnlockRefusal("volume_key_facts_invalid", vkf.INVALID)
+    facts = body[vkf.MEMBER]
+    if facts is None:
+        raise UnlockRefusal(
+            "volume_key_applying",
+            "the machine is applying a key for this volume and does not yet state which; run the "
+            "same command again to check it",
+            transient=True,
+        )
+    try:
+        _, matched = vkf.compare(facts, profile=profile, volume_id=storage_uuid)
+    except vkf.VolumeKeyAlarm as exc:
+        raise UnlockRefusal("volume_key_alarm", str(exc)) from None
+    except ValueError as exc:
+        raise UnlockRefusal("volume_key_facts_invalid", str(exc)) from None
+    return "already_applied_checked" if matched else "already_applied"
+
+
 def send_key(
-    context, host: str, port: int, config_id: str, storage_uuid: str, key: bytes, timeout: float
+    context,
+    host: str,
+    port: int,
+    config_id: str,
+    storage_uuid: str,
+    key: bytes,
+    timeout: float,
+    *,
+    profile: Optional[str] = None,
+    states_facts: bool = False,
 ) -> str:
-    """``POST /volume-key`` over the attested, pinned TLS channel; the outcome's kind."""
+    """``POST /volume-key`` over the attested, pinned TLS channel; the outcome's kind. Any 409
+    from a machine that states its volume key facts (``states_facts``) is checked against the
+    phrase ``profile`` keeps (:func:`_applied`)."""
     import httpx
 
     import base64
@@ -152,7 +224,7 @@ def send_key(
             "SSH with Easy connect to set its recovery phrase",
         )
     if response.status_code == 409:
-        return "already_applied"
+        return _applied(response, profile, storage_uuid, states_facts)
     if response.status_code == 429:
         raise UnlockRefusal(
             code or "volume_key_rate_limited",
@@ -206,6 +278,11 @@ def unlock(
         )
         _, _, pinned_ssl_context, _, _ = c._require_verifier()
         context = pinned_ssl_context(result.pinned_cert_pem)
+        from chutes.entrypoint import volume_key_facts as vkf
+
+        capabilities = machine_capabilities(
+            context, target["host"], target["provision_port"], timeout
+        )
         return send_key(
             context,
             target["host"],
@@ -214,6 +291,8 @@ def unlock(
             volume["id"],
             key,
             timeout,
+            profile=profile,
+            states_facts=vkf.CAPABILITY in capabilities,
         )
 
 

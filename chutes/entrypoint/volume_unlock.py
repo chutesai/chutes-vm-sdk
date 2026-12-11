@@ -165,8 +165,8 @@ def _applied(response, profile: Optional[str], storage_uuid: str, states_facts: 
     if facts is None:
         raise UnlockRefusal(
             "volume_key_applying",
-            "the machine is applying a key for this volume and does not yet state which; run the "
-            "same command again to check it",
+            "the machine is applying a key for this volume and states which key once the volume "
+            "is open; run the same command again to check it",
             transient=True,
         )
     try:

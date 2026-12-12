@@ -13,7 +13,7 @@ from packaging.version import Version
 from chutes import _version
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.7.1+vms.1"
+VERSION = "0.7.1+vms.2"
 PACKAGE_DATA = (
     "vms-publisher.pem",
     "vms-receipt-anchors.json",
@@ -52,7 +52,7 @@ def test_the_distribution_version_is_the_base_version_with_the_release_label():
     assert version == VERSION
     parsed = Version(version)
     assert parsed.public == _version.version
-    assert parsed.local == "vms.1"
+    assert parsed.local == "vms.2"
 
 
 def test_the_package_data_files_exist():

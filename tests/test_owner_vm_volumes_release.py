@@ -18,11 +18,14 @@ from owner_vm_volume_support import (
     FIXTURES,
     LAYOUT_VECTORS,
     PD1_DETACHED_TEMPLATE,
+    PD2_ACPI4_ATTACHED_TEMPLATE,
+    PD2_ACPI4_TEMPLATE,
     PD2_ATTACHED_TEMPLATE,
     PD2_TEMPLATE,
 )
 
 REAL = json.loads((FIXTURES / "gcp-tdx-pd2.json").read_text())
+ACPI4 = json.loads((FIXTURES / "gcp-tdx-acpi4-layouts.json").read_text())
 
 
 @pytest.fixture
@@ -74,8 +77,9 @@ def _pd2(**changes):
     lambda b: b["gcp"].update(data_volume_rtmr0={}),
     lambda b: b["gcp"].update(data_volume_rtmr0={"1": {"rtmr0_template": PD2_TEMPLATE}, "2": {"rtmr0_template": PD2_TEMPLATE}}),
     lambda b: b["gcp"].update(data_volume_rtmr0={1: {"rtmr0_template": PD2_TEMPLATE}}),
-    # A count's alternatives are only its own attached-later variant.
-    lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(rtmr0_alternatives=[_pd2(profile_id="tdx-c3-standard-4-acpi2-pd2")]),
+    # A count's alternatives are its layout's ACPI variants and attached-later variants only.
+    lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
+        rtmr0_alternatives=[_pd2(profile_id="tdx-c3-standard-4-acpi2-pd1", after_cfv=["a2" * 48])]),
     lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(extra=1),
     lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(rtmr0_template=_pd2(profile_id="tdx-c3-standard-4-acpi3-pd1")),
     lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(rtmr0_template=_pd2(profile_id="tdx-c3-standard-8-acpi3-pd2")),
@@ -197,19 +201,19 @@ def _refused_with(entry, text):
 
 
 @pytest.mark.parametrize("change, text", [
-    # The count's alternative is only its own template's attached-later variant, once.
+    # An attached-later variant is that of the count's template or of an ACPI variant listed beside it, once.
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
         rtmr0_alternatives=[{**PD2_ATTACHED_TEMPLATE, "profile_id": "tdx-c3-standard-4-acpi2-pd2-attached"}]),
-     "tdx-c3-standard-4-acpi3-pd2-attached, once"),
+     "pd2-attached variant of tdx-c3-standard-4-acpi3-pd2 or of one listed, once"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
         rtmr0_alternatives=[{**PD2_ATTACHED_TEMPLATE, "profile_id": "tdx-c3-standard-8-acpi3-pd2-attached"}]),
-     "-attached, once"),
+     "or of one listed, once"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
         rtmr0_alternatives=[{**PD2_ATTACHED_TEMPLATE, "profile_id": "tdx-c3-standard-4-acpi3-pd1-detached"}]),
-     "-attached, once"),
+     "or of one listed, once"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
         rtmr0_alternatives=[PD2_ATTACHED_TEMPLATE, {**PD2_ATTACHED_TEMPLATE, "after_cfv": ["e1" * 48]}]),
-     "-attached, once"),
+     "or of one listed, once"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(rtmr0_alternatives=[]), "lists 1 to 8"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(rtmr0_alternatives=PD2_ATTACHED_TEMPLATE), "lists 1 to 8"),
     (lambda b: b["gcp"]["data_volume_rtmr0"]["1"].update(
@@ -395,3 +399,191 @@ def test_a_real_entry_without_layout_alternatives_matches_neither_layout(publish
     block = _real_layouts_block(publisher, machine, attached=False, detached=False)
     for layout in ("pd2_attached", "pd1_detached"):
         assert _counts_matched(block, LAYOUT_VECTORS["sizes"][machine][layout]["live_rtmr0"]) == {}
+
+
+# --- ACPI host variants of a data-volume layout -------------------------------------------------------------
+
+ACPI4_LAYOUTS = [PD2_ACPI4_TEMPLATE, PD2_ATTACHED_TEMPLATE, PD2_ACPI4_ATTACHED_TEMPLATE]
+
+
+def _acpi4_entry(publisher, pd2_alternatives=ACPI4_LAYOUTS, **changes):
+    return _layouts_entry(publisher, pd2_alternatives=pd2_alternatives, **changes)
+
+
+def test_a_count_signs_its_layouts_acpi_variants_and_their_attached_later_layouts(publisher):
+    """Another host generation's template of the count's layout is an alternative, and so is its attached-later
+    layout, beside the template's own; each is an approved value."""
+    entry = rel.verify_entry(_acpi4_entry(publisher))
+    assert rel.rtmr0_templates_by_count(entry.block)[1] == [PD2_TEMPLATE, *ACPI4_LAYOUTS]
+    assert [item["profile_id"] for item in entry.values["data_volume_rtmr0"]["1"]["rtmr0_alternatives"]] == [
+        "tdx-c3-standard-4-acpi4-pd2", "tdx-c3-standard-4-acpi3-pd2-attached", "tdx-c3-standard-4-acpi4-pd2-attached"]
+    for alternatives in ([PD2_ACPI4_TEMPLATE], [PD2_ACPI4_TEMPLATE, PD2_ACPI4_ATTACHED_TEMPLATE],
+                         [PD2_ACPI4_ATTACHED_TEMPLATE, PD2_ACPI4_TEMPLATE], [PD2_ATTACHED_TEMPLATE, PD2_ACPI4_TEMPLATE]):
+        verified = rel.verify_entry(_acpi4_entry(publisher, alternatives))
+        assert rel.rtmr0_templates_by_count(verified.block)[1] == [PD2_TEMPLATE, *alternatives]
+
+
+def test_a_base_layout_template_takes_its_acpi_variants(publisher):
+    """With a base (non-ACPI) template, every ACPI variant of its layout is an alternative, as on the zero-volume
+    row."""
+    base = _pd2(profile_id="tdx-c3-standard-4-pd2", after_cfv=["22" * 48, "a0" * 48, "44" * 48, "d2" * 48])
+    entry = rel.verify_entry(_acpi4_entry(publisher, [PD2_TEMPLATE, *ACPI4_LAYOUTS], pd2_template=base))
+    assert [item["profile_id"] for item in rel.rtmr0_templates_by_count(entry.block)[1]] == [
+        "tdx-c3-standard-4-pd2", "tdx-c3-standard-4-acpi3-pd2", "tdx-c3-standard-4-acpi4-pd2",
+        "tdx-c3-standard-4-acpi3-pd2-attached", "tdx-c3-standard-4-acpi4-pd2-attached"]
+    # its own attached-later variant is the base layout's
+    attached = _pd2(profile_id="tdx-c3-standard-4-pd2-attached", after_cfv=["22" * 48, "a0" * 48, "4a" * 48, "d2" * 48])
+    rel.verify_entry(_acpi4_entry(publisher, [attached], pd2_template=base))
+
+
+def _named(template, profile_id, marker):
+    """``template`` under another name, with a value of its own (``marker`` in the third event)."""
+    return {**template, "profile_id": profile_id, "after_cfv": [*template["after_cfv"][:2], marker * 48,
+                                                                  *template["after_cfv"][3:]]}
+
+
+NOT_A_LAYOUT_VARIANT = "one ACPI variant of tdx-c3-standard-4-pd2, or the pd2-attached variant of"
+
+
+@pytest.mark.parametrize("profile_id", [
+    "tdx-c3-standard-8-acpi4-pd2",  # another shape
+    "tdx-c3-standard-8-acpi4-pd2-attached",
+    "tdx-c3-standard-4-acpi4-pd1",  # another layout
+    "tdx-c3-standard-4-acpi4-pd3",
+    "tdx-c3-standard-4-acpi4-pd1-detached",
+    "tdx-c3-standard-4-acpi4",
+    "tdx-c3-standard-4-pd2",  # the base layout beside an ACPI-variant template
+    "tdx-c3-standard-4-acpi3-pd2",  # the template's own name with another value
+    "tdx-c3-standard-4-acpi4-pd2-extra",  # free-form names
+    "tdx-c3-standard-4-pd2-acpi4",
+    "tdx-c3-standard-4-acpiX-pd2",
+    "tdx-c3-standard-4-acpi1234-pd2",
+    "tdx-c3-standard-4-acpi3-acpi4-pd2",
+    "tdx-c3-standard-4-acpi4-pd2-attached-attached",
+    "acpi4-pd2",
+])
+def test_an_unknown_or_other_shape_layout_variant_is_refused(publisher, profile_id):
+    entry = _acpi4_entry(publisher, [PD2_ACPI4_TEMPLATE, _named(PD2_ACPI4_TEMPLATE, profile_id, "e7")])
+    _refused_with(entry, NOT_A_LAYOUT_VARIANT)
+
+
+@pytest.mark.parametrize("alternatives, text", [
+    # an attached-later layout of a host generation the count does not list
+    ([PD2_ACPI4_ATTACHED_TEMPLATE], NOT_A_LAYOUT_VARIANT),
+    ([PD2_ATTACHED_TEMPLATE, PD2_ACPI4_ATTACHED_TEMPLATE], NOT_A_LAYOUT_VARIANT),
+    # each profile once
+    ([PD2_ACPI4_TEMPLATE, _named(PD2_ACPI4_TEMPLATE, PD2_ACPI4_TEMPLATE["profile_id"], "e8")], NOT_A_LAYOUT_VARIANT),
+    ([PD2_ACPI4_TEMPLATE, PD2_ACPI4_ATTACHED_TEMPLATE,
+      _named(PD2_ACPI4_ATTACHED_TEMPLATE, PD2_ACPI4_ATTACHED_TEMPLATE["profile_id"], "e9")], NOT_A_LAYOUT_VARIANT),
+    # every value distinct: neither the count's template, another alternative nor a zero-volume template
+    ([{**PD2_TEMPLATE, "profile_id": PD2_ACPI4_TEMPLATE["profile_id"]}], "repeats another topology's template"),
+    ([PD2_ACPI4_TEMPLATE, {**PD2_ACPI4_TEMPLATE, "profile_id": PD2_ACPI4_ATTACHED_TEMPLATE["profile_id"]}],
+     "repeats another topology's template"),
+    ([{**ACPI3_TEMPLATE, "profile_id": PD2_ACPI4_TEMPLATE["profile_id"]}], "repeats another topology's template"),
+    ([{**PD1_DETACHED_TEMPLATE, "profile_id": PD2_ACPI4_TEMPLATE["profile_id"],
+       "before_cfv": PD1_DETACHED_TEMPLATE["before_cfv"].upper()}], "repeats another topology's template"),
+    # 1..8 templates (an empty list: test_an_entry_with_layout_alternatives_is_closed)
+    ([_named(PD2_ACPI4_TEMPLATE, f"tdx-c3-standard-4-acpi{n}-pd2", f"{n:02d}") for n in range(4, 13)], "lists 1 to 8"),
+])
+def test_a_counts_acpi_alternatives_are_bounded(publisher, alternatives, text):
+    _refused_with(_acpi4_entry(publisher, alternatives), text)
+
+
+def test_eight_layout_alternatives_verify():
+    variants = [_named(PD2_ACPI4_TEMPLATE, f"tdx-c3-standard-4-acpi{n}-pd2", f"{n:02d}") for n in range(4, 8)]
+    attached = [_named(item, item["profile_id"] + "-attached", f"{n + 10:02d}") for n, item in enumerate(variants)]
+    gcp = {"rtmr0_template": RTMR0_TEMPLATE,
+           "data_volume_rtmr0": {"1": {"rtmr0_template": PD2_TEMPLATE, "rtmr0_alternatives": variants + attached}}}
+    assert rel._validate_data_volume_rtmr0(gcp, 1)["1"]["rtmr0_alternatives"] == variants + attached
+
+
+def test_each_count_takes_only_its_own_layouts_variants(publisher):
+    """With two volumes per VM, count 2's alternatives are pd3 names (its layout) and count 1's pd2 names; a
+    name of the other count's layout is refused in either."""
+    pd3 = _named(PD2_TEMPLATE, "tdx-c3-standard-4-acpi3-pd3", "d3")
+    pd3_acpi4 = _named(PD2_TEMPLATE, "tdx-c3-standard-4-acpi4-pd3", "d4")
+    pd3_attached = _named(PD2_TEMPLATE, "tdx-c3-standard-4-acpi3-pd3-attached", "d5")
+
+    def two(count_two_alternatives, count_one_alternatives=ACPI4_LAYOUTS):
+        entry = _acpi4_entry(publisher, count_one_alternatives)
+        block = entry["owner_vm"]
+        block["data_volumes"] = {"max_per_vm": 2}
+        block["gcp"]["data_volume_rtmr0"]["2"] = {"rtmr0_template": pd3, "rtmr0_alternatives": count_two_alternatives}
+        return entry
+
+    verified = rel.verify_entry(two([pd3_acpi4, pd3_attached]))
+    assert [item["profile_id"] for item in rel.rtmr0_templates_by_count(verified.block)[2]] == [
+        "tdx-c3-standard-4-acpi3-pd3", "tdx-c3-standard-4-acpi4-pd3", "tdx-c3-standard-4-acpi3-pd3-attached"]
+    _refused_with(two([PD2_ACPI4_TEMPLATE]), "one ACPI variant of tdx-c3-standard-4-pd3")
+    _refused_with(two([pd3_acpi4], [PD2_ACPI4_TEMPLATE, pd3_acpi4]), "one ACPI variant of tdx-c3-standard-4-pd2")
+
+
+def test_adding_a_layouts_acpi_variant_is_a_new_variant_of_the_release(publisher):
+    """A catalog that adds another host generation's data-volume templates to an approved release is a new
+    variant the owner's approval of the first does not cover."""
+    approved = rel.verify_entry(_layouts_entry(publisher))
+    widened = rel.verify_entry(_acpi4_entry(publisher, artifact_id=approved.selector["artifact_id"]))
+    assert widened.values != approved.values
+    state = {"stage0": {"approved": [rel.approval_for(approved)], "next_boot": None}}
+    resolution = rel.resolve(state, approved.selector, ([widened], {widened.release: "active"}))
+    assert resolution.entry.values == approved.values
+    plan = rel.plan_boot_update({**state, "backend": "gcp"}, approved.selector, ([widened], {widened.release: "active"}))
+    assert plan.kind == "variant" and any(line.startswith("data_volume_rtmr0:") for line in plan.lines)
+
+
+# --- real vectors: the acpi4 host generation at Google firmware build 0ab78da0 ------------------------------
+
+
+def _acpi4_build():
+    reference = ACPI4["reference_build"]
+    build = fw.TdxBuild(uefi_sha384=reference["uefi_sha384"], endorsement_sha256="0" * 64,
+                        endorsed_at=dt.datetime(2026, 10, 2, tzinfo=dt.timezone.utc),
+                        signer_not_after=dt.datetime(2036, 6, 1, tzinfo=dt.timezone.utc), svn=reference["svn"],
+                        mrtds=((0, "f4" * 48),), cfv_sha384=reference["cfv_sha384"])
+    return [fw.TdxAdmission(build, "f4" * 48)]
+
+
+def _acpi4_block(publisher, *, acpi4_layouts=True):
+    rows = ACPI4["rows"]
+    pd2 = rows["pd2"]
+    alternatives = [item for item in pd2["rtmr0_alternatives"]
+                    if acpi4_layouts or "-acpi4-" not in item["profile_id"]]
+    entry = publisher.entry("gcp", "tdx", data_volumes=True,
+                            rtmr0_alternatives=copy.deepcopy(rows["pd1"]["rtmr0_alternatives"]),
+                            pd2_template=copy.deepcopy(pd2["rtmr0_template"]), pd2_alternatives=copy.deepcopy(alternatives))
+    entry["owner_vm"]["gcp"]["rtmr0_template"] = copy.deepcopy(rows["pd1"]["rtmr0_template"])
+    return rel.verify_entry(entry).block
+
+
+def test_the_acpi4_layout_templates_give_the_live_rtmr0_at_build_0ab78da0(publisher):
+    """The predicted acpi4 pd2-attached template, evaluated at the CFV of the build an acpi4 host runs, is the
+    RTMR0 a live stage 0 read in that layout there; the acpi4 templates differ from the acpi3 ones of the same
+    layout in the three ACPI events only."""
+    cfv, pd2 = ACPI4["reference_build"]["cfv_sha384"], ACPI4["rows"]["pd2"]
+    by_id = {item["profile_id"]: item for item in [pd2["rtmr0_template"], *pd2["rtmr0_alternatives"]]}
+    assert sorted(by_id) == ["tdx-c3-standard-4-acpi3-pd2", "tdx-c3-standard-4-acpi3-pd2-attached",
+                             "tdx-c3-standard-4-acpi4-pd2", "tdx-c3-standard-4-acpi4-pd2-attached"]
+    live = ACPI4["live"]["pd2_attached_acpi4_host"]
+    assert fw.evaluate_rtmr0_template(by_id["tdx-c3-standard-4-acpi4-pd2-attached"], cfv) == live
+    for layout in ("pd2", "pd2-attached"):
+        acpi3, acpi4 = by_id[f"tdx-c3-standard-4-acpi3-{layout}"], by_id[f"tdx-c3-standard-4-acpi4-{layout}"]
+        assert acpi3["before_cfv"] == acpi4["before_cfv"]
+        assert [index for index, (a, b) in enumerate(zip(acpi3["after_cfv"], acpi4["after_cfv"], strict=True))
+                if a != b] == [6, 7, 8]
+
+
+def test_a_live_acpi4_host_rtmr0_selects_its_own_count_only_with_the_acpi4_layouts(publisher):
+    """With the acpi4 layouts signed, the live pd2-attached RTMR0 of an acpi4 host selects count 1 and its own
+    profile; a release without them matches no count (stage 0 fails closed on that host, as before)."""
+    live = ACPI4["live"]["pd2_attached_acpi4_host"].lower()
+
+    def matched(block):
+        found = {}
+        for count, templates in rel.rtmr0_templates_by_count(block).items():
+            index = fw.select_rtmr0(_acpi4_build(), templates, live).matched
+            if index is not None:
+                found[count] = templates[index]["profile_id"]
+        return found
+
+    assert matched(_acpi4_block(publisher)) == {1: "tdx-c3-standard-4-acpi4-pd2-attached"}
+    assert matched(_acpi4_block(publisher, acpi4_layouts=False)) == {}

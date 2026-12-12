@@ -25,6 +25,12 @@ PD2_ATTACHED_TEMPLATE = {"profile_id": "tdx-c3-standard-4-acpi3-pd2-attached", "
                          "before_cfv": "11" * 48, "after_cfv": ["22" * 48, "a3" * 48, "4a" * 48, "d2" * 48]}
 PD1_DETACHED_TEMPLATE = {"profile_id": "tdx-c3-standard-4-acpi3-pd1-detached", "profile_sha256": "a1" * 32,
                          "before_cfv": "11" * 48, "after_cfv": ["22" * 48, "a3" * 48, "4d" * 48]}
+# Another ACPI host variant of the pd2 layout (the ACPI event differs, here the second) and its attached-later
+# layout.
+PD2_ACPI4_TEMPLATE = {"profile_id": "tdx-c3-standard-4-acpi4-pd2", "profile_sha256": "b4" * 32,
+                      "before_cfv": "11" * 48, "after_cfv": ["22" * 48, "a4" * 48, "44" * 48, "d2" * 48]}
+PD2_ACPI4_ATTACHED_TEMPLATE = {"profile_id": "tdx-c3-standard-4-acpi4-pd2-attached", "profile_sha256": "b5" * 32,
+                               "before_cfv": "11" * 48, "after_cfv": ["22" * 48, "a4" * 48, "4a" * 48, "d2" * 48]}
 LAYOUT_VECTORS = json.loads((FIXTURES / "gcp-tdx-boot-order-layouts.json").read_text())
 ZONE = "us-central1-a"
 

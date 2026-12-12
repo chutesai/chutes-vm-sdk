@@ -15,7 +15,8 @@ a platform release rebinds a VM to a new artifact with the same values.
 A release that takes data volumes signs a v2 block (``chutes-owner-vm/v2/stage0-entry``): the v1
 keys plus ``features: ["data-volumes/v1"]`` and ``data_volumes: {"max_per_vm": n}``; on GCP TDX
 its ``gcp`` block also signs ``data_volume_rtmr0`` (one RTMR0 template per attached-volume count,
-optionally with its attached-later ``rtmr0_alternatives``). These are approved values too.
+optionally with ``rtmr0_alternatives``: the ACPI host variants of the count's layout and the
+attached-later layout of each). These are approved values too.
 """
 
 from __future__ import annotations
@@ -282,11 +283,46 @@ def _machine(profile_id: str, suffix: str) -> Optional[str]:
     return match.group(1) if match else stem
 
 
+def _layout_acpi_machine(profile_id: str, suffix: str) -> Optional[str]:
+    """``tdx-c3-standard-4`` of an ACPI-variant ``tdx-c3-standard-4-acpi<n><suffix>``, else None."""
+    if not profile_id.endswith(suffix):
+        return None
+    match = _ACPI_VARIANT.fullmatch(profile_id[: len(profile_id) - len(suffix)])
+    return match.group(1) if match else None
+
+
+def _validate_count_alternatives(count, alternatives, template, machine) -> list:
+    """A count's signed ``rtmr0_alternatives``: 1..8 exact templates, each profile once, each an ACPI
+    variant of the count's layout on the base machine other than ``template``
+    (``tdx-<machine>-acpi<n>-pd<count+1>``), or the ``-attached`` variant of ``template`` or of one
+    of those listed beside it (no pattern exists: every value is exact hex)."""
+    suffix = f"-pd{int(count) + 1}"
+    if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= MAX_RTMR0_ALTERNATIVES:
+        raise _invalid(f"data_volume_rtmr0[{count}].rtmr0_alternatives lists 1 to "
+                       f"{MAX_RTMR0_ALTERNATIVES} RTMR0 templates")
+    profiles = [_validate_template(alternative)["profile_id"] for alternative in alternatives]
+    variants = {
+        profile for profile in profiles
+        if profile != template["profile_id"] and _layout_acpi_machine(profile, suffix) == machine
+    }
+    sources = variants | {template["profile_id"]}
+    if len(set(profiles)) != len(profiles) or any(
+        profile not in variants
+        and not (profile.endswith(ATTACHED_SUFFIX) and profile[: -len(ATTACHED_SUFFIX)] in sources)
+        for profile in profiles
+    ):
+        raise _invalid(f"each data_volume_rtmr0[{count}].rtmr0_alternatives entry is one ACPI variant "
+                       f"of {machine}{suffix}, or the {suffix[1:]}{ATTACHED_SUFFIX} variant of "
+                       f"{template['profile_id']} or of one listed, once")
+    return alternatives
+
+
 def _validate_data_volume_rtmr0(gcp, max_per_vm) -> dict:
     """``gcp.data_volume_rtmr0``: for each count ``"1".."max_per_vm"`` exactly ``rtmr0_template``
     T (``tdx-<machine>[-acpi<n>]-pd<count+1>`` of the base machine) and optionally
-    ``rtmr0_alternatives`` (T's ``-attached`` variant, once); every template of every count distinct
-    from the others and from the zero-volume ones, so each count can be told apart."""
+    ``rtmr0_alternatives`` (``_validate_count_alternatives``: the layout's other ACPI variants and
+    the ``-attached`` variants of T and of those); every template of every count distinct from the
+    others and from the zero-volume ones, so each count can be told apart."""
     value = gcp["data_volume_rtmr0"]
     expected = {str(count) for count in range(1, max_per_vm + 1)}
     if not isinstance(value, dict) or set(value) != expected:
@@ -306,16 +342,7 @@ def _validate_data_volume_rtmr0(gcp, max_per_vm) -> dict:
             raise _invalid(f"data_volume_rtmr0[{count}] is not a pd{int(count) + 1} profile of {machine}")
         keys.append(_template_key(template))
         if "rtmr0_alternatives" in item:
-            alternatives = item["rtmr0_alternatives"]
-            if not isinstance(alternatives, list) or not 1 <= len(alternatives) <= MAX_RTMR0_ALTERNATIVES:
-                raise _invalid(f"data_volume_rtmr0[{count}].rtmr0_alternatives lists 1 to "
-                               f"{MAX_RTMR0_ALTERNATIVES} RTMR0 templates")
-            profiles = [_validate_template(alternative)["profile_id"] for alternative in alternatives]
-            if len(set(profiles)) != len(profiles) or any(
-                profile != template["profile_id"] + ATTACHED_SUFFIX for profile in profiles
-            ):
-                raise _invalid(f"each data_volume_rtmr0[{count}].rtmr0_alternatives entry is "
-                               f"{template['profile_id']}{ATTACHED_SUFFIX}, once")
+            alternatives = _validate_count_alternatives(count, item["rtmr0_alternatives"], template, machine)
             keys += [_template_key(alternative) for alternative in alternatives]
     if len(set(keys)) != len(keys):
         raise _invalid("a data_volume_rtmr0 template repeats another topology's template")

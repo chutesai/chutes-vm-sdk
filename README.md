@@ -23,7 +23,8 @@ python3.12 -m venv .venv
 .venv/bin/pip install .
 ```
 
-The client runs on Linux x86-64. A client installed this way has no default website, so website
+The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm64, the platforms of
+chutesai/chutes-vm-client's self-contained archives. A client installed this way has no default website, so website
 commands need `--profile vms` (the bundle's client uses `vms` by default). Verification needs
 [chutes-attest](https://github.com/chutesai/chutes-attest), which is not on PyPI;
 `chutes connect --help` prints the command that installs the pinned version. Tunnels run

@@ -521,12 +521,12 @@ def test_the_unreadable_entry_note_is_printed_once_by_the_watcher(unlock, capsys
 
 def test_an_ended_session_is_named_not_read_as_an_invalid_answer(unlock, monkeypatch):
     def ended(profile):
-        raise ValueError(f"The CLI session ended. Run chutes auth login --profile {profile}.")
+        raise ValueError(f"The CLI session ended. Run vms auth login --profile {profile}.")
 
     monkeypatch.setattr(auth, "_load", ended)
     with pytest.raises(ci.ImageRefusal) as caught:
         image_unlock.awaiting(PROFILE)
-    assert caught.value.code == "image_store_session" and "chutes auth login" in caught.value.text
+    assert caught.value.code == "image_store_session" and "vms auth login" in caught.value.text
 
 
 # --- the expected instance is the placement identity's ------------------------------------------

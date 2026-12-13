@@ -323,7 +323,7 @@ def _load_pairing(name):
     except FileNotFoundError:
         raise SessionMissing(
             "No vms API key (CHUTES_VMS_API_KEY), and the CLI session ended or was never started. "
-            f"Run chutes auth login{profile_flag(name)}."
+            f"Run vms auth login{profile_flag(name)}."
         ) from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -340,7 +340,7 @@ def _load_pairing(name):
         or type(value.get("expires_at")) not in {int, float}
         or value["expires_at"] <= time.time()
     ):
-        raise SessionMissing(f"The CLI session ended. Run chutes auth login{profile_flag(name)}.")
+        raise SessionMissing(f"The CLI session ended. Run vms auth login{profile_flag(name)}.")
     return value
 
 

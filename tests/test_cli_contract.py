@@ -184,7 +184,7 @@ def test_not_signed_in_is_exit_3_with_a_hint(monkeypatch, tmp_path):
     assert outcome.exit_code == cli_contract.EXIT_AUTH == 3
     error = _error(outcome)["error"]
     assert error["code"] == "not_signed_in"
-    assert "chutes auth login" in error["message"] and error["hint"]
+    assert "vms auth login" in error["message"] and error["hint"]
 
 
 def test_a_conflict_is_exit_6(website):

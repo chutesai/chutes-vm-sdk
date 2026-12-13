@@ -525,7 +525,7 @@ def test_forget_after_the_platform_no_longer_shows_the_volume(broker, world, mon
     else:
         def refuse(profile, operation, body):
             if platform == "no_pairing":
-                raise ValueError("The CLI session ended. Run chutes auth login --profile vms.")
+                raise ValueError("The CLI session ended. Run vms auth login --profile vms.")
             raise auth.BrokerRefusal(f"owner-vm/volumes/{operation}", 403, "compute_access_required")
 
         monkeypatch.setattr(auth, "owner_vm_volume_request", refuse)

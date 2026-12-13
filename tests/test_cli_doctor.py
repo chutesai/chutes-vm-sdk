@@ -87,7 +87,7 @@ def test_no_session_fails_with_the_sign_in_command(healthy, monkeypatch, tmp_pat
     document = json.loads(outcome.stdout)
     assert document["passed"] is False and document["ok"] is False and document["exit_code"] == 1
     session = _checks(outcome)["session"]
-    assert session["status"] == "fail" and session["fix"] == "Run chutes auth login."
+    assert session["status"] == "fail" and session["fix"] == "Run vms auth login."
     assert not (tmp_path / "profiles").exists()  # doctor creates nothing
 
 
@@ -139,6 +139,25 @@ def test_without_a_default_site_doctor_warns_and_skips_the_network(monkeypatch, 
     monkeypatch.setattr(requests, "Session", lambda: pytest.fail("no request without a site"))
     checks = {check["name"]: check for check in doctor.run_checks(None)}
     assert checks["site"]["status"] == "warn" and checks["reachable"]["status"] == "warn"
+
+
+@pytest.mark.parametrize(
+    ("system", "machine", "libc", "status"),
+    [
+        ("linux", "x86_64", ("glibc", "2.39"), "ok"),
+        ("linux", "aarch64", ("glibc", "2.34"), "ok"),
+        ("darwin", "arm64", ("", ""), "ok"),
+        ("linux", "x86_64", ("glibc", "2.31"), "warn"),
+        ("linux", "aarch64", ("", ""), "warn"),
+        ("darwin", "x86_64", ("", ""), "warn"),
+        ("win32", "amd64", ("", ""), "warn"),
+    ],
+)
+def test_the_platform_check_accepts_the_bundles_platforms(system, machine, libc, status):
+    check = doctor.check_platform(system, machine, libc)
+    assert check["status"] == status, check
+    if status == "warn":
+        assert "glibc 2.34" in check["fix"]
 
 
 def test_python_and_platform_checks():

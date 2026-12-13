@@ -85,7 +85,7 @@ class EndpointOutputRefused(EndpointError):
 
 def website_view(profile=None):
     """A ``view`` source for :class:`EndpointClient`: the endpoint's current view, which the
-    website relays to this computer's paired session (``chutes auth login``):
+    website relays to this computer's paired session (``vms auth login``):
     ``POST /api/compute/cli/endpoints/trust-record``, whose ``endpoint`` is the validator's view
     under the caller's own session (``callers`` included). ``profile``: the website (``vms``),
     else the site this client was installed for."""
@@ -756,7 +756,7 @@ class EndpointClient:
             raise EndpointRefusal(
                 "endpoint_callers_unchecked",
                 "the endpoint's current caller set cannot be read with the key alone; pass "
-                "view= (e.g. chutes.endpoint.website_view(), with chutes auth login)",
+                "view= (e.g. chutes.endpoint.website_view(), with vms auth login)",
             )
         try:
             view = self._view_source(self.endpoint_id)

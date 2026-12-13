@@ -446,7 +446,7 @@ def test_the_commands_take_the_installation_s_default_website(website, monkeypat
     # A refusal of an ended session names the login without --profile under the default.
     website.answers["keys-list"] = FakeResponse(401, {"detail": "ended"})
     outcome = website.run("keys", "list", ENDPOINT_ID)
-    assert outcome.exit_code == 3 and "Sign in again: chutes auth login." in outcome.output
+    assert outcome.exit_code == 3 and "Sign in again: vms auth login." in outcome.output
 
 
 def test_without_a_default_website_the_commands_need_profile(website, monkeypatch):
@@ -462,7 +462,7 @@ def test_without_a_default_website_the_commands_need_profile(website, monkeypatc
     assert website.requests == []
     website.answers["keys-list"] = FakeResponse(401, {"detail": "ended"})
     outcome = website.run("keys", "list", ENDPOINT_ID, "--profile", "vms")
-    assert "Sign in again: chutes auth login --profile vms." in outcome.output
+    assert "Sign in again: vms auth login --profile vms." in outcome.output
 
 
 @pytest.mark.parametrize(

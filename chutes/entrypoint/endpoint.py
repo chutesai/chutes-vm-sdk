@@ -136,13 +136,13 @@ class WebsiteRefusal(ValueError):
             from chutes.entrypoint import website_auth as auth
 
             flag = auth.profile_flag(profile) if profile else " --profile <profile>"
-            text += f" Sign in again: chutes auth login{flag}."
+            text += f" Sign in again: vms auth login{flag}."
         super().__init__(text)
 
 
 def cli_request(profile, operation, body):
     """``POST /api/compute/cli/endpoints/<operation>`` with the paired CLI session, or
-    ``/api/v1/cli/endpoints/<operation>`` with a vms API key (``chutes auth login``): the
+    ``/api/v1/cli/endpoints/<operation>`` with a vms API key (``vms auth login``): the
     profile's fixed origin, ``Authorization: Bearer <credential>``,
     this client's capabilities, no redirects, no proxy settings, a bounded JSON answer. A refusal
     is :class:`WebsiteRefusal` with its status and ``X-Compute-Problem`` code."""

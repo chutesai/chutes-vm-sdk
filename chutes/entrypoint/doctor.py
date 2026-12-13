@@ -20,7 +20,16 @@ import typer
 from chutes import cli_contract
 
 PYTHON = (3, 12)
-MACHINES = ("x86_64", "amd64")
+# The platforms the client's self-contained bundles are built for: (system, machine) -> bundle.
+PLATFORMS = {
+    ("linux", "x86_64"): "linux-x86_64",
+    ("linux", "amd64"): "linux-x86_64",
+    ("linux", "aarch64"): "linux-aarch64",
+    ("linux", "arm64"): "linux-aarch64",
+    ("darwin", "arm64"): "macos-arm64",
+}
+MIN_GLIBC = (2, 34)
+SUPPORTED = "The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm64."
 # The tunnel (chutes connect, chutes ssh, chutes vm connect): wg-quick with the userspace
 # wireguard-go, ip, and ssh; sudo unless --no-sudo.
 TUNNEL_TOOLS = ("wg", "wg-quick", "wireguard-go", "ip", "ssh")
@@ -47,12 +56,27 @@ def check_python() -> dict:
     )
 
 
-def check_platform() -> dict:
-    machine = platform.machine().lower()
-    text = f"{sys.platform} {machine}"
-    if sys.platform.startswith("linux") and machine in MACHINES:
-        return _check("platform", "ok", text)
-    return _check("platform", "warn", text, "The client runs on Linux x86-64.")
+def check_platform(system=None, machine=None, libc=None) -> dict:
+    """The platform against the bundles' (``PLATFORMS``); on Linux, glibc 2.34 or later."""
+    machine = (machine if machine is not None else platform.machine()).lower()
+    system = system if system is not None else sys.platform
+    family = "darwin" if system == "darwin" else "linux" if system.startswith("linux") else system
+    text = f"{system} {machine}"
+    bundle = PLATFORMS.get((family, machine))
+    if bundle is None:
+        return _check("platform", "warn", text, SUPPORTED)
+    if family != "linux":
+        return _check("platform", "ok", f"{text} ({bundle})")
+    library, version = libc if libc is not None else platform.libc_ver()
+    parts = str(version).split(".")
+    try:
+        found = (int(parts[0]), int(parts[1]))
+    except (IndexError, ValueError):
+        found = None
+    if library != "glibc" or found is None or found < MIN_GLIBC:
+        named = f"{library} {version}".strip() or "an unknown C library"
+        return _check("platform", "warn", f"{text}, {named}", "On Linux the client needs glibc 2.34 or later.")
+    return _check("platform", "ok", f"{text} ({bundle}, glibc {version})")
 
 
 def check_client() -> dict:
@@ -133,7 +157,7 @@ def check_session(profile: Optional[str], now=None) -> dict:
         return _check("session", "warn", "no site to check a session for", "Name the site with --profile vms.")
     from chutes import vms_api
 
-    fix = f"Run chutes auth login{website_auth.profile_flag(profile)}."
+    fix = f"Run vms auth login{website_auth.profile_flag(profile)}."
     directory = Path(os.getenv("CHUTES_PROFILE_DIR", str(Path.home() / ".chutes" / "profiles")))
     now = time.time() if now is None else now
     try:

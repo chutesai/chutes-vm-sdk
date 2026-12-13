@@ -190,15 +190,15 @@ def test_logout_without_profile_revokes_the_defaults_pairing(installed, monkeypa
 def test_an_ended_session_names_login_without_the_default_profile(installed, monkeypatch, tmp_path):
     installed("other")
     monkeypatch.setenv("CHUTES_PROFILE_DIR", str(tmp_path / "profiles"))
-    with pytest.raises(auth.SessionMissing, match=r"Run chutes auth login\.$"):
+    with pytest.raises(auth.SessionMissing, match=r"Run vms auth login\.$"):
         auth._load("other")
     path = auth._profile_path("other")
     path.write_text('{"profile": "other"}')
     path.chmod(0o600)
-    with pytest.raises(ValueError, match=r"Run chutes auth login\.$"):
+    with pytest.raises(ValueError, match=r"Run vms auth login\.$"):
         auth._load("other")
     path.rename(auth._profile_path("vms"))
-    with pytest.raises(ValueError, match="Run chutes auth login --profile vms"):
+    with pytest.raises(ValueError, match="Run vms auth login --profile vms"):
         auth._load("vms")
 
 

@@ -5,7 +5,7 @@ An endpoint is a vms.chutes.ai container deployment (or your own TDX VM image, s
 validator. Its id is the deployment's chute id. `chutes endpoint` calls one as a caller
 (isolated mode) or as its owner (owner mode).
 
-Pair the CLI with the site first: `chutes auth login`. The program client (the `chutes` CLI
+Pair the CLI with the site first: `vms auth login`. The program client (the `chutes` CLI
 bundle vms.chutes.ai serves, with the verifier) uses the `vms` profile by default; a client
 installed from a checkout of this repository needs `--profile vms` on every website command.
 
@@ -90,7 +90,7 @@ for chunk in client.call("/v1/stream", {"text": "..."}, stream=True):
     ...
 ```
 
-Pass a view source: `view=website_view()` (after `chutes auth login`; `website_view("vms")` names
+Pass a view source: `view=website_view()` (after `vms auth login`; `website_view("vms")` names
 the site). Without one, the client refuses with `endpoint_callers_unchecked`.
 
 ## What the encryption covers

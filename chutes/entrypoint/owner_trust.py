@@ -2024,7 +2024,7 @@ def ensure_saved(profile: str, review: str, *, approve: bool = False):
     owner = credential.get("owner_id")
     if canonical_uuid(owner) is None:
         raise ValueError(
-            f"The paired CLI session names no Chutes user id. Run chutes auth login{_flag(profile)}."
+            f"The paired CLI session names no Chutes user id. Run vms auth login{_flag(profile)}."
         )
     job_id = job_id_for(owner, review_id)
     directory = ensure_trust_dir()
@@ -2196,7 +2196,7 @@ def review_digest(profile: str, review) -> tuple:
     owner = credential.get("owner_id")
     if canonical_uuid(owner) is None:
         raise ValueError(
-            f"The paired CLI session names no Chutes user id. Run chutes auth login{_flag(profile)}."
+            f"The paired CLI session names no Chutes user id. Run vms auth login{_flag(profile)}."
         )
 
     def refused(reason: str) -> TrustFileRefusal:

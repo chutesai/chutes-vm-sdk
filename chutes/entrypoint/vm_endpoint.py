@@ -5,7 +5,7 @@ you hold the measurement key (Ed25519 over ``chutes-tdx-measurement-key-proof-v1
 id 0x00 the archive's sha256), registers the image and uploads the archive with the signed
 multipart protocol (64 MiB parts; ETags checkpointed, URLs never; ``--resume IMPORT_ID``).
 ``measurements add`` checks a document with the image's key and sha256 before sending it. The
-website relays every command for the paired session (``chutes auth login``).
+website relays every command for the paired session (``vms auth login``).
 """
 
 from __future__ import annotations
@@ -213,7 +213,7 @@ class Store:
 
 def _store_refusal(operation, status, code) -> VmEndpointRefusal:
     detail = PROBLEMS.get(code) or (
-        "the CLI session ended: sign in again with chutes auth login" if status == 401 else None
+        "the CLI session ended: sign in again with vms auth login" if status == 401 else None
     )
     return VmEndpointRefusal(
         "vm_endpoint_store_refused",

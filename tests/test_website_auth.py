@@ -895,7 +895,7 @@ def test_fetch_failures_become_one_fixed_refusal(monkeypatch, presented, failure
 
 def test_fetch_needs_a_live_session(monkeypatch, presented):
     def ended(_):
-        raise ValueError("The CLI session ended. Run chutes auth login --profile vms.")
+        raise ValueError("The CLI session ended. Run vms auth login --profile vms.")
 
     monkeypatch.setattr(auth, "_load", ended)
     with pytest.raises(auth.RuntimeEvidenceUnavailable, match="session ended"):

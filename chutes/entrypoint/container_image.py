@@ -140,7 +140,7 @@ class StoreRefusal(ImageRefusal):
         self.status, self.store_code, self.unreachable = status, store_code, unreachable
         named = f"HTTP {status}" if status else "no answer"
         detail = STORE_PROBLEMS.get(store_code) or (
-            "the CLI session ended: sign in again with chutes auth login" if status == 401 else None
+            "the CLI session ended: sign in again with vms auth login" if status == 401 else None
         )
         text = (
             f"the website {'did not answer' if unreachable else 'refused'} container-images/"

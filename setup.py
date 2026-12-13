@@ -15,7 +15,7 @@ import _version  # noqa
 
 # The release label (PEP 440 local version). chutes/_version.py keeps the base version, which the
 # Chutes validator compares with its minimum SDK version.
-LOCAL_LABEL = "vms.4"
+LOCAL_LABEL = "vms.5"
 version = f"{_version.version}+{LOCAL_LABEL}"
 
 setup(

@@ -276,16 +276,51 @@ def test_a_replayed_signature_is_refused_by_the_site(api, wallets, monkeypatch):
     assert refusal.exit_code == cli_contract.EXIT_AUTH
 
 
-def test_a_changed_receiver_is_read_again_once_and_saved(api, wallets):
+def test_a_changed_receiver_is_never_taken_silently(api, wallets):
     assert run("auth", "gamma", "--wallet", "ci-wallet", "--hotkey", "ci-hotkey",
                "--wallet-path", str(wallets), "--profile", "vms", "--json").exit_code == 0
     vms_gamma.forget()
     api.receiver = OTHER_RECEIVER
-    result = document(run("whoami", "--profile", "vms", "--json"))
-    assert result["credential"] == "gamma"
+    outcome = run("whoami", "--profile", "vms", "--json")
+    assert outcome.exit_code == 3 and error(outcome)["code"] == "gamma_receiver"
     receivers = [headers["X-Bittensor-Receiver"] for headers in api.headers("/api/v1/whoami")]
-    assert receivers[-2:] == [RECEIVER, OTHER_RECEIVER]
+    assert receivers[-1] == RECEIVER
+    assert json.loads(vms_gamma.config_path("vms").read_text())["receiver"] == RECEIVER
+    # Signing in again reads the site's receiver, and saves it.
+    assert run("auth", "gamma", "--wallet", "ci-wallet", "--hotkey", "ci-hotkey",
+               "--wallet-path", str(wallets), "--profile", "vms", "--json").exit_code == 0
     assert json.loads(vms_gamma.config_path("vms").read_text())["receiver"] == OTHER_RECEIVER
+
+
+def test_a_receiver_that_is_an_api_chutes_ai_publisher_is_refused(api, wallets, monkeypatch):
+    monkeypatch.setattr(vms_gamma, "production_publishers", lambda: frozenset({RECEIVER}))
+    outcome = run("auth", "gamma", "--wallet", "ci-wallet", "--hotkey", "ci-hotkey",
+                  "--wallet-path", str(wallets), "--profile", "vms", "--json")
+    assert outcome.exit_code == 12 and error(outcome)["code"] == "gamma_discovery_invalid"
+    assert ("GET", "/api/v1/whoami") not in api.calls()
+    assert not vms_gamma.config_path("vms").exists()
+
+
+def test_an_unreadable_services_document_refuses_rather_than_trusts(monkeypatch):
+    import requests
+
+    class Down:
+        trust_env = True
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, *args, **kwargs):
+            raise requests.ConnectionError("down")
+
+    monkeypatch.setattr(vms_gamma, "_publishers", {})
+    monkeypatch.setattr(requests, "Session", Down)
+    with pytest.raises(cli_contract.CliError) as refused:
+        vms_gamma.production_publishers()
+    assert refused.value.code == "gamma_discovery_invalid"
 
 
 @pytest.mark.parametrize("code", ["gamma_signature_invalid", "gamma_stale", "gamma_protected", "gamma_replayed"])

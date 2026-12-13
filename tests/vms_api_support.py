@@ -331,7 +331,11 @@ class ApiV1:
         return Session
 
     def install(self, monkeypatch):
+        from chutes import vms_gamma
+
         monkeypatch.setattr(requests, "Session", self.session())
+        # api.chutes.ai's gamma service hotkeys: none of this site's receivers.
+        monkeypatch.setattr(vms_gamma, "production_publishers", lambda: frozenset())
         return self
 
     def handle(self, method, url, body, params, headers, data=None):

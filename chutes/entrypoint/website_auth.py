@@ -800,13 +800,6 @@ def _request(profile, path, body, token=None):
             )
 
         response = sent()
-        if gamma and response.status_code == 401 and _problem_code(response) == "gamma_receiver":
-            # The site's receiver changed since it was saved: once more with its current one.
-            from chutes import vms_api
-
-            if vms_api.refresh_gamma_receiver(profile, token):
-                response.close()
-                response = sent()
         with response:
             if response.status_code != 200 and token_is_v1(token):
                 key_error = _key_refusal(response, path)

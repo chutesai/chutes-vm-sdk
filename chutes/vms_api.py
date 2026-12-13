@@ -437,18 +437,6 @@ class _Signed:
     def headers(self) -> dict:
         return self.found.signer.headers(self.method, self.target, self.data or b"", self.receiver)
 
-    def refresh_receiver(self) -> bool:
-        """After the site refused the receiver: the site's current one (saved again when it came
-        from the saved config). True when it changed."""
-        current = vms_gamma.receiver(self.profile, self.found.gamma, fresh=True)
-        if current == self.receiver:
-            return False
-        self.receiver = current
-        config = self.found.gamma
-        if config.source == "file":
-            vms_gamma.write_config(self.profile, self.found.signer, config.wallet_path, current)
-        config.receiver = current
-        return True
 
 
 def gamma_headers(profile: str, method: str, url: str, data: Optional[bytes], token: str) -> dict:
@@ -470,20 +458,6 @@ def gamma_headers(profile: str, method: str, url: str, data: Optional[bytes], to
     )
 
 
-def refresh_gamma_receiver(profile: str, token: str) -> bool:
-    """``_Signed.refresh_receiver`` for a CLI broker call: True when the site's receiver changed."""
-    found = credential(profile)
-    if found is None or found.kind != GAMMA or found.token != token:
-        return False
-    previous = vms_gamma.receiver(profile, found.gamma)
-    current = vms_gamma.receiver(profile, found.gamma, fresh=True)
-    if current == previous:
-        return False
-    if found.gamma.source == "file":
-        vms_gamma.write_config(profile, found.signer, found.gamma.wallet_path, current)
-    return True
-
-
 def request(
     profile: str,
     method: str,
@@ -500,8 +474,8 @@ def request(
     :class:`ApiError`. A 429 is sent again as ``rate_limit`` allows (always for a read or a
     request with an Idempotency-Key, whose replay is safe), and a 409 ``idempotency_in_progress``
     after its ``Retry-After``, within the same waiting budget. A hotkey-signed request signs
-    every attempt again, and is sent once more with the site's current receiver if the site
-    refused the one it named (``gamma_receiver``)."""
+    every attempt again; a refused receiver (``gamma_receiver``) is never replaced silently:
+    ``vms auth gamma`` reads the site's receiver again."""
     from chutes.entrypoint import website_auth
 
     origin = website_auth._profile(profile)["origin"]
@@ -536,7 +510,6 @@ def request(
         )
 
     budget, waited = rate_limit.max_wait(), 0.0
-    receiver_refreshed = False
     for attempt in range(IN_PROGRESS_ATTEMPTS):
         with requests.Session() as session:
             session.trust_env = False
@@ -551,11 +524,6 @@ def request(
                 if 200 <= status < 300:
                     return answer
                 error = error_from(status, response.headers, answer, method=method, path=path)
-        if error.code == "gamma_receiver" and signed is not None and not receiver_refreshed:
-            receiver_refreshed = True
-            if signed.refresh_receiver():
-                continue
-            raise error
         if error.code != "idempotency_in_progress" or idempotency is None:
             raise error
         wait = float(max(error.retry_after or 2, 1))

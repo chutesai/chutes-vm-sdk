@@ -204,6 +204,7 @@ def forget() -> None:
     """Drop the hotkeys and receivers loaded in this process (tests)."""
     _signers.clear()
     _receivers.clear()
+    _publishers.clear()
 
 
 # --- where the hotkey is: the saved config and the environment ---------------------------------
@@ -318,8 +319,42 @@ def configured(profile: str) -> Optional[Config]:
 _receivers: dict = {}
 
 
+# Where api.chutes.ai publishes its gamma service hotkeys: a site's receiver is never one of them,
+# so a signature made for the site can never act at api.chutes.ai.
+SERVICES_URL = "https://api.chutes.ai/gamma/services.json"
+_publishers: dict = {}
+
+
+def production_publishers() -> frozenset:
+    """api.chutes.ai's gamma service hotkeys (its services document's ``publishers``), read once
+    per process. Unreadable: refused (exit 12), never assumed empty."""
+    if "hotkeys" not in _publishers:
+        import requests
+
+        try:
+            with requests.Session() as session:
+                session.trust_env = False
+                response = session.get(SERVICES_URL, timeout=(5, 20), allow_redirects=False)
+                document = response.json() if response.status_code == 200 else None
+        except (requests.RequestException, ValueError):
+            document = None
+        publishers = document.get("publishers") if isinstance(document, dict) else None
+        if not isinstance(publishers, list):
+            raise cli_contract.CliError(
+                "gamma_discovery_invalid",
+                "Could not read api.chutes.ai's gamma services document to check the site's "
+                "receiver against it.",
+                exit_code=cli_contract.EXIT_PLATFORM,
+            )
+        _publishers["hotkeys"] = frozenset(
+            item.get("hotkey") for item in publishers if isinstance(item, dict)
+        )
+    return _publishers["hotkeys"]
+
+
 def discover(profile: str, *, fresh: bool = False) -> dict:
-    """The site's btauth/1 description (``GET /api/v1/gamma``, public), read once per process."""
+    """The site's btauth/1 description (``GET /api/v1/gamma``, public), read once per process. Its
+    receiver must not be one of api.chutes.ai's gamma service hotkeys."""
     if fresh or profile not in _receivers:
         from chutes import vms_api
 
@@ -343,6 +378,13 @@ def discover(profile: str, *, fresh: bool = False) -> dict:
             )
         if SCHEME not in (answer.get("schemes") or [SCHEME]):
             raise _refusal(NOT_OFFERED, "This site does not take sr25519 hotkey signatures.", hint=None)
+        if answer["receiver"] in production_publishers():
+            raise cli_contract.CliError(
+                "gamma_discovery_invalid",
+                "The site names one of api.chutes.ai's gamma service hotkeys as its receiver: "
+                "nothing was signed.",
+                exit_code=cli_contract.EXIT_PLATFORM,
+            )
         _receivers[profile] = answer
     return _receivers[profile]
 

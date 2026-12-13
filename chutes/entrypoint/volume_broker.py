@@ -185,6 +185,9 @@ class VolumeRefusal(ValueError):
     """A refused or invalid volume operation: fixed text, exit 2. ``status`` and ``code`` are the
     website's (None for a local refusal or an invalid answer)."""
 
+    # The website's Retry-After seconds for a rate limit (or None).
+    retry_after: Optional[int] = None
+
     def __init__(self, text: str, status: Optional[int] = None, code: Optional[str] = None):
         self.status, self.code = status, code
         super().__init__(text)
@@ -377,9 +380,13 @@ def call(profile: str, operation: str, body: dict) -> dict:
     try:
         return auth.volume_request(profile, operation, body)
     except auth.BrokerRefusal as exc:
-        raise _refused(operation, exc.status, exc.code, getattr(exc, "detail", None)) from None
+        refusal = _refused(operation, exc.status, exc.code, getattr(exc, "detail", None))
+        refusal.retry_after = exc.retry_after
+        raise refusal from None
     except requests.RequestException:
-        raise VolumeRefusal(f"The website did not answer volumes/{operation}.") from None
+        raise VolumeRefusal(
+            f"The website did not answer volumes/{operation}.", code="site_unreachable"
+        ) from None
 
 
 def create(

@@ -162,7 +162,7 @@ def test_a_module_2_snp_manifest_refuses_an_older_verifier_before_any_connection
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     output = " ".join(err.getvalue().split())
     assert FLOOR_TEXT in output
@@ -185,7 +185,7 @@ def test_every_snp_tee_type_alias_is_floored(monkeypatch, manifest_file, tee_typ
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     assert FLOOR_TEXT in " ".join(err.getvalue().split())
 
@@ -237,7 +237,7 @@ def test_a_turin_manifest_an_older_verifier_cannot_load_names_the_0_4_0_floor(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     output = " ".join(err.getvalue().split())
     assert "not valid for chutes-attest 0.3.0" in output and refusal in output
@@ -265,7 +265,7 @@ def test_a_genoa_module_2_manifest_an_older_verifier_cannot_load_names_the_floor
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert HINT_TEXT in " ".join(err.getvalue().split())
 
 
@@ -288,7 +288,7 @@ def test_the_load_refusal_names_the_snp_floor_only_when_it_applies(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     output = " ".join(err.getvalue().split())
     assert HINT_TEXT not in output
     assert "not published on PyPI" not in output
@@ -412,7 +412,7 @@ def test_receipt_mode_refuses_a_turin_receipt_before_any_connection(monkeypatch,
             intent_path="intent.json", receipt_key="receipt.pub", provenance_key="prov.pub",
             l0_publisher_keys="l0.json",
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance_v2.assert_not_awaited()
     output = " ".join(err.getvalue().split())
     assert "receipt verification could not complete" in output and FLOOR_TEXT in output

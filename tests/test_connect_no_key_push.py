@@ -35,7 +35,7 @@ def test_a_job_holding_a_key_connects_and_no_key_is_pushed(site, tmp_path):
 def test_a_job_holding_no_key_is_refused_before_the_tunnel(site, tmp_path):
     guest = Guest(site, provisioned=False)
     outcome = site.run("connect", "--no-key-push")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "This job holds no SSH key" in " ".join(outcome.output.split())
     assert guest.pushed == [] and PUSH not in site.requests and PEER not in site.requests
     assert not (tmp_path / "chutes0.known_hosts").exists()

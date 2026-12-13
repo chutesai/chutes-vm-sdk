@@ -1875,17 +1875,19 @@ def _inert(value) -> str:
 
 
 def run(function, *args, **kwargs):
-    """``function(...)`` with every refusal printed inert and exit 2."""
+    """``function(...)`` with every refusal printed inert and the agent contract's exit code
+    (``cli_contract``)."""
     import httpx
     import requests
+
+    from chutes import cli_contract
 
     try:
         return function(*args, **kwargs)
     except (typer.Exit, typer.Abort):
         raise
     except (ValueError, OSError, RuntimeError, requests.RequestException, httpx.HTTPError) as exc:
-        typer.echo(_inert(exc) or type(exc).__name__, err=True)
-        raise typer.Exit(2) from None
+        cli_contract.fail(exc)
 
 
 PROFILE_HELP = "The website: vms. Default: the site this client was installed for."
@@ -1917,14 +1919,24 @@ def upload_command(
     ),
 ):
     """Encrypt an image's layers to a new key on this computer and upload it."""
+    from chutes import cli_contract
+
     profile = site_profile(profile)
-    run(upload, archive, profile=profile, name=name, tag=tag, resume=resume, work_dir=work_dir)
+    uploaded = run(upload, archive, profile=profile, name=name, tag=tag, resume=resume, work_dir=work_dir)
+    cli_contract.result(
+        "image",
+        uploaded.get("image_id") if isinstance(uploaded, dict) else None,
+        image=uploaded if isinstance(uploaded, dict) else None,
+    )
 
 
 @image_app.command("list")
 def list_command(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
     """List this account's encrypted images and whether this computer holds each key."""
+    from chutes import cli_contract
+
     profile = site_profile(profile)
+    views = []
     for record in run(list_images, profile):
         held = key_spki(profile, record["image_id"]) == record["recipient_spki_sha256"]
         label = f"{record.get('name', '?')}:{record.get('tag', '?')}"
@@ -1934,14 +1946,31 @@ def list_command(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP))
                 f"bytes  key: {'this computer' if held else 'not on this computer'}"
             )
         )
+        views.append({
+            "kind": "image", "id": record["image_id"], "name": record.get("name"),
+            "tag": record.get("tag"), "state": record["state"],
+            "archive_bytes": record["archive_bytes"], "key_on_this_computer": held,
+        })
+    cli_contract.items("image_list", views)
 
 
 @image_app.command("delete")
-def delete_command(image_id: str, profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
+def delete_command(
+    image_id: str,
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help="Delete without asking (needed without a terminal)."),
+):
     """Delete an encrypted image (refused while a deployment uses it) and this computer's key."""
+    from chutes import cli_contract
+
     profile = site_profile(profile)
+    if not cli_contract.confirm(
+        f"Delete image {image_id} and its key on this computer?", yes=yes, what="Deleting an image"
+    ):
+        cli_contract.fail(cli_contract.CliError("declined", "Nothing was deleted."))
     run(delete_image, profile, image_id)
     typer.echo(f"Deleted image {image_id}.")
+    cli_contract.result("image", image_id, deleted=True)
 
 
 @key_app.command("export")
@@ -1952,8 +1981,11 @@ def export_command(
 ):
     """Copy an image key, with this computer's check of its final image, to a new file: whoever
     holds it can decrypt the image."""
+    from chutes import cli_contract
+
     profile = site_profile(profile)
     run(export_key, profile, image_id, out)
+    cli_contract.result("image_key", image_id, file=str(out))
     typer.echo(
         f"Wrote the key of image {image_id} and the final image this computer checked to {out}. "
         "Whoever holds it can decrypt the image; import it with chutes image key import."
@@ -1968,9 +2000,12 @@ def import_command(
 ):
     """Keep an exported image key and the uploading computer's checked final image (both
     checked against the image's record)."""
+    from chutes import cli_contract
+
     profile = site_profile(profile)
     path = run(import_key, profile, image_id, file)
     typer.echo(f"Imported the key of image {image_id}: {path}")
+    cli_contract.result("image_key", image_id, path=str(path))
 
 
 @image_app.command("unlock")

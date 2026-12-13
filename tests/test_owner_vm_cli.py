@@ -218,7 +218,7 @@ def test_byovm_stop_and_delete_keep_the_api_path(monkeypatch, tmp_path):
     monkeypatch.setattr(vm, "request", lambda method, path, payload=None: calls.append((method, path)) or {})
     other = "12345678-1234-4234-8234-123456789abc"
     assert run("vm", "stop", other).exit_code == 0
-    assert run("vm", "delete", other).exit_code == 0
+    assert run("vm", "delete", other, "--yes").exit_code == 0
     assert calls == [("POST", f"/vm/workloads/{other}/stop"), ("DELETE", f"/vm/workloads/{other}")]
 
 
@@ -250,10 +250,10 @@ def test_owner_stop_and_start_go_through_the_paired_session(make_site):
 def test_owner_delete_removes_the_state_only_after_the_read_back(make_site):
     site = make_site(saved=True)
     site.status_after_delete = "running"
-    outcome = run("vm", "delete", VM_ID)
-    assert outcome.exit_code == 2 and "delete_not_confirmed" in outcome.output and st.exists(VM_ID)
+    outcome = run("vm", "delete", VM_ID, "--yes")
+    assert outcome.exit_code == 1 and "delete_not_confirmed" in outcome.output and st.exists(VM_ID)
     site.status_after_delete = "deleting"
-    outcome = run("vm", "delete", VM_ID)
+    outcome = run("vm", "delete", VM_ID, "--yes")
     assert outcome.exit_code == 0 and not st.exists(VM_ID)
     assert "still holds this VM's keys: destroy every copy of it" in outcome.output
     assert [body["op"] for _, body in site.requests][-2:] == ["delete", "status"]
@@ -279,7 +279,7 @@ def test_boot_update_cli_needs_a_stopped_vm_then_applies_the_plan(make_site):
     world.catalog_entries = [world.entry_dict, newer]
     site.vm_state = "running"
     outcome = run("vm", "boot-update", VM_ID, "--yes")
-    assert outcome.exit_code == 2 and "boot_update_needs_stopped" in outcome.output
+    assert outcome.exit_code == 1 and "boot_update_needs_stopped" in outcome.output
     site.vm_state = "stopped"
     outcome = run("vm", "boot-update", VM_ID, "--yes")
     assert outcome.exit_code == 0, outcome.output
@@ -370,7 +370,7 @@ def test_unlock_watch_waits_through_transient_states_and_stops_on_a_refusal(make
     monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
     monkeypatch.setattr(vm.time, "sleep", lambda seconds: None)
     outcome = run("vm", "unlock", VM_ID, "--watch")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "Waiting: vm_not_running" in outcome.output and "Unlocked" in outcome.output
     assert "stage0_revoked" in outcome.output
 
@@ -378,7 +378,7 @@ def test_unlock_watch_waits_through_transient_states_and_stops_on_a_refusal(make
 def test_a_vm_without_state_on_this_computer_is_named(monkeypatch, tmp_path):
     monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
     outcome = run("vm", "unlock", VM_ID)
-    assert outcome.exit_code == 2 and "state_missing" in outcome.output
+    assert outcome.exit_code == 5 and "state_missing" in outcome.output
 
 
 def test_the_websites_connection_answer_is_validated(make_site):
@@ -472,12 +472,14 @@ def test_an_accepted_approval_is_recorded_only_after_the_platform_answered(make_
 @pytest.mark.parametrize("answer", OTHER_REFUSALS + [
     pytest.param(lambda: _refusal(409, IN_PROGRESS), id="409-in-progress"),
 ])
-def test_an_approval_the_platform_refuses_keeps_the_old_state(make_site, answer):
+def test_an_approval_the_platform_refuses_keeps_the_old_state(make_site, answer, request):
     site, _ = _stopped_with_a_newer_release(make_site)
     before = st.load(VM_ID)
     site.boot_update_answer = answer()
     outcome = run("vm", "boot-update", VM_ID, "--yes")
-    assert outcome.exit_code == 2, outcome.output
+    expected = {"409-other-code": 6, "500-no-code": 12, "502-in-progress-code": 12,
+                "invalid-answer": 1, "no-answer": 12, "409-in-progress": 6}
+    assert outcome.exit_code == expected[request.node.callspec.id], outcome.output
     assert st.load(VM_ID) == before  # no next_boot, same revision
     assert "boot_update_in_progress" not in outcome.output.replace(IN_PROGRESS, "")
     assert "boot-update: the VM is" not in outcome.output
@@ -507,7 +509,7 @@ def test_a_cancel_after_the_swap_began_keeps_the_pending_release_and_says_so(mak
     before = st.load(VM_ID)
     site.boot_update_answer = _refusal(409, IN_PROGRESS)
     outcome = run("vm", "boot-update", VM_ID, "--cancel", "--yes")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert (
         "Owner VM refused (boot_update_in_progress): the boot update to s0-2604.2 has already started and "
         "can no longer be cancelled; it stays approved on this computer and the VM boots s0-2604.2 at the "
@@ -517,17 +519,19 @@ def test_a_cancel_after_the_swap_began_keeps_the_pending_release_and_says_so(mak
     assert st.load(VM_ID) == before  # next_boot kept, same revision
     # A second cancel is asked again (not boot_update_nothing_pending) and gets the same answer.
     outcome = run("vm", "boot-update", VM_ID, "--cancel", "--yes")
-    assert outcome.exit_code == 2 and "boot_update_in_progress" in outcome.output
+    assert outcome.exit_code == 1 and "boot_update_in_progress" in outcome.output
     assert "boot_update_nothing_pending" not in outcome.output and st.load(VM_ID) == before
 
 
 @pytest.mark.parametrize("answer", OTHER_REFUSALS)
-def test_a_cancel_the_platform_refuses_otherwise_keeps_the_pending_release(make_site, answer):
+def test_a_cancel_the_platform_refuses_otherwise_keeps_the_pending_release(make_site, answer, request):
     site = _approved(make_site)
     before = st.load(VM_ID)
     site.boot_update_answer = answer()
     outcome = run("vm", "boot-update", VM_ID, "--cancel", "--yes")
-    assert outcome.exit_code == 2, outcome.output
+    expected = {"409-other-code": 6, "500-no-code": 12, "502-in-progress-code": 12,
+                "invalid-answer": 1, "no-answer": 12}
+    assert outcome.exit_code == expected[request.node.callspec.id], outcome.output
     assert st.load(VM_ID) == before
     assert "Cancelled" not in outcome.output and "boot_update_in_progress" not in outcome.output.replace(IN_PROGRESS, "")
 
@@ -544,7 +548,7 @@ def test_a_failed_write_after_an_accepted_approval_leaves_the_previous_state_who
 
     monkeypatch.setattr(st, "_replace", refuse)
     outcome = run("vm", "boot-update", VM_ID, "--yes")
-    assert outcome.exit_code == 2 and "No space left on device" in outcome.output
+    assert outcome.exit_code == 1 and "No space left on device" in outcome.output
     assert path.read_bytes() == previous
     assert not [entry.name for entry in path.parent.iterdir() if entry.name.endswith(".tmp")]
 
@@ -556,18 +560,45 @@ def test_owner_delete_with_the_erase_pending_until_the_host_returns(make_site, p
     explicit confirmation."""
     site = make_site(saved=True)
     site.status_after_delete = pending
-    outcome = run("vm", "delete", VM_ID, input="n\n")
+    outcome = run("vm", "delete", VM_ID, "--yes", input="n\n")
     assert outcome.exit_code == 0, outcome.output
     assert "its disk is erased when the host returns" in outcome.output
     assert "Kept this computer's keys" in outcome.output and st.exists(VM_ID)
-    outcome = run("vm", "delete", VM_ID, input="y\n")
+    outcome = run("vm", "delete", VM_ID, "--yes", input="y\n")
     assert outcome.exit_code == 0, outcome.output
     assert not st.exists(VM_ID)
     assert "still holds this VM's keys: destroy every copy of it" in outcome.output
 
 
+@pytest.mark.parametrize("flag,kept", [("--keep-keys", True), ("--forget-keys", False), (None, True)])
+def test_owner_delete_with_a_pending_erase_never_asks_without_a_terminal(
+    make_site, monkeypatch, flag, kept
+):
+    """Without a terminal, --forget-keys or --keep-keys answers the keys question; with neither,
+    the keys are kept and nothing waits."""
+    from chutes import cli_contract
+
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    site = make_site(saved=True)
+    site.status_after_delete = "lost"
+    outcome = run("vm", "delete", VM_ID, "--yes", *([flag] if flag else []))
+    assert outcome.exit_code == 0, outcome.output
+    assert "Forget this VM's keys" not in outcome.output
+    assert st.exists(VM_ID) is kept
+
+
+def test_owner_delete_needs_yes_without_a_terminal(make_site, monkeypatch):
+    from chutes import cli_contract
+
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    site = make_site(saved=True)
+    outcome = run("vm", "delete", VM_ID)
+    assert outcome.exit_code == 2 and "--yes" in outcome.output
+    assert not site.requests and st.exists(VM_ID)
+
+
 def test_owner_delete_without_a_pending_erase_asks_nothing(make_site):
     site = make_site(saved=True)
     site.status_after_delete = "deleted"
-    outcome = run("vm", "delete", VM_ID)
+    outcome = run("vm", "delete", VM_ID, "--yes")
     assert outcome.exit_code == 0 and "Forget this VM's keys" not in outcome.output and not st.exists(VM_ID)

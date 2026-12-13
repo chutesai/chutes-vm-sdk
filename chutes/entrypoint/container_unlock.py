@@ -59,22 +59,30 @@ def unlock(
         return
     if deployment is None:
         raise typer.BadParameter("Name the deployment, or use --watch.")
+    from chutes import cli_contract
+
     images = image_unlock._matching(image_unlock.awaiting(profile), deployment)
     if images:
-        image_unlock.unlock_named(
+        outcome = image_unlock.unlock_named(
             profile, deployment, trust_file=trust_file, timeout=timeout, details=details
         )
+        cli_contract.result("unlock", deployment, key="image", outcome=outcome)
         return
     outcome = volume_unlock.unlock_named(
         profile, deployment, trust_file=trust_file, timeout=timeout, details=details
     )
-    if outcome is None and approve_named(profile, deployment, yes=yes) is not None:
+    if outcome is not None:
+        cli_contract.result("unlock", deployment, key="volume", outcome=outcome)
         return
-    if outcome is None:
-        from chutes.entrypoint.website_auth import _inert
+    approved = approve_named(profile, deployment, yes=yes)
+    if approved is not None:
+        cli_contract.result("unlock", deployment, key="volume_approval", outcome=approved)
+        return
+    from chutes.entrypoint.website_auth import _inert
 
-        typer.echo(_inert(f"{deployment} is not waiting for an image or volume key."))
-        raise typer.Exit(1)
+    text = _inert(f"{deployment} is not waiting for an image or volume key.")
+    typer.echo(text)
+    raise cli_contract.stop(cli_contract.EXIT_CONFLICT, "not_waiting", text)
 
 
 def approve_named(profile: str, deployment: str, *, yes: bool = False, echo=None) -> Optional[str]:
@@ -94,9 +102,11 @@ def approve_named(profile: str, deployment: str, *, yes: bool = False, echo=None
     echo(_inert(volume_approval.wait_line(item)))
 
     def confirm(lines):
+        from chutes import cli_contract
+
         for line in lines:
             echo(_inert(line))
-        return yes or typer.confirm("Approve?", default=False)
+        return cli_contract.confirm("Approve?", yes=yes, what="Approving the waiting image")
 
     try:
         return volume_approval.approve_waiting(

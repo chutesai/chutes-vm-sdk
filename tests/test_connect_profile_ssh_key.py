@@ -185,7 +185,7 @@ def test_a_placement_mismatch_at_the_key_push_refuses_before_the_tunnel(site, wh
             provisioned=False
         )
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert site.c.PLACEMENT_MISMATCH in " ".join(outcome.output.split())
     assert site.requests == ([STATUS] if where == "status" else [STATUS, PUSH])
     assert "Verified and connected." not in outcome.output and "SSH: " not in outcome.output

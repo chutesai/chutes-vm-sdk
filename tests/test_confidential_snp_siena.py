@@ -126,7 +126,7 @@ def test_a_module_3_snp_manifest_refuses_an_older_verifier_before_any_connection
     err = _stderr(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(tmp_path)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     output = " ".join(err.getvalue().split())
     assert FLOOR_TEXT in output
@@ -169,7 +169,7 @@ def test_an_older_verifier_that_cannot_load_a_module_3_manifest_names_the_0_5_0_
             "203.0.113.10", 8443, str(manifest), None, False, 1, "/trusted/manifest.sig",
             "/trusted/cosign.pub",
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     output = " ".join(err.getvalue().split())
     assert "This SEV-SNP manifest needs SNP policy module 3 (an AMD Siena pin" in output
     assert "it needs >= 0.5.0" in output

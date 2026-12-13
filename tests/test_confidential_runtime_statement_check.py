@@ -672,7 +672,7 @@ MONKEYPATCHED_FAILURES = {
 
 
 def _refused_before_any_key_push(site, outcome):
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert FAILED_LINE in outcome.output.splitlines()
     assert "Verified" not in outcome.output and "VERIFIED" not in outcome.output
     assert site.requests == [] and "pin" not in site.calls
@@ -726,6 +726,15 @@ def test_the_provisioning_token_never_reaches_the_context_rows_or_capture(site):
     assert token.split(".")[1] not in serialised
     assert capture["context"]["token_placement_claims"] == site.a.claims()
     assert set(capture["context"]) == check.CONTEXT_KEYS
+
+
+def _fetch_exit(answer):
+    """The exit code of a refused fetch: by the website's status (409 conflict 6, 5xx platform 12),
+    12 for no answer, 1 for an answer this client refuses; never a verification failure."""
+    sample = answer("https://vms.chutes.ai/api/compute/cli/evidence", {"workload_id": "j"})
+    if isinstance(sample, requests.RequestException):
+        return 12
+    return {409: 6, 502: 12, 503: 12}.get(sample.status_code, 1)
 
 
 @pytest.mark.parametrize(
@@ -792,7 +801,7 @@ def test_a_failed_fetch_exits_1_before_any_key_push(site, answer, text):
 
     site.evidence_answer = recorded
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == _fetch_exit(answer), outcome.output
     assert text in outcome.output.splitlines()
     assert "\x1b" not in outcome.output
     assert "Verified" not in outcome.output and site.requests == [] and site.captures == []
@@ -896,7 +905,7 @@ def test_an_answer_after_a_starting_refusal_is_verified_in_full(site, monkeypatc
     )
     site.evidence_answer = lambda url, body: next(answers)(url, body)
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert FAILED_LINE in outcome.output.splitlines()
     assert "Verified" not in outcome.output and "VERIFIED" not in outcome.output
     assert site.requests == [] and "pin" not in site.calls
@@ -932,7 +941,7 @@ def test_a_machine_still_starting_after_the_window_is_refused(site, monkeypatch,
     answer, text = STARTING_ANSWERS[name]
     sleeps = _starting(site, monkeypatch, answer, 99)
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == _fetch_exit(answer), outcome.output
     lines = outcome.output.splitlines()
     assert lines.count(check.STARTING_LINE) == 1 and text in lines
     assert sleeps == STARTING_WAITS[name] and sum(sleeps) <= check.STARTING_WINDOW_SECONDS
@@ -947,7 +956,7 @@ def test_the_window_ends_the_asks_early_when_they_are_slow(site, monkeypatch):
     clock = iter(range(0, 10_000, 40))
     monkeypatch.setattr(check.time, "monotonic", lambda: next(clock))
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 12, outcome.output
     assert text in outcome.output.splitlines()
     # Deadline 100: asks at clock 40 (+2) and 80 (+4) go on; at 120 (+8) the window has ended.
     assert sleeps == [2, 4] and site.operations() == ["connect"] + ["evidence"] * 3
@@ -978,7 +987,7 @@ def test_a_starting_answers_retry_after_is_honoured_within_the_window(
     monkeypatch.setattr(check.time, "monotonic", lambda: clock[0])
     monkeypatch.setattr(check.time, "sleep", sleep)
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 6, outcome.output
     assert (
         "The machine is still starting (HTTP 409, EVIDENCE_PLACEMENT_STARTING). Connect again in "
         "a minute." in outcome.output.splitlines()
@@ -1010,7 +1019,7 @@ def test_a_starting_answer_then_another_refusal_is_refused_at_once(site, monkeyp
     )
     site.evidence_answer = lambda url, body: next(answers)(url, body)
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 6, outcome.output
     assert (
         "The runtime statement is unavailable (HTTP 409, NONCE_REPLAYED); refusing to connect."
         in outcome.output.splitlines()
@@ -1053,7 +1062,7 @@ def test_connect_refusals_print_their_fixed_text_and_exit_2(site, code, text):
         409, headers={"X-Compute-Problem": code} if code else {}
     )
     outcome = site.run("connect")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert outcome.output.splitlines() == [text]
     assert site.calls == [] and site.requests == []
 
@@ -1167,7 +1176,7 @@ def test_receipt_mode_never_fetches_the_statement(site, monkeypatch):
     )
     _catalog_job(site)
     outcome = site.run("connect", *receipt)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert len(calls) == 1 and site.operations() == ["connect"] and site.captures == []
     assert "Runtime statement" not in outcome.output
     # A Google Cloud job's launch record is never checked in receipt mode either: refused.
@@ -1197,7 +1206,7 @@ def test_the_nonce_rule(site):
         site.broker_calls.clear()
         site.calls.clear()
         outcome = site.run("connect", "--nonce", bad)
-        assert outcome.exit_code == 2, outcome.output
+        assert outcome.exit_code == 1, outcome.output
         assert "--nonce must be 64 lowercase hexadecimal characters" in outcome.output
         assert site.calls == [] and site.operations() == ["connect"]
 
@@ -1803,7 +1812,7 @@ def test_a_tdx_manifest_without_key_ids_is_refused_before_any_guest_request(tdx_
     ids"), never runs."""
     tdx_site.manifest_bytes = _unkeyed_tdx_manifest_bytes()
     outcome = tdx_site.run("connect")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "names no gcp_tdx.identity_key_ids" in " ".join(outcome.output.split())
     assert "Verified" not in outcome.output and "VERIFIED" not in outcome.output
     assert tdx_site.calls == [] and tdx_site.requests == [] and tdx_site.captures == []

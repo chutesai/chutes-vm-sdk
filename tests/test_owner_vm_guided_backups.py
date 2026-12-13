@@ -115,7 +115,7 @@ def test_one_run_makes_every_backup_at_its_gate_and_connects(world, client, tunn
 def test_without_backup_dir_every_gate_still_refuses(world, client, tunnel, backups):
     volume_id = attach(world)
     outcome = run("vm", "connect", VM_ID, "--accept-volume", volume_id)
-    assert outcome.exit_code == 2 and "key_backup_required" in outcome.output
+    assert outcome.exit_code == 1 and "key_backup_required" in outcome.output
     assert world.stage0.claim is None and world.stage0.keys is None and tunnel == []
     assert client[-1]["backups"] is None and list(backups.iterdir()) == []
 
@@ -124,7 +124,7 @@ def test_a_refused_passphrase_stops_before_any_key_or_claim(world, client, tunne
     attach(world)
     outcome = run("vm", "connect", VM_ID, "--backup-dir", str(backups), "--without-volumes",
                   input="short\nshort\n")
-    assert outcome.exit_code == 2 and "backup_passphrase" in outcome.output
+    assert outcome.exit_code == 1 and "backup_passphrase" in outcome.output
     assert world.stage0.claim is None and world.stage0.keys is None and tunnel == []
     assert list(backups.iterdir()) == []
 
@@ -142,7 +142,7 @@ def test_a_failed_backup_after_the_commit_stops_before_the_tunnel(world, client,
     monkeypatch.setattr(ovm, "key_backup", failing)
     outcome = run("vm", "connect", VM_ID, "--backup-dir", str(backups), "--accept-volume", volume_id,
                   input=PROMPTED)
-    assert outcome.exit_code == 2 and "backup_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "backup_invalid" in outcome.output
     assert "Unlocked" in outcome.output and tunnel == []
     assert not st.backup_current(st.load(VM_ID))
 
@@ -152,10 +152,10 @@ def test_a_reconnect_with_a_stale_backup_writes_new_ones_instead_of_refusing(wor
     makes them, then connects."""
     volume_id = attach(world)
     ovm.key_backup(VM_ID, backups / "by-hand.vm-backup", PASS)
-    assert run("vm", "connect", VM_ID, "--accept-volume", volume_id).exit_code == 2  # key_backup_required
+    assert run("vm", "connect", VM_ID, "--accept-volume", volume_id).exit_code == 1  # key_backup_required
     vol.key_backup("vms", backups / "by-hand.keyring", PASS)
     outcome = run("vm", "connect", VM_ID)
-    assert outcome.exit_code == 2 and "key_backup_stale" in outcome.output and tunnel == []
+    assert outcome.exit_code == 1 and "key_backup_stale" in outcome.output and tunnel == []
     outcome = run("vm", "connect", VM_ID, "--backup-dir", str(backups), input=PROMPTED)
     assert outcome.exit_code == 0, outcome.output
     assert tunnel == ["tunnel", "ssh"]
@@ -192,7 +192,7 @@ def test_the_backup_directory_must_be_a_directory_outside_the_clients_state(worl
         target = home / ".chutes" / "backups"
         target.mkdir(parents=True)
     outcome = run("vm", "connect", VM_ID, "--backup-dir", str(target), input=PROMPTED)
-    assert outcome.exit_code == 2 and "backup_dir_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "backup_dir_invalid" in outcome.output
     assert client == []
 
 
@@ -221,12 +221,12 @@ def test_a_reboot_with_a_stale_keyring_writes_it_before_the_claim(world, client,
     the keyring before the claim, not after it."""
     volume_id = attach(world)
     ovm.key_backup(VM_ID, backups / "by-hand.vm-backup", PASS)
-    assert run("vm", "connect", VM_ID, "--accept-volume", volume_id).exit_code == 2  # key_backup_required
+    assert run("vm", "connect", VM_ID, "--accept-volume", volume_id).exit_code == 1  # key_backup_required
     vol.key_backup("vms", backups / "by-hand.keyring", PASS)
     assert run("vm", "unlock", VM_ID).exit_code == 0  # the first unlock: both backups now lack the pins
     world.new_boot()
     outcome = run("vm", "connect", VM_ID)
-    assert outcome.exit_code == 2 and "key_backup_stale" in outcome.output and tunnel == []
+    assert outcome.exit_code == 1 and "key_backup_stale" in outcome.output and tunnel == []
     outcome = run("vm", "connect", VM_ID, "--backup-dir", str(backups), input=PROMPTED)
     assert outcome.exit_code == 0, outcome.output
     (keyring,) = files(backups, ".json")

@@ -151,9 +151,17 @@ def _inert(value) -> str:
     return inert(value)
 
 
-def _fail(exc, code=2):
-    typer.echo(_inert(exc), err=True)
-    raise typer.Exit(code) from None
+def _fail(exc, code=None):
+    """Stop with ``exc`` under the agent contract (its exit code and error object)."""
+    from chutes import cli_contract
+
+    cli_contract.fail(exc)
+
+
+def _result(kind, id=None, **fields):
+    from chutes import cli_contract
+
+    cli_contract.result(kind, id, **fields)
 
 
 def _profile(profile):
@@ -1066,6 +1074,8 @@ def image_upload(
                 account_user_id(name_, user_id), facts["archive_sha256"]
             )
             typer.echo(message.hex())
+            _result("key_proof_message", None, message_hex=message.hex(),
+                    archive_sha256=facts["archive_sha256"])
             return
         if resume is not None:
             view = upload(archive, profile=name_, resume=resume)
@@ -1103,6 +1113,7 @@ def image_upload(
             "measurements.json.sig"
         )
     )
+    _result("vm_endpoint_image", view["image_id"], state=view["state"])
 
 
 @image_app.command("list")
@@ -1125,6 +1136,12 @@ def image_list(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
                 f"{item['archive_sha256']}  {item['disk_size_gb']} GiB  key {item['measurement_key_sha256']}"
             )
         )
+    from chutes import cli_contract
+
+    cli_contract.items(
+        "vm_endpoint_image_list",
+        ({"kind": "vm_endpoint_image", "id": item["image_id"], **item} for item in items),
+    )
 
 
 @image_app.command("get")
@@ -1142,21 +1159,31 @@ def image_get(
     except (ValueError, OSError, requests.RequestException) as exc:
         _fail(exc)
     typer.echo(json.dumps(view, indent=2, sort_keys=True))
+    _result("vm_endpoint_image", image_id, image=view)
 
 
 @image_app.command("delete")
 def image_delete(
     image_id: str = typer.Argument(..., help="The image id."),
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help="Delete without asking (needed without a terminal)."),
 ):
     """Delete a VM endpoint image no endpoint uses."""
+    from chutes import cli_contract
+
     try:
+        site = _profile(profile)
+        if not cli_contract.confirm(
+            f"Delete VM endpoint image {image_id}?", yes=yes, what="Deleting an image"
+        ):
+            raise cli_contract.CliError("declined", "Nothing was deleted.")
         view = validate_image(
-            Store(_profile(profile)).call("delete", {"image_id": image_id}), image_id=image_id
+            Store(site).call("delete", {"image_id": image_id}), image_id=image_id
         )
-    except (ValueError, OSError, requests.RequestException) as exc:
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
         _fail(exc)
     typer.echo(_inert(f"Image {image_id}: {view['state']}."))
+    _result("vm_endpoint_image", image_id, state=view["state"])
 
 
 @measurements_app.command("add")
@@ -1176,6 +1203,8 @@ def measurements_add(
     typer.echo(
         _inert(f"Registered document {answer['document_id']} (sha256 {answer['document_sha256']}).")
     )
+    _result("measurement_document", answer["document_id"], image_id=image_id,
+            document_sha256=answer["document_sha256"])
 
 
 @measurements_app.command("list")
@@ -1200,6 +1229,17 @@ def measurements_list(
                     f"{item.get('document_id')}  sha256 {item.get('document_sha256')}  {item.get('created_at')}"
                 )
             )
+    from chutes import cli_contract
+
+    cli_contract.items(
+        "measurement_document_list",
+        (
+            {"kind": "measurement_document", "id": item.get("document_id"), **item}
+            for item in items
+            if isinstance(item, dict)
+        ),
+        image_id=image_id,
+    )
 
 
 @vm_app.command("deploy")
@@ -1281,6 +1321,14 @@ def deploy_command(
     except (ValueError, OSError, requests.RequestException) as exc:
         _fail(exc)
     review, endpoint = answer["review"], answer.get("endpoint")
+    _result(
+        "vm_endpoint_deploy",
+        (endpoint or {}).get("endpoint_id"),
+        review_id=review.get("review_id"),
+        review_state=review.get("state"),
+        needs_approval=bool(review.get("needs_approval")),
+        endpoint_id=(endpoint or {}).get("endpoint_id"),
+    )
     typer.echo(_inert(f"Review {review.get('review_id')}: {review.get('state')}."))
     window = key_window_line((review.get("vm") or {}).get("key_window"))
     if window is not None:
@@ -1333,6 +1381,8 @@ def replicas_command(
             f"Endpoint {endpoint_id}: {replicas} replica(s); VMs held {vm.get('held_instances')}."
         )
     )
+    _result("vm_endpoint", endpoint_id, replicas=replicas, held_instances=vm.get("held_instances"),
+            lease_url=_lease_url(vm))
     lease = _lease_url(vm)
     if lease is not None:
         typer.echo(_inert(f"Lease: {lease}"))
@@ -1342,18 +1392,26 @@ def replicas_command(
 def delete_command(
     endpoint: str = typer.Argument(..., help="The endpoint id."),
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help="Delete without asking (needed without a terminal)."),
 ):
     """Delete a stopped TDX VM endpoint (scale it to 0 and wait for its VMs to be deleted first)."""
+    from chutes import cli_contract
     from chutes.endpoint import trust as endpoint_trust
 
     try:
         endpoint_id = endpoint_trust.canonical_endpoint_id(endpoint)
-        answer = _endpoint_request(_profile(profile), "vm-delete", {"endpoint_id": endpoint_id})
+        site = _profile(profile)
+        if not cli_contract.confirm(
+            f"Delete endpoint {endpoint_id}?", yes=yes, what="Deleting an endpoint"
+        ):
+            raise cli_contract.CliError("declined", "Nothing was deleted.")
+        answer = _endpoint_request(site, "vm-delete", {"endpoint_id": endpoint_id})
         if not isinstance(answer, dict) or answer.get("deleted") is not True:
             raise _invalid("delete")
-    except (ValueError, OSError, requests.RequestException) as exc:
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
         _fail(exc)
     typer.echo(_inert(f"Deleted endpoint {endpoint_id}."))
+    _result("vm_endpoint", endpoint_id, deleted=True)
 
 
 @vm_app.command("status")
@@ -1374,3 +1432,4 @@ def status_command(
         _fail(exc)
     for line in lines:
         typer.echo(_inert(line))
+    _result("vm_endpoint", endpoint_id, status=answer)

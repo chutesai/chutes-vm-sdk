@@ -106,7 +106,7 @@ def test_the_ssh_only_peer_lists_no_application_port(site, tmp_path):
 def test_a_guest_that_does_not_enforce_it_is_refused_before_the_peer(site, tmp_path):
     guest = OverlayGuest(site, capable=False)
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "does not enforce the SSH-only peer" in " ".join(outcome.output.split())
     assert guest.peers == [] and PEER not in site.requests
     assert not (tmp_path / "chutes0.conf").exists()
@@ -117,7 +117,7 @@ def test_a_guest_that_does_not_grant_it_is_refused_before_the_tunnel(site, tmp_p
     calls = []
     monkeypatch.setattr(c, "_wgquick", lambda *args: calls.append(args) or 0)
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "did not grant an SSH-only" in outcome.output
     assert calls == [] and not (tmp_path / "chutes0.conf").exists()
 
@@ -168,13 +168,13 @@ def test_a_refresh_answered_with_another_peer_is_refused(site, tmp_path, monkeyp
     OverlayGuest(site, client_ip="10.66.0.9")
     monkeypatch.setattr(c, "_wg_pubkey", lambda private: "existing-pub")
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh", "--refresh")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "another peer or key" in " ".join(outcome.output.split())
 
 
 def test_refresh_needs_the_tunnel_file(site, tmp_path):
     OverlayGuest(site)
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh", "--refresh")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "--refresh needs this client's tunnel file" in " ".join(outcome.output.split())
     assert PEER not in site.requests

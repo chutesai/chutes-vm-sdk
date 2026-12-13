@@ -13,6 +13,7 @@ from typing import Optional
 
 import typer
 
+from chutes import cli_contract
 from chutes.entrypoint import volume_broker as broker
 from chutes.entrypoint.volume_broker import VolumeRefusal
 
@@ -45,8 +46,60 @@ def _echo(text, err: bool = False) -> None:
 
 
 def _refuse(exc) -> None:
-    _echo(exc, err=True)
-    raise typer.Exit(2)
+    cli_contract.fail(exc)
+
+
+def _usage(text) -> None:
+    cli_contract.fail(cli_contract.CliError("usage_error", text, exit_code=cli_contract.EXIT_USAGE))
+
+
+def _volume_view(profile: str, volume: dict) -> dict:
+    """A volume as the result object shows it (``--json``)."""
+    return {
+        "kind": "volume",
+        "id": volume["id"],
+        "name": volume["name"],
+        "state": volume["state"],
+        "size_gb": volume["size_gb"],
+        "zone": volume["zone"],
+        "custody": volume["custody"],
+        "attached": volume["attached"],
+        "created_at": volume["created_at"],
+    }
+
+
+def _volume_result(profile: str, volume: dict, **fields) -> None:
+    view = _volume_view(profile, volume)
+    cli_contract.result(view.pop("kind"), view.pop("id"), **view, **fields)
+
+
+PHRASE_OUT_HELP = (
+    "Write the new phrase to this new file (mode 0600) instead of showing it and asking for three "
+    "of its words; needed without a terminal."
+)
+PHRASE_FILE_HELP = "Read the phrase from this file (- for standard input) instead of asking."
+PHRASE_FD_HELP = "Read the phrase from this open file descriptor instead of asking."
+
+
+def _phrase_steps(phrase_out, show, confirm):
+    """The ``show`` and ``confirm`` steps of a new phrase: with ``--phrase-out`` the phrase goes to
+    that new file and nothing is asked; without it, shown and confirmed on a terminal, and refused
+    (``input_required``) without one, before the phrase is made known anywhere."""
+    if phrase_out is None:
+        def shown(words):
+            cli_contract.require_terminal("A new phrase must be written down", "--phrase-out FILE")
+            show(words)
+
+        return shown, confirm
+
+    def written(words):
+        cli_contract.write_new_file(phrase_out, " ".join(words))
+        _echo(
+            f"Wrote the phrase to {phrase_out} (mode 0600). It is shown nowhere else, and Chutes "
+            "does not keep it: move it somewhere safe."
+        )
+
+    return written, lambda words: None
 
 
 def _holder(attached) -> str:
@@ -165,15 +218,20 @@ def create(
         "the exact image digests you approve with chutes volume approve --review REVIEW, and "
         "restarts on its own). Default: the website's.",
     ),
+    phrase_out: Optional[str] = typer.Option(
+        None,
+        "--phrase-out",
+        help="--key chutes on a computer without an approval key yet: " + PHRASE_OUT_HELP,
+    ),
 ):
     """Create a volume (a persistent disk)."""
     from chutes.entrypoint import volume_approval as va
 
     if name_argument is not None and name is not None and name_argument != name:
-        _refuse("Name the volume once: NAME or --name.")
+        _usage("Name the volume once: NAME or --name.")
     name = name if name is not None else name_argument
     if name is None:
-        _refuse("Name the volume: chutes volume create NAME --size SIZE --zone ZONE.")
+        _usage("Name the volume: chutes volume create NAME --size SIZE --zone ZONE.")
     try:
         site = _site(profile)
         approval_key = None
@@ -181,7 +239,8 @@ def create(
             # The receipt is checked under the pinned service key: the service must be the
             # published one before any volume is made.
             va.check_catalog(site)
-            record, made = va.ensure_record(site, show=_show_approval_words, confirm=_confirm_words)
+            show, confirm = _phrase_steps(phrase_out, _show_approval_words, _confirm_words)
+            record, made = va.ensure_record(site, show=show, confirm=confirm)
             if made:
                 _echo(f"This computer keeps your approval key in {va.record_path(site)}.")
             approval_key = record["approval_key"]
@@ -198,6 +257,7 @@ def create(
             _check_created(site, volume)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    _volume_result(site, volume)
     for line in _lines(site, volume):
         _echo(line)
     _echo(_custody_line(volume))
@@ -230,6 +290,12 @@ def list_volumes(profile: Optional[str] = _profile_option()):
         answer = broker.list_volumes(site)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.items(
+        "volume_list",
+        (_volume_view(site, volume) for volume in sorted(answer["items"], key=lambda item: (item["name"], item["id"]))),
+        enabled=answer["enabled"],
+        reason=answer["reason"] if not answer["enabled"] else None,
+    )
     if not answer["enabled"]:
         _echo(answer["reason"])
         return
@@ -262,6 +328,7 @@ def get(
         volume = broker.get(site, volume_id)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    _volume_result(site, volume)
     for line in _lines(site, volume):
         _echo(line)
     if volume["custody"] == broker.VAULT_CUSTODY:
@@ -284,6 +351,7 @@ def detach(
         volume = broker.detach(site, volume_id)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    _volume_result(site, volume)
     for line in _lines(site, volume):
         _echo(line)
     _echo(_attach_hint(volume))
@@ -297,14 +365,15 @@ def delete(
     volume_id: str = typer.Argument(..., help="The volume id."),
     profile: Optional[str] = _profile_option(),
     yes: bool = typer.Option(
-        False, "--yes", help="Do not ask for the volume's name (non-interactive use)."
+        False, "--yes", help="Do not ask for the volume's name (needed without a terminal)."
     ),
 ):
     """Delete a volume that is not attached: its key and its disk are erased. This cannot be
     undone."""
     try:
         profile = _site(profile)
-        if yes is not True:
+        if not cli_contract.assume_yes(yes):
+            cli_contract.require_confirmation("Deleting a volume")
             current = broker.get(profile, volume_id)
             typed = typer.prompt(
                 f"Type the volume's name ({current['name']}) to delete it and erase its data"
@@ -314,6 +383,7 @@ def delete(
         volume = broker.delete(profile, volume_id)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    _volume_result(profile, volume)
     for line in _lines(profile, volume):
         _echo(line)
     _echo(
@@ -356,16 +426,20 @@ def _confirm_words(words) -> None:
 def key_init(
     volume: str = typer.Argument(..., help="The volume's name or id."),
     profile: Optional[str] = _profile_option(),
+    phrase_out: Optional[str] = typer.Option(None, "--phrase-out", help=PHRASE_OUT_HELP),
 ):
     """Make a new recovery phrase for a volume you hold the key of, before its first use."""
     from chutes.entrypoint import volume_keys
 
     try:
-        answer, _phrase, path = volume_keys.init(
-            _site(profile), volume, show=_show_words, confirm=_confirm_words
-        )
+        show, confirm = _phrase_steps(phrase_out, _show_words, _confirm_words)
+        answer, _phrase, path = volume_keys.init(_site(profile), volume, show=show, confirm=confirm)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result(
+        "volume_key", answer["id"], name=answer["name"], phrase_path=str(path),
+        phrase_out=phrase_out,
+    )
     _echo(f"Volume {answer['name']}: key set. This computer keeps its phrase in {path}.")
     _echo(
         "Unlock its container after every start with chutes container unlock JOB (add --watch on "
@@ -377,15 +451,21 @@ def key_init(
 def key_add(
     volume: str = typer.Argument(..., help="The volume's name or id."),
     profile: Optional[str] = _profile_option(),
+    phrase_file: Optional[str] = typer.Option(None, "--phrase-file", help=PHRASE_FILE_HELP),
+    phrase_fd: Optional[int] = typer.Option(None, "--phrase-fd", help=PHRASE_FD_HELP),
 ):
     """Keep a volume's recovery phrase on this computer (checked against its key)."""
     from chutes.entrypoint import volume_keys
 
     try:
-        phrase = typer.prompt("Recovery phrase", hide_input=True)
+        phrase = cli_contract.secret(
+            "Recovery phrase", file=phrase_file, fd=phrase_fd,
+            flag="--phrase-file", fd_flag="--phrase-fd",
+        )
         answer, path = volume_keys.add(_site(profile), volume, phrase)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result("volume_key", answer["id"], name=answer["name"], phrase_path=str(path))
     _echo(f"Volume {answer['name']}: this computer keeps its phrase in {path}.")
 
 
@@ -402,6 +482,7 @@ def key_show(
         answer, phrase = volume_keys.show(_site(profile), volume)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result("volume_key", answer["id"], name=answer["name"], phrase=phrase)
     _echo(f"Volume {answer['name']}: {phrase}")
 
 
@@ -411,9 +492,7 @@ def key_show(
 def _prompt_yes(lines, *, yes: bool) -> bool:
     for line in lines:
         _echo(line)
-    if yes:
-        return True
-    return typer.confirm("Approve?", default=False)
+    return cli_contract.confirm("Approve?", yes=yes, what="Signing an approval")
 
 
 @volume_app.command(
@@ -449,7 +528,7 @@ def approve(
     remove_ssh_key: list[str] = typer.Option(
         [], "--remove-ssh-key", help="An approved SSH key to remove (as for --ssh-key, or its SHA256: fingerprint). Repeatable."
     ),
-    yes: bool = typer.Option(False, "--yes", help="Do not ask before signing (non-interactive use)."),
+    yes: bool = typer.Option(False, "--yes", help="Do not ask before signing (needed without a terminal)."),
     profile: Optional[str] = _profile_option(),
 ):
     """Sign the volume's next approval with this computer's approval key and record it with the
@@ -457,7 +536,7 @@ def approve(
     from chutes.entrypoint import volume_approval as va
 
     try:
-        va.approve(
+        outcome = va.approve(
             _site(profile),
             volume,
             review=review,
@@ -470,6 +549,7 @@ def approve(
         )
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result("volume_approval", volume, outcome=outcome)
 
 
 approval_key_app = typer.Typer(
@@ -480,33 +560,48 @@ volume_app.add_typer(approval_key_app, name="approval-key")
 
 
 @approval_key_app.command("init", help="Make a new approval phrase and keep it on this computer (once per account).")
-def approval_key_init(profile: Optional[str] = _profile_option()):
+def approval_key_init(
+    profile: Optional[str] = _profile_option(),
+    phrase_out: Optional[str] = typer.Option(None, "--phrase-out", help=PHRASE_OUT_HELP),
+):
     """Make a new approval phrase, show it once and keep it here."""
     from chutes.entrypoint import volume_approval as va
 
     try:
         site = _site(profile)
-        record, path = va.init(site, show=_show_approval_words, confirm=_confirm_words)
+        show, confirm = _phrase_steps(phrase_out, _show_approval_words, _confirm_words)
+        record, path = va.init(site, show=show, confirm=confirm)
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result(
+        "approval_key", record["approval_key"], phrase_path=str(path), phrase_out=phrase_out
+    )
     _echo(f"Approval key {record['approval_key']}: this computer keeps its phrase in {path}.")
 
 
 @approval_key_app.command("add", help="Keep your approval phrase on this computer (from another computer, or after a reinstall).")
-def approval_key_add(profile: Optional[str] = _profile_option()):
+def approval_key_add(
+    profile: Optional[str] = _profile_option(),
+    phrase_file: Optional[str] = typer.Option(None, "--phrase-file", help=PHRASE_FILE_HELP),
+    phrase_fd: Optional[int] = typer.Option(None, "--phrase-fd", help=PHRASE_FD_HELP),
+):
     """Keep your approval phrase on this computer."""
     from chutes.entrypoint import owner_phrase
     from chutes.entrypoint import volume_approval as va
 
     try:
         site = _site(profile)
-        phrase = typer.prompt("Approval phrase", hide_input=True)
+        phrase = cli_contract.secret(
+            "Approval phrase", file=phrase_file, fd=phrase_fd,
+            flag="--phrase-file", fd_flag="--phrase-fd",
+        )
         try:
             record, path = va.store_phrase(site, phrase)
         except owner_phrase.PhraseInvalid as exc:
             raise VolumeRefusal(f"That is not a valid recovery phrase ({exc.detail}).") from None
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result("approval_key", record["approval_key"], phrase_path=str(path))
     _echo(f"Approval key {record['approval_key']}: this computer keeps its phrase in {path}.")
 
 
@@ -522,6 +617,10 @@ def approval_key_show(
         record = va.require_record(_site(profile))
     except (VolumeRefusal, ValueError, OSError) as exc:
         _refuse(exc)
+    cli_contract.result(
+        "approval_key", record["approval_key"], owner_id=record["owner_id"],
+        **({"phrase": record["phrase"]} if phrase else {}),
+    )
     _echo(f"Approval key {record['approval_key']}" + (f" (account {record['owner_id']})" if record["owner_id"] else ""))
     if phrase:
         _echo(f"Approval phrase: {record['phrase']}")

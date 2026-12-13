@@ -106,7 +106,7 @@ def test_key_backup_status_and_connect_blocks_until_the_backup_is_made_again(tdx
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **kwargs: tunnels.append(args))
     monkeypatch.setattr(ovm.OwnerVmClient, "run", lambda self, **kwargs: pytest.fail("no unlock while stale"))
     outcome = CliRunner().invoke(app, ["vm", "connect", VM_ID])
-    assert outcome.exit_code == 2 and "key_backup_stale" in outcome.output and tunnels == []
+    assert outcome.exit_code == 1 and "key_backup_stale" in outcome.output and tunnels == []
     outcome = CliRunner().invoke(app, ["vm", "key-backup", VM_ID, "--out", str(tdx.tmp / "b2")],
                                  input=f"{PASSPHRASE}\n{PASSPHRASE}\n")
     assert outcome.exit_code == 0 and "the volume's pins, header digest" in outcome.output
@@ -125,7 +125,7 @@ def test_connect_blocks_right_after_the_first_unlock(tdx, monkeypatch):
     tunnels = []
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **kwargs: tunnels.append(args))
     outcome = CliRunner().invoke(app, ["vm", "connect", VM_ID])
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "Unlocked" in outcome.output  # the unlock completed (its commit cannot wait)
     assert "key_backup_stale" in outcome.output and "Your VM is unlocked, but your key backup" in outcome.output
     assert tunnels == [] and tdx.state()["volume"]["state"] == "initialised"

@@ -84,7 +84,7 @@ def test_verified_spki_must_match_discovered_cpu_identity(monkeypatch, tmp_path)
     result, calls, harness = _run_manifest_connect(
         monkeypatch, tmp_path, _discovery(), "c" * 64
     )
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert "VERIFIED" not in result.output.replace("NOT VERIFIED", "")
     assert calls == [("attest", "203.0.113.10")] and harness.requests == []
     result, calls, harness = _run_manifest_connect(
@@ -96,7 +96,7 @@ def test_verified_spki_must_match_discovered_cpu_identity(monkeypatch, tmp_path)
     result, calls, harness = _run_manifest_connect(
         monkeypatch, tmp_path, _discovery(cert_spki_sha256=None), "a" * 64
     )
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert calls == []
 
 
@@ -109,15 +109,15 @@ def test_serving_port_is_passed_and_required(monkeypatch, tmp_path):
     assert harness.verify_calls[-1]["serving_port"] == 30443
     harness = Harness(monkeypatch, tmp_path, result=_result(serving_tls=False))
     result = harness.run("connect")
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert harness.pinned == [] and harness.requests == []
     failing = _result()
     failing.checks = [SimpleNamespace(name="serving_tls", passed=False, detail="")]
     harness = Harness(monkeypatch, tmp_path, result=failing)
-    assert harness.run("connect").exit_code == 1
+    assert harness.run("connect").exit_code == 10
     harness = Harness(monkeypatch, tmp_path)
     result = harness.run("connect", "--no-serving-tls")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert harness.verify_calls == []
     harness = Harness(monkeypatch, tmp_path)
     harness.run(
@@ -173,4 +173,4 @@ def test_an_unknown_placement_binding_exits_2(monkeypatch, binding):
         confidential._resolve_target(
             "srv-1", None, 8443, 8444, 2202, None, None, receipt_mode=True
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1

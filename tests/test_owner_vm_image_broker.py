@@ -228,7 +228,7 @@ def test_image_list_and_delete_with_a_profile_use_the_website(site, monkeypatch)
     outcome = CliRunner().invoke(app, ["vm", "image", "list", "--profile", "vms"])
     assert outcome.exit_code == 0, outcome.output
     assert f"{image_id} registered noble ubuntu-24.04 (no key here)" in outcome.output
-    outcome = CliRunner().invoke(app, ["vm", "image", "delete", image_id, "--profile", "vms"])
+    outcome = CliRunner().invoke(app, ["vm", "image", "delete", "--yes", image_id, "--profile", "vms"])
     assert outcome.exit_code == 0, outcome.output
     assert "is deleted in the store" in outcome.output
     assert [op for op, _ in site.broker_calls] == ["list", "delete"]
@@ -247,7 +247,7 @@ def test_image_delete_also_removes_the_upload_checkpoint(site, monkeypatch):
     vm_upload.checkpoint(checkpoint, {"image_id": image_id, "parts": {"image": [{"part_number": 1, "etag": '"e"'}]}})
     other = img.checkpoint_path(str(uuid.uuid4()))
     vm_upload.checkpoint(other, {"image_id": "another"})
-    outcome = CliRunner().invoke(app, ["vm", "image", "delete", image_id, "--profile", "vms"])
+    outcome = CliRunner().invoke(app, ["vm", "image", "delete", "--yes", image_id, "--profile", "vms"])
     assert outcome.exit_code == 0, outcome.output
     assert f"Removed the local key and upload checkpoint of image {image_id}." in outcome.output
     assert not checkpoint.exists() and other.exists()
@@ -268,9 +268,9 @@ def test_image_list_without_a_profile_uses_the_chutes_api(tmp_path, monkeypatch)
 
 
 def test_a_website_refusal_names_its_code(site):
-    outcome = CliRunner().invoke(app, ["vm", "image", "delete", "6c000000-0000-4000-8000-0000000000ff",
+    outcome = CliRunner().invoke(app, ["vm", "image", "delete", "--yes", "6c000000-0000-4000-8000-0000000000ff",
                                        "--profile", "vms"])
-    assert outcome.exit_code == 2 and "vm_image_not_found" in outcome.output and "HTTP 404" in outcome.output
+    assert outcome.exit_code == 5 and "vm_image_not_found" in outcome.output and "HTTP 404" in outcome.output
 
 
 # --- the ACPI power key ---------------------------------------------------------------------------

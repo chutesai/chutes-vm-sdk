@@ -292,7 +292,7 @@ def test_identity_from_connection_discovery_reaches_the_verifier(website):
 def test_absent_identity_is_refused_with_the_sdk_message(website):
     website.identity = None
     outcome = website.connect()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "a GCP SEV-SNP manifest requires --gcp-identity FILE" in outcome.output
     assert website.calls == []
     _assert_never_connected(website, outcome)
@@ -302,7 +302,7 @@ def test_gcp_identity_file_overrides_and_must_equal_discovery(website, tmp_path)
     identity_file = tmp_path / "identity.json"
     identity_file.write_text(json.dumps({**IDENTITY, "expected_instance_id": 42}))
     outcome = website.connect("--gcp-identity", str(identity_file))
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "--gcp-identity differs from the GCE instance identity" in outcome.output
     assert website.calls == []
     _assert_never_connected(website, outcome)
@@ -349,7 +349,7 @@ def test_tdx_with_an_identity_is_refused(website, monkeypatch):
     website.tee = "tdx"
     website.results = [_result(tee="tdx")]
     outcome = website.connect()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "on GCP TDX the instance is the one the validator's signed identity statement names" in " ".join(
         outcome.output.split()
     )
@@ -361,7 +361,7 @@ def test_tdx_with_an_identity_is_refused(website, monkeypatch):
     # import.
     monkeypatch.setattr(c, "_installed_verifier_version", lambda: "0.5.0")
     outcome = website.connect("--details")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "below the 0.6.0 floor of the GCP TDX connect path" in " ".join(outcome.output.split())
     assert website.calls == []
     _assert_never_connected(website, outcome)
@@ -369,7 +369,7 @@ def test_tdx_with_an_identity_is_refused(website, monkeypatch):
     # instance for Google to vouch for: refused before any connection, never "NOT attested".
     monkeypatch.setattr(c, "_installed_verifier_version", lambda: "0.6.0")
     outcome = website.connect("--details")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "names no gcp_tdx.identity_key_ids" in " ".join(outcome.output.split())
     assert website.calls == []
     _assert_never_connected(website, outcome)
@@ -391,7 +391,7 @@ def test_vtpm_quote_404_that_clears_within_the_window_connects(website):
 def test_vtpm_quote_404_that_persists_is_refused_and_never_verified(website):
     website.results = [_result(vtpm_detail=_vtpm_quote_404_detail())]
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     # Every 10 s within 120 s of the first start: 12 verifications (t = 0 to 110) and 11 waits; a
     # retry is never started without time left in the window.
     assert website.calls == ["verify"] * 12
@@ -419,7 +419,7 @@ def test_vtpm_quote_retry_never_starts_after_the_window(website, monkeypatch):
     website.results = [failed] * 6 + [_result()]
     _slow_verifier(website, monkeypatch, [10] * 7)
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert website.calls == ["verify"] * 6
     assert website.now[0] - 1000.0 == 110
     assert "404 Not Found" in outcome.output and "refusing to connect" in outcome.output
@@ -432,7 +432,7 @@ def test_vtpm_quote_retry_verdict_after_the_deadline_is_never_used(website, monk
     website.results = [_result(vtpm_detail=_vtpm_quote_404_detail()), _result()]
     _slow_verifier(website, monkeypatch, [0, 115])
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert website.calls == ["verify", "verify"]
     assert website.now[0] - 1000.0 == 125
     assert "closed before a verdict" in outcome.output
@@ -516,7 +516,7 @@ def test_other_failures_are_never_retried(website):
         website.calls.clear()
         website.results = [result]
         outcome = website.connect()
-        assert outcome.exit_code == 1, outcome.output
+        assert outcome.exit_code == 10, outcome.output
         assert website.calls == ["verify"]
         _assert_never_connected(website, outcome)
     # A 404 beside another failed check is not retried either.
@@ -550,7 +550,7 @@ def test_vtpm_quote_503_that_clears_within_the_window_connects(website):
 def test_vtpm_quote_503_that_persists_is_refused_with_the_503_recorded(website):
     website.results = [_result(vtpm_detail=_vtpm_quote_503_detail())]
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     # The same window as the 404: 12 verifications (t = 0 to 110) and 11 waits.
     assert website.calls == ["verify"] * 12
     assert website.sleeps == [10] * 11 and website.now[0] - 1000.0 == 110
@@ -578,7 +578,7 @@ def test_vtpm_quote_502_and_500_are_never_retried(website, status):
     assert detail.startswith(f"could not fetch/parse GCE vTPM quote: Server error '{status} ")
     website.results = [_result(vtpm_detail=detail), _result()]
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert website.calls == ["verify"] and website.sleeps == []
     _assert_never_connected(website, outcome)
 
@@ -589,7 +589,7 @@ def test_vtpm_quote_503_beside_another_failed_check_is_never_retried(website):
     assert auth.vtpm_quote_retryable(both) is False
     website.results = [both, _result()]
     outcome = website.connect()
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert website.calls == ["verify"] and website.sleeps == []
     _assert_never_connected(website, outcome)
 
@@ -649,7 +649,7 @@ def test_valid_discovered_identity_matches_the_file_reader(tmp_path):
 def test_invalid_discovered_identity_is_refused_before_verification(website):
     website.identity = {**IDENTITY, "expected_instance_id": "not-a-number"}
     outcome = website.connect()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "invalid GCE instance identity" in outcome.output
     assert website.calls == []
     _assert_never_connected(website, outcome)
@@ -710,6 +710,6 @@ def test_job_ssh_profile_applies_the_same_identity(website, monkeypatch):
     website.calls.clear()
     website.identity = None
     outcome = run()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "a GCP SEV-SNP manifest requires --gcp-identity FILE" in outcome.output
     assert website.calls == []

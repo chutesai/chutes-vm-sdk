@@ -30,7 +30,9 @@ from cryptography.exceptions import InvalidSignature, UnsupportedAlgorithm
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec, ed25519, padding, rsa
 
+from chutes import cli_contract
 from chutes.entrypoint import owner_trust, volume_broker
+from chutes.util import rate_limit
 
 auth_app = typer.Typer(no_args_is_help=True, help="Pair a connection-only website session.")
 # The built-in website profiles. Each has its own catalog publisher key, and a site's signed
@@ -126,9 +128,13 @@ def print_connection_summary(tunnel, iface):
     return True
 
 
+class ProfileError(ValueError):
+    """A website profile this client cannot use: unknown, ambiguous, or none named (usage)."""
+
+
 def _profile(name):
     if name not in SITES:
-        raise ValueError(
+        raise ProfileError(
             "Unknown profile. Use --profile vms (vms.chutes.ai)."
         )
     return {
@@ -162,7 +168,7 @@ def default_profile():
     if not names:
         return None
     if len(names) != 1 or not names <= set(SITES):
-        raise ValueError(
+        raise ProfileError(
             "This client's installation names more than one default website, or an unknown one ("
             + ", ".join(sorted(_inert(name) for name in names))
             + "). Install the program client again from its bundle, or name --profile."
@@ -183,7 +189,7 @@ def required_profile(profile):
     """:func:`resolve_profile` for a command that only works through a website (``NO_PROFILE``)."""
     name = resolve_profile(profile)
     if name is None:
-        raise ValueError(NO_PROFILE)
+        raise ProfileError(NO_PROFILE)
     return name
 
 
@@ -273,9 +279,19 @@ def _save(name, value):
             os.unlink(temporary)
 
 
+class SessionMissing(ValueError):
+    """No usable CLI session for the profile on this computer: never signed in, or it ended
+    (the agent contract's exit 3)."""
+
+
 def _load(name):
     path = _profile_path(name)
-    fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        raise SessionMissing(
+            f"The CLI session ended or was never started. Run chutes auth login{profile_flag(name)}."
+        ) from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
         if not stat.S_ISREG(info.st_mode) or info.st_mode & 0o077 or info.st_uid != os.getuid():
@@ -291,7 +307,7 @@ def _load(name):
         or type(value.get("expires_at")) not in {int, float}
         or value["expires_at"] <= time.time()
     ):
-        raise ValueError(f"The CLI session ended. Run chutes auth login{profile_flag(name)}.")
+        raise SessionMissing(f"The CLI session ended. Run chutes auth login{profile_flag(name)}.")
     return value
 
 
@@ -566,6 +582,36 @@ def _refusal_detail(response):
     return volume_broker.site_text(value.get("detail") if isinstance(value, dict) else None)
 
 
+# The CLI operations that only read: a rate-limited one is sent again (``rate_limit``). Any other
+# is sent again only when the website says it did nothing.
+_READ_PATHS = frozenset(
+    {
+        "evidence",
+        "token",
+        *(f"{OWNER_VM_PATH}/images/{op}" for op in ("list", "get", "upload-status")),
+        *(f"{OWNER_VM_PATH}/volumes/{op}" for op in ("list", "get")),
+        *(volume_broker.PATH_PREFIX + op for op in ("list", "get", "awaiting", "ssh_keys")),
+        *(f"{CONTAINER_IMAGE_PATH}/{op}" for op in ("list", "get", "upload-status", "awaiting")),
+        *(
+            f"{VM_ENDPOINT_IMAGE_PATH}/{op}"
+            for op in ("list", "get", "upload-status", "measurements-list")
+        ),
+    }
+)
+_OWNER_VM_READS = frozenset({"connection", "status"})
+
+
+def read_operation(path, body) -> bool:
+    """Whether the CLI operation ``path`` (with ``body``) only reads."""
+    return path in _READ_PATHS or (
+        path == OWNER_VM_PATH and isinstance(body, dict) and body.get("op") in _OWNER_VM_READS
+    )
+
+
+def _rate_notice(text):
+    typer.echo(text, err=True)
+
+
 def _request(profile, path, body, token=None):
     if path not in {
         "device", "token", "connect", "logout", "evidence", OWNER_VM_PATH,
@@ -581,15 +627,21 @@ def _request(profile, path, body, token=None):
     if token:
         headers["Authorization"] = "Bearer " + token
     # The profile origin is fixed, not a response or credential-file supplied URL.
+    url = _profile(profile)["origin"] + "/api/compute/cli/" + path
     with requests.Session() as session:
         session.trust_env = False
-        with session.post(
-            _profile(profile)["origin"] + "/api/compute/cli/" + path,
-            json=body,
-            headers=headers,
-            timeout=(5, 60),
-            allow_redirects=False,
-            stream=True,
+        with rate_limit.send(
+            lambda: session.post(
+                url,
+                json=body,
+                headers=headers,
+                timeout=(5, 60),
+                allow_redirects=False,
+                stream=True,
+            ),
+            read=read_operation(path, body),
+            label=f"CLI {path}",
+            notice=_rate_notice,
         ) as response:
             if response.status_code != 200:
                 code = (
@@ -697,11 +749,21 @@ def login(
                 f"Paired with {_inert(result['username'])}. Authority ends with the approving "
                 "browser session."
             )
+            cli_contract.result(
+                "session",
+                result["owner_id"] if isinstance(result.get("owner_id"), str) else None,
+                profile=profile,
+                username=_inert(result["username"]),
+                expires_at=result["expires_at"],
+            )
             return
-        raise ValueError("Pairing expired. Start login again.")
-    except (ValueError, OSError, requests.RequestException) as exc:
-        typer.echo(_inert(exc), err=True)
-        raise typer.Exit(2) from None
+        raise cli_contract.CliError(
+            "pairing_expired",
+            "Pairing expired. Start login again.",
+            exit_code=cli_contract.EXIT_TIMEOUT,
+        )
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
 
 
 @auth_app.command("logout")
@@ -714,9 +776,9 @@ def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
         _profile_path(profile).unlink()
         typer.echo("CLI connection authority revoked. Guest leases already issued stay valid until "
                    "they expire.")
+        cli_contract.result("session", None, profile=profile, revoked=True)
     except (ValueError, OSError, requests.RequestException) as exc:
-        typer.echo(_inert(exc), err=True)
-        raise typer.Exit(2) from None
+        cli_contract.fail(exc)
 
 
 def _decode(value):
@@ -1127,7 +1189,9 @@ def fetch_runtime_evidence(job_id, nonce, purpose=None):
     try:
         credential = _load(profile)
     except (ValueError, OSError):
-        raise RuntimeEvidenceUnavailable("the CLI session ended; sign in again") from None
+        raise RuntimeEvidenceUnavailable(
+            "the CLI session ended; sign in again", "not_signed_in"
+        ) from None
     try:
         response = _request(
             profile,
@@ -1143,7 +1207,7 @@ def fetch_runtime_evidence(job_id, nonce, purpose=None):
     except RuntimeEvidenceUnavailable:
         raise
     except requests.RequestException:
-        raise RuntimeEvidenceUnavailable("the website did not answer") from None
+        raise RuntimeEvidenceUnavailable("the website did not answer", "site_unreachable") from None
     except ValueError:
         raise RuntimeEvidenceUnavailable("the website's answer is invalid") from None
     if (
@@ -1835,8 +1899,7 @@ def with_connection_profile(runtime):
                 try:
                     profile = default_profile()
                 except ValueError as exc:
-                    typer.echo(_inert(exc), err=True)
-                    raise typer.Exit(2) from None
+                    cli_contract.fail(exc, exit_code=cli_contract.EXIT_USAGE)
                 if profile is not None:
                     bound.arguments["profile"] = profile
             identifier = bound.arguments.get("vm_id" if runtime == "vm" else "job")
@@ -1867,8 +1930,7 @@ def with_connection_profile(runtime):
                     runtime, profile, trust_file, identifier, bound.arguments
                 )
             except (ValueError, OSError) as exc:
-                typer.echo(_inert(exc), err=True)
-                raise typer.Exit(2) from None
+                cli_contract.fail(exc)
             if not profile and not trust_file:
                 return function(*args, **kwargs)
             if profile and (
@@ -1897,8 +1959,7 @@ def with_connection_profile(runtime):
                 except (typer.Exit, typer.Abort):
                     raise  # the verifier printed its refusal (click's Exit is a RuntimeError)
                 except (ValueError, OSError, RuntimeError, requests.RequestException) as exc:
-                    typer.echo(_inert(exc), err=True)
-                    raise typer.Exit(2) from None
+                    cli_contract.fail(exc)
             try:
                 with (
                     connection_references(
@@ -1952,8 +2013,7 @@ def with_connection_profile(runtime):
                     finally:
                         _presentation.reset(presentation)
             except (ValueError, OSError, requests.RequestException) as exc:
-                typer.echo(_inert(exc), err=True)
-                raise typer.Exit(2) from None
+                cli_contract.fail(exc)
 
         return wrapped
 

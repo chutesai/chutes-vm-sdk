@@ -172,7 +172,7 @@ def test_gpu_manifest_without_token_exits_2_before_verification(monkeypatch, cas
     }[case]
     with pytest.raises(typer.Exit) as error:
         _verify(owner_token=token, expected_gpu_binding=BINDING)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     attest.assert_not_awaited()
     output = out.getvalue() + err.getvalue()
     if token:

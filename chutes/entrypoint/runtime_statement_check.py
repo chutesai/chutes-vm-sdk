@@ -2781,11 +2781,38 @@ def _render(rows, *, only_failed: bool, details: bool, out=None) -> None:
 
 
 def _refuse(message: str) -> None:
+    from chutes import cli_contract
     from chutes.entrypoint.confidential import _printable
 
     typer.echo(_printable(message), err=True)
     typer.echo(FAILED_LINE, err=True)
-    raise typer.Exit(code=1)
+    raise cli_contract.stop(cli_contract.EXIT_VERIFICATION, "verification_failed", _printable(message))
+
+
+def _client_too_old(text: str) -> None:
+    """A refusal before the fetch because this computer's verifier or the check cannot read what
+    the machine states: exit 1 (``verifier_unsupported``)."""
+    from chutes import cli_contract
+
+    typer.echo(text, err=True)
+    raise cli_contract.stop(cli_contract.EXIT_ERROR, "verifier_unsupported", text)
+
+
+def _evidence_unavailable(exc) -> None:
+    """The website did not hand over the runtime statement: the exit of its HTTP status or code
+    (a rate limit 11, a platform error 12), never a verification failure."""
+    from chutes import cli_contract
+    from chutes.entrypoint.confidential import _printable
+
+    typer.echo(_printable(exc), err=True)
+    cli_contract.fail(exc, printed=True)
+
+
+def _not_verified() -> None:
+    from chutes import cli_contract
+
+    typer.echo(FAILED_LINE, err=True)
+    raise cli_contract.stop(cli_contract.EXIT_VERIFICATION, "verification_failed", FAILED_LINE)
 
 
 def _fetch(fetch_runtime_evidence, context: dict) -> dict:
@@ -2829,8 +2856,7 @@ def _require_root_reader(pins) -> None:
     """A trust file pinned to root needs a chutes-attest that reads ``workload.container_root``;
     an older one would refuse the statement with a model error. Refused before the fetch."""
     if container_root(pins) and not attest_reads_container_root():
-        typer.echo(ROOT_ATTEST_LINE, err=True)
-        raise typer.Exit(code=1)
+        _client_too_old(ROOT_ATTEST_LINE)
 
 
 def _verified_root(evidence, pins) -> bool:
@@ -2881,8 +2907,7 @@ def runtime_events_problem(manifest_bytes) -> Optional[str]:
 def _require_runtime_events_reader(manifest_bytes) -> None:
     problem = runtime_events_problem(manifest_bytes)
     if problem is not None:
-        typer.echo(problem, err=True)
-        raise typer.Exit(code=1)
+        _client_too_old(problem)
 
 
 def _runtime_events_missing_subs(manifest, present) -> list:
@@ -3033,8 +3058,7 @@ def _require_image_reader(pins) -> None:
     """A trust file pinned to an encrypted image needs a chutes-attest that reads
     ``workload.image_encryption``, at least 0.7.1; an older one is refused before the fetch."""
     if IMAGE_ENCRYPTION in pins and not attest_reads_image_encryption():
-        typer.echo(IMAGE_ATTEST_LINE, err=True)
-        raise typer.Exit(code=1)
+        _client_too_old(IMAGE_ATTEST_LINE)
 
 
 def _image_key_purpose(statement_inputs: dict, context: dict) -> None:
@@ -3088,13 +3112,11 @@ def check_or_exit(
     provider = getattr(manifest, "provider", None)
     tee_type = getattr(manifest, "tee_type", None)
     if provider != "gcp" or tee_type not in ("sev-snp", "tdx"):
-        typer.echo(
+        _client_too_old(
             GATE_LINE.format(
                 provider=_printable(provider or "?"), tee_type=_printable(tee_type or "?")
-            ),
-            err=True,
+            )
         )
-        raise typer.Exit(code=1)
     context = {
         "schema": CONTEXT_SCHEMA,
         "job_id": statement_inputs.get("job_id"),
@@ -3133,8 +3155,7 @@ def check_or_exit(
             context, fresh_nonce=statement_inputs.get("nonce_given") is not True
         )
     except RuntimeEvidenceUnavailable as exc:
-        typer.echo(_printable(exc), err=True)
-        raise typer.Exit(code=1) from None
+        _evidence_unavailable(exc)
     now = datetime.now(timezone.utc)
     try:
         passed, rows, identity = asyncio.run(evaluate(evidence, context, now=now))
@@ -3143,8 +3164,7 @@ def check_or_exit(
     details = connection_details_enabled()
     if not passed:
         _render(rows, only_failed=not details, details=details)
-        typer.echo(FAILED_LINE, err=True)
-        raise typer.Exit(code=1)
+        _not_verified()
     volume_key_line = _volume_key_line(evidence)
     typer.echo(PASS_LINE)
     pins = context["owner_trust"]
@@ -3205,13 +3225,11 @@ def check_bare_metal_or_exit(
     provider = getattr(manifest, "provider", None)
     tee_type = getattr(manifest, "tee_type", None)
     if provider != "bare-metal" or tee_type not in BM_TEE_TYPES:
-        typer.echo(
+        _client_too_old(
             BM_GATE_LINE.format(
                 provider=_printable(provider or "?"), tee_type=_printable(tee_type or "?")
-            ),
-            err=True,
+            )
         )
-        raise typer.Exit(code=1)
     context = {
         "schema": BM_CONTEXT_SCHEMA,
         "job_id": statement_inputs.get("job_id"),
@@ -3246,8 +3264,7 @@ def check_bare_metal_or_exit(
     try:
         evidence = _fetch(fetch_runtime_evidence, context)
     except RuntimeEvidenceUnavailable as exc:
-        typer.echo(_printable(exc), err=True)
-        raise typer.Exit(code=1) from None
+        _evidence_unavailable(exc)
     now = datetime.now(timezone.utc)
     try:
         passed, rows, identity = asyncio.run(evaluate(evidence, context, now=now))
@@ -3256,8 +3273,7 @@ def check_bare_metal_or_exit(
     details = connection_details_enabled()
     if not passed:
         _render(rows, only_failed=not details, details=details)
-        typer.echo(FAILED_LINE, err=True)
-        raise typer.Exit(code=1)
+        _not_verified()
     pins, block = context["owner_trust"], context["receipt"]
     volume_key_line = _volume_key_line(evidence)
     typer.echo(PASS_LINE)

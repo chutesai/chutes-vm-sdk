@@ -659,7 +659,8 @@ def test_details_print_the_receipt_sub_check_texts(site, monkeypatch):
 def test_a_failing_relay_refuses_with_exit_1_and_no_key_push(site, answer, reason, command):
     site.evidence_answer = answer
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    # Not found (5) for a refused relay, platform or network (12) without an answer.
+    assert outcome.exit_code == (12 if "did not answer" in reason else 5), outcome.output
     assert f"The runtime statement is unavailable ({reason}); refusing to connect." in outcome.output
     assert site.captures == [] and site.key_pushes() == [] and site.requests == []
     assert "Verified" not in outcome.output
@@ -679,7 +680,7 @@ def test_a_pool_instance_that_is_not_live_says_the_machine_is_not_running(site, 
         409, headers={"X-Compute-Problem": "EVIDENCE_PLACEMENT_RETIRED"}
     )
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 6, outcome.output
     assert RETIRED_LINE in outcome.output.splitlines()
     assert "retired; refusing" not in outcome.output
     assert site.captures == [] and site.key_pushes() == [] and site.requests == []
@@ -747,7 +748,7 @@ def test_a_bare_metal_check_with_a_gce_identity_cannot_run(site, capsys):
             expected_gcp_identity={"expected_zone": "z"},
             model_a_identity=None,
         )
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     err = capsys.readouterr().err
     assert "The runtime statement check cannot run: a bare-metal job has no GCE instance identity" in err
 
@@ -816,7 +817,7 @@ def test_ssh_already_provisioned_409_passes_the_pool_fence(site):
 def test_a_guest_naming_another_placement_is_refused_by_the_fence(site, command, status):
     _status_guest(site, **status)
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert "workload placement differs from the verified statement" in outcome.output
     assert site.key_pushes() == []
 
@@ -829,7 +830,7 @@ def test_a_verified_identity_without_a_placement_generation_is_refused(site, com
 
     site.identity_hook = drop
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert "workload placement differs from the verified statement" in outcome.output
     assert site.key_pushes() == []
 
@@ -842,7 +843,7 @@ def test_a_model_b_statement_stating_no_enrollment_generation_is_refused(site, c
         enrollment_generation=None
     )
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert check.FAILED_LINE in outcome.output
     ((capture),) = site.captures
     assert capture["passed"] is False and failing(capture["rows"]) == {"token_placement"}
@@ -940,7 +941,7 @@ def test_the_fence_refuses_a_status_counter_that_is_not_the_verified_integer(
 
     site.guest = guest
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert _mismatch(outcome), outcome.output
     # Refused at the first status read: no /provision POST, no /wg/peer.
     assert site.requests == [("GET", "/provision/status")]
@@ -964,7 +965,7 @@ def test_ssh_refuses_a_provision_answer_counter_that_is_not_the_verified_integer
 
     site.guest = guest
     outcome = site.run("ssh")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert _mismatch(outcome), outcome.output
     assert [path for _, path in site.requests] == ["/provision/status", "/provision"]
 
@@ -979,7 +980,7 @@ def test_a_token_counter_of_true_fails_token_placement_before_any_guest_request(
     site = either_site
     site.discovery["provision_token"] = site.a.token(**{name: True})
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     ((capture),) = site.captures
     assert capture["context"]["token_placement_claims"][name] is None
     assert failing(capture["rows"]) == {"token_placement"}

@@ -105,7 +105,7 @@ def test_gcp_snp_manifest_without_identity_exits_before_verifier(monkeypatch):
     _install_verifier(monkeypatch, GCP_SNP, verify_instance)
     with pytest.raises(typer.Exit) as error:
         _verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
 
 
@@ -160,7 +160,7 @@ def test_gcp_identity_file_reaches_the_verification_call(monkeypatch, tmp_path, 
     identity_file.write_text(json.dumps({"expected_project_id": "customer-project"}))
     captured.clear()
     refused = CliRunner().invoke(app, [*base, "--gcp-identity", str(identity_file)])
-    assert refused.exit_code == 2
+    assert refused.exit_code == 1
     assert captured == {}
 
 
@@ -169,13 +169,13 @@ def test_gcp_tdx_manifest_refuses_identity(monkeypatch):
     _install_verifier(monkeypatch, GCP_TDX, verify_instance)
     with pytest.raises(typer.Exit) as error:
         _verify(expected_gcp_identity=dict(IDENTITY))
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     # A bare-metal manifest has nothing to compare an identity with either.
     _install_verifier(monkeypatch, BARE_TDX, verify_instance)
     with pytest.raises(typer.Exit) as error:
         _verify(expected_gcp_identity=dict(IDENTITY))
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
 
 
@@ -195,7 +195,7 @@ def test_gcp_tdx_manifest_without_key_ids_is_refused_before_any_connection(monke
     )
     with pytest.raises(typer.Exit) as error:
         _verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     assert "names no gcp_tdx.identity_key_ids" in err.getvalue()
     assert "VERIFIED" not in stream.getvalue()
@@ -235,7 +235,7 @@ def test_old_verifier_is_refused_by_floor(monkeypatch, version):
     )
     with pytest.raises(typer.Exit) as error:
         confidential._require_verifier()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     output = stream.getvalue()
     assert "0.2.0 floor" in output
     assert "not published on PyPI" in output
@@ -275,7 +275,7 @@ def test_old_verifier_is_refused_by_floor_in_receipt_mode(monkeypatch, name):
     app.callback()(lambda: None)
     app.command(name=name)(function)
     result = CliRunner().invoke(app, [name, "instance", *RECEIPT_ARGS])
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert "0.2.0 floor" in stream.getvalue()
     assert discovered == []
     verify_instance_v2.assert_not_awaited()
@@ -395,7 +395,7 @@ def test_serving_port_reaches_receipt_verifier(monkeypatch, name):
             evidence_url,
         ],
     )
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     kwargs = verify_instance_v2.await_args.kwargs
     assert kwargs["serving_port"] == 8445
     assert kwargs["l0_publisher_registry"] == "publisher-keys.json"
@@ -421,7 +421,7 @@ def test_serving_port_default_and_manifest_mode(monkeypatch):
     _install_verifier(monkeypatch, BARE_TDX, verify_instance)
     with pytest.raises(typer.Exit) as error:
         _verify(serving_port=8445)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
 
 
@@ -444,7 +444,7 @@ def test_gcp_identity_is_manifest_mode_only(monkeypatch):
             intent_path="i",
             expected_gcp_identity=dict(IDENTITY),
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert called == []
 
 

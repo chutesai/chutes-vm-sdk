@@ -226,7 +226,7 @@ def test_published_tamper_rejected_before_hardware_or_tunnel(published, kind):
     else:
         published.root.write_bytes(pem(ed25519.Ed25519PrivateKey.generate()))
     outcome = connect(app)
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert published.calls == []
     assert "signature is invalid" in outcome.output
     assert auth._published_manifest.get() is None
@@ -245,7 +245,7 @@ def test_changed_materialized_reference_fails_before_hardware(published, monkeyp
 
     monkeypatch.setattr(auth, "connection_references", changed)
     outcome = connect(app)
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert published.calls == []
     assert "reference changed" in outcome.output
     assert auth._published_manifest.get() is None
@@ -255,7 +255,7 @@ def test_valid_profile_signature_does_not_bypass_hardware(published):
     app = login()
     published.result.passed = False
     outcome = connect(app)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert published.calls == ["hardware"]
     assert "refusing to connect" in outcome.output
 
@@ -474,7 +474,8 @@ def test_job_profile_ssh_refuses_before_unverified_ssh(ssh_published, failure):
     else:
         ssh_published.host_keys.clear()
     result = ssh(app, "--identity", str(ssh_published.identity))
-    assert result.exit_code in {1, 2}, result.output
+    # A refusal (1) or, for the hardware check, a verification failure (10).
+    assert result.exit_code == (10 if failure == "hardware" else 1), result.output
     assert "ssh" not in ssh_published.calls and "tunnel" not in ssh_published.calls
     assert auth._active.get() is None and auth._published_manifest.get() is None
 
@@ -486,7 +487,7 @@ def test_job_profile_ssh_owner_policy_failure_never_uses_published_fallback(
     policy = tmp_path / "incomplete-owner-policy.json"
     policy.write_text('{"schema":"chutes.connection-trust.v1"}')
     result = ssh(app, "--trust-file", str(policy), "--identity", str(ssh_published.identity))
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert "no published fallback" in result.output
     assert ssh_published.broker_requests[-1]["trust_mode"] == "owner"
     assert ssh_published.calls == []

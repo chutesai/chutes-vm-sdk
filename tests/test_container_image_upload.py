@@ -231,7 +231,7 @@ def test_a_used_name_and_tag_says_to_choose_a_new_tag(site, code):
         __import__("chutes.cli", fromlist=["app"]).app,
         ["image", "upload", str(site.archive), "--profile", PROFILE, "--name", "demo-app", "--tag", "v1"],
     )
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 6, result.output
     text = " ".join(result.output.split())
     assert (
         "Image refused (image_store_refused): the website refused container-images/register "
@@ -311,7 +311,7 @@ def test_list_marks_the_keys_this_computer_holds(site):
 def test_delete_removes_the_image_and_this_computers_key(site):
     summary, _ = _upload(site)
     result = CliRunner().invoke(__import__("chutes.cli", fromlist=["app"]).app,
-                                ["image", "delete", summary["image_id"], "--profile", PROFILE])
+                                ["image", "delete", "--yes", summary["image_id"], "--profile", PROFILE])
     assert result.exit_code == 0, result.output
     assert site.broker.records[summary["image_id"]]["state"] == "deleted"
     assert not os.path.lexists(summary["key_path"])
@@ -321,8 +321,8 @@ def test_a_refused_delete_keeps_the_key(site):
     summary, _ = _upload(site)
     site.broker.refuse["delete"] = auth.BrokerRefusal("container-images/delete", 409, "image_in_use")
     result = CliRunner().invoke(__import__("chutes.cli", fromlist=["app"]).app,
-                                ["image", "delete", summary["image_id"], "--profile", PROFILE])
-    assert result.exit_code == 2 and "stop or delete it first" in result.output
+                                ["image", "delete", "--yes", summary["image_id"], "--profile", PROFILE])
+    assert result.exit_code == 6 and "stop or delete it first" in result.output
     assert os.path.exists(summary["key_path"])
 
 
@@ -1099,7 +1099,7 @@ def test_the_image_commands_take_the_installation_s_default_website(site, monkey
     out = site.tmp / "default-website-backup.json"
     result = CliRunner().invoke(app, ["image", "key", "export", image_id, "--out", str(out)])
     assert result.exit_code == 0, result.output
-    result = CliRunner().invoke(app, ["image", "delete", image_id])
+    result = CliRunner().invoke(app, ["image", "delete", "--yes", image_id])
     assert result.exit_code == 0, result.output
     assert site.broker.records[image_id]["state"] == "deleted"
 
@@ -1114,7 +1114,7 @@ def test_without_a_default_website_the_image_commands_need_profile(site, monkeyp
     for args in (
         ["image", "upload", str(site.archive)],
         ["image", "list"],
-        ["image", "delete", image_id],
+        ["image", "delete", "--yes", image_id],
         ["image", "key", "export", image_id, "--out", str(backup)],
         ["image", "key", "import", image_id, str(backup)],
         ["image", "unlock", "a-deployment"],

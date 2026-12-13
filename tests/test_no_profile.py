@@ -190,7 +190,7 @@ def test_logout_without_profile_revokes_the_defaults_pairing(installed, monkeypa
 def test_an_ended_session_names_login_without_the_default_profile(installed, monkeypatch, tmp_path):
     installed("other")
     monkeypatch.setenv("CHUTES_PROFILE_DIR", str(tmp_path / "profiles"))
-    with pytest.raises(FileNotFoundError):
+    with pytest.raises(auth.SessionMissing, match=r"Run chutes auth login\.$"):
         auth._load("other")
     path = auth._profile_path("other")
     path.write_text('{"profile": "other"}')
@@ -215,7 +215,10 @@ def test_trust_save_uses_the_default_or_the_named_profile(
 ):
     installed(*marker)
     saved = []
-    monkeypatch.setattr(owner_trust, "ensure_saved", lambda *args: saved.append(args))
+    monkeypatch.setattr(
+        owner_trust, "ensure_saved", lambda *args, **kwargs: saved.append(args) or (None, False)
+    )
+    monkeypatch.setattr(owner_trust, "saved_result", lambda trust, existed: {"kind": "trust_file"})
     outcome = run("trust", "save", "--review", REVIEW_A, *arguments)
     assert outcome.exit_code == 0, outcome.output
     assert saved == [(expected, REVIEW_A)]
@@ -391,7 +394,7 @@ def test_with_a_marker_a_job_goes_through_the_default_website(
     monkeypatch.setenv("CHUTES_TRUST_DIR", str(tmp_path / "trust"))
     outcome = run(command, "--job", JOB_A)
     # Through the website: the other profile's pairing is read first (none here).
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 3, outcome.output
     assert "No such file" in outcome.output or "session ended" in outcome.output
 
 

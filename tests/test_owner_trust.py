@@ -455,7 +455,7 @@ def test_website_refusals_of_the_read_print_their_text_and_write_nothing(
         status, headers={"X-Compute-Problem": code} if code else {}
     )
     outcome = website.save()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == {404: 5, 409: 6, 503: 12}[status], outcome.output
     assert outcome.output.splitlines() == [text]
     assert not website.path.exists() and website.operations() == ["trust"]
 
@@ -572,7 +572,7 @@ def test_an_existing_file_saved_under_another_profile_is_never_confirmed_here(we
 def test_a_failed_confirm_says_do_not_deploy_yet_and_a_rerun_confirms_only(website, answer):
     website.saved_answer = answer
     outcome = website.save()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert outcome.output.splitlines() == [
         "The trust file is saved, but the website has not recorded it. Do not deploy yet: run the "
         "same command again."
@@ -596,7 +596,7 @@ def test_an_interrupted_write_leaves_no_trust_file_and_a_rerun_saves(website, mo
     with pytest.MonkeyPatch.context() as patch:
         patch.setattr(owner_trust, f"_{step}", broken)
         outcome = website.save()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "No space left on device" in outcome.output
     assert not os.path.lexists(website.path)
     assert website.operations() == ["trust"]
@@ -686,7 +686,7 @@ def test_the_trust_directory_must_be_private(website):
     website.trust_dir.mkdir(parents=True, mode=0o755)
     os.chmod(website.trust_dir, 0o755)
     outcome = website.save()
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "must be owned by you with mode 0700" in outcome.output
     assert website.requests == []
 

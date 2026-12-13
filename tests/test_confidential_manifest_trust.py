@@ -40,7 +40,7 @@ def test_auto_discovery_refuses_validator_manifest_as_unsigned_trust_root(
             None,
             None,
         )
-    assert exc.value.exit_code == 2
+    assert exc.value.exit_code == 1
 
 
 def test_auto_discovery_accepts_explicit_user_manifest_path(monkeypatch):
@@ -74,7 +74,7 @@ def test_direct_target_without_explicit_manifest_fails_before_verifier_import():
             False,
             1,
         )
-    assert exc.value.exit_code == 2
+    assert exc.value.exit_code == 1
 
 
 def test_explicit_manifest_without_cosign_signature_and_key_fails_closed():
@@ -87,7 +87,7 @@ def test_explicit_manifest_without_cosign_signature_and_key_fails_closed():
             False,
             1,
         )
-    assert exc.value.exit_code == 2
+    assert exc.value.exit_code == 1
 
 
 def test_signed_manifest_is_verified_before_instance_attestation(monkeypatch, manifest_file):
@@ -196,13 +196,13 @@ def test_manifest_is_read_once_for_signature_and_parse(monkeypatch, manifest_fil
             "203.0.113.10", 8443, str(manifest_file) + ".missing", None, False, 1,
             "m.sig", "k.pub",
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     manifest_file.write_bytes(b" " * (confidential.MAX_MANIFEST_BYTES + 1))
     with pytest.raises(typer.Exit) as error:
         confidential._verify_or_exit(
             "203.0.113.10", 8443, str(manifest_file), None, False, 1, "m.sig", "k.pub"
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
 
 
 def test_direct_gpu_token_can_only_tighten_attestation_requirements():
@@ -237,7 +237,7 @@ def test_gpu_discovery_cannot_use_a_cpu_only_signed_manifest(monkeypatch, manife
     with pytest.raises(typer.Exit) as error:
         confidential._verify_or_exit('203.0.113.10', 8443, str(manifest_file), None, False, 1,
                                      'signature', 'trusted-key', require_gpu=True)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert "explicitly signed GPU measurement manifest" in stream.getvalue()
     attest.assert_not_awaited()
 
@@ -265,7 +265,7 @@ def test_verified_gpu_binding_must_match_discovery_before_provisioning(monkeypat
         confidential._verify_or_exit('203.0.113.10', 8443, str(manifest_file), None, False, 1,
             'signature', 'trusted-key', expected_gpu_binding={'lease_id': 'current'},
             owner_token=token)
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
     assert seen['owner_token'] == token
 
 
@@ -314,7 +314,7 @@ def test_verifier_unavailable_is_could_not_complete_exit_2(monkeypatch, manifest
         confidential._verify_or_exit(
             "203.0.113.10", 8443, str(manifest_file), None, False, 1, "signature", "trusted-key"
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     output = stream.getvalue()
     assert "verification could not complete" in output
     assert "Traceback" not in output

@@ -107,12 +107,12 @@ def test_hostile_discovered_ssh_port_is_refused_before_any_connection(
     _discovery(monkeypatch, ssh_port=port)
     with pytest.raises(typer.Exit) as exited:
         confidential._resolve_target("server-1", None, 8443, 8444, 2202, None, _MANIFEST)
-    assert exited.value.exit_code == 2
+    assert exited.value.exit_code == 1
     assert confidential._overlay_ssh_port({"ssh_port": port}) is None
     # `chutes connect` in receipt mode: exit 2 before any verification, guest request, pin or file.
     harness = Harness(monkeypatch, tmp_path, discovery=_connect_discovery(ssh_port=port))
     result = harness.run("connect")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert harness.verify_calls == [] and harness.requests == [] and harness.pinned == []
     assert "evil.example" not in result.output and "curl" not in result.output
     assert not list(tmp_path.glob("*.known_hosts"))

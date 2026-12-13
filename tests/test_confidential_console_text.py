@@ -110,7 +110,7 @@ def test_receipt_mode_error_is_printed_inert(monkeypatch):
             "host", 8443, None, None, False, 30, receipt_path="r", intent_path="i",
             receipt_key="k", provenance_key="p", l0_publisher_keys="l0",
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     line = next(line for line in err.getvalue().splitlines() if "could not complete" in line)
     assert LINK in line and "\\n" in line and "\\x1b]52;c;" in line and "[/]" in line
     assert "\x1b" not in err.getvalue()
@@ -177,7 +177,7 @@ def test_discovery_ports_are_accepted_only_as_valid_ports(monkeypatch, name, cas
         confidential._resolve_target(
             "server-1", None, 8443, 8444, 2202, None, "/trusted/user/manifest.json"
         )
-    assert exited.value.exit_code == 2
+    assert exited.value.exit_code == 1
     assert f"discovery named an invalid {name}" in err.getvalue()
     assert "evil.example" not in out.getvalue() + err.getvalue()
     assert "discovered server-1" not in out.getvalue()

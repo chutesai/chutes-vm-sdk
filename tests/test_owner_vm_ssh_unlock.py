@@ -196,4 +196,4 @@ def test_the_cli_writes_the_session_file(world, tmp_path, monkeypatch):
     assert result.exit_code == 0, result.output
     assert json.loads(out.read_text())["vm_id"] == VM_ID
     result = CliRunner().invoke(vm.vm_app, ["ssh-unlock", VM_ID, "--out", str(out)])
-    assert result.exit_code == 2  # the file is new each run
+    assert result.exit_code == 1  # the file is new each run

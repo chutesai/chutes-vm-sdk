@@ -9,7 +9,9 @@ from typer.testing import CliRunner
 from chutes import cli
 from chutes.entrypoint import website_auth as auth
 
-SITE_COMMANDS = {"auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container"}
+SITE_COMMANDS = {
+    "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container", "doctor",
+}
 
 
 def _root():

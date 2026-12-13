@@ -310,7 +310,7 @@ def test_the_attested_placement_must_be_the_websites(monkeypatch, tmp_path, atte
     website(monkeypatch, tmp_path, binding, token)
     with pytest.raises(typer.Exit) as exited:
         connect_and_verify(monkeypatch, tmp_path, binding, token)
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     _, err = consoles
     assert "attested GPU placement does not match the discovered owner placement" in err.getvalue()
 
@@ -327,7 +327,7 @@ def test_without_chutes_nvattest_the_gpu_connect_is_refused(
     website(monkeypatch, tmp_path, binding, token)
     with pytest.raises(typer.Exit) as exited:
         connect_and_verify(monkeypatch, tmp_path, binding, token)
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     out, err = consoles
     text = " ".join((out.getvalue() + err.getvalue()).split())
     # chutes-attest 0.8.3 says "requires the existing chutes-nvattest verifier on PATH", later
@@ -349,7 +349,7 @@ def test_the_owner_token_never_reaches_a_td_that_did_not_verify(
     website(monkeypatch, tmp_path, binding, token)
     with pytest.raises(typer.Exit) as exited:
         connect_and_verify(monkeypatch, tmp_path, binding, token)
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     assert seen["evidence"] == [] and seen["nvidia"] == []
 
 

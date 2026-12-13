@@ -43,7 +43,7 @@ def test_explicit_serving_port_differing_from_discovery_exits_2_before_any_conne
         confidential, "err_console", Console(file=stream, color_system=None, width=300)
     )
     result = harness.run(name, "--serving-port", "8445")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     # No verification (no connection to the attestation port), no guest request, no pin.
     assert harness.verify_calls == [] and harness.requests == [] and harness.pinned == []
     message = " ".join(stream.getvalue().split())
@@ -90,7 +90,7 @@ def test_no_serving_tls_with_an_explicit_serving_port_exits_2_before_any_connect
         "--serving-port",
         "8445",
     )
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert harness.verify_calls == [] and harness.requests == [] and harness.pinned == []
     message = " ".join(stream.getvalue().split())
     assert (

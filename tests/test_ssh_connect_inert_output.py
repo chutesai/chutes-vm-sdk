@@ -196,7 +196,7 @@ def test_placement_mismatch_key_names_print_inert(monkeypatch, tmp_path, name):
     harness = Harness(monkeypatch, tmp_path, discovery=_discovery(placement_identity=published))
     err = _terminal(monkeypatch, "err_console")
     result = harness.run(name)
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert harness.pinned == [] and harness.requests == []
     printed = _inert(err)
     assert f"(differs: {_escaped(HOSTILE)})" in printed
@@ -212,7 +212,7 @@ def test_a_failed_discovery_prints_the_answer_inert_and_exits_2(monkeypatch, tmp
     api = _api(monkeypatch, {"/servers/cpu/srv-1/connection": (500, HOSTILE)})
     err = _terminal(monkeypatch, "err_console")
     result = harness.run(name)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert api.paths == ["/servers/cpu/srv-1/connection"]
     assert harness.verify_calls == [] and harness.requests == []
     assert f"chutes API lookup failed (500): {_escaped(HOSTILE)}" in _inert(err)
@@ -224,7 +224,7 @@ def test_a_failed_job_lookup_prints_the_answer_inert_and_exits_2(monkeypatch, tm
     api = _api(monkeypatch, {"/jobs/job-1": (500, HOSTILE)})
     err = _terminal(monkeypatch, "err_console")
     result = _invoke(name, "--job", "job-1")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert api.paths == ["/jobs/job-1"]
     assert harness.verify_calls == [] and harness.requests == []
     assert f"job lookup failed (500): {_escaped(HOSTILE)}" in _inert(err)
@@ -256,7 +256,7 @@ def test_ssh_prints_a_failed_provisioning_answer_inert(monkeypatch, tmp_path):
     harness = Harness(monkeypatch, tmp_path, guest=_failing_guest("/provision", provisioned=False))
     err = _terminal(monkeypatch, "err_console")
     result = harness.run("ssh")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert ("POST", "/provision") in harness.requests
     assert (
         "could not provision / fetch attested host key: "
@@ -276,6 +276,6 @@ def test_a_failed_tunnel_answer_prints_inert(monkeypatch, tmp_path, name, prefix
     harness = Harness(monkeypatch, tmp_path, guest=_failing_guest("/wg/peer"))
     err = _terminal(monkeypatch, "err_console")
     result = harness.run(name)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert ("POST", "/wg/peer") in harness.requests
     assert f"{prefix}/wg/peer 500: {_escaped(HOSTILE)}" in _inert(err)

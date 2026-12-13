@@ -833,7 +833,7 @@ def test_malformed_statement_expectations_exit_2_before_any_connection(monkeypat
 
     with pytest.raises(typer.Exit) as exited:
         command(job="job1", profile="vms", manifest="own.json")
-    assert exited.value.exit_code == 2
+    assert exited.value.exit_code == 1
 
 
 @pytest.fixture
@@ -1278,7 +1278,7 @@ def test_with_the_file_a_dishonest_answer_and_another_guest_fail_the_statement_c
         "B", server_id="gcp-srv-B", config_id="cfg-B", instance_id="inst-B", job_id=JOB_B
     )
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert site.key_pushes() == [] and site.requests == []
     ((capture),) = site.captures
     failed = {row["row"] for row in capture["rows"] if row["status"] == "fail"}

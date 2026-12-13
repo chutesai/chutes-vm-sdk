@@ -2008,15 +2008,18 @@ def _print_already(trust: OwnerTrust, *, closed: bool) -> None:
         _echo_inert(CLOSED_REVIEW.format(job_id=trust.job_id))
 
 
-def ensure_saved(profile: str, review: str) -> None:
+def ensure_saved(profile: str, review: str, *, approve: bool = False):
     """``chutes trust save``. Exits 0 on a confirmed (or, for an existing file, a closed
-    review's) save; every refusal raises."""
+    review's) save; every refusal raises. Returns ``(trust, existed)``. ``approve``: a reviewed
+    Chutes-managed volume's approval is signed without asking (``--yes``)."""
     from chutes.entrypoint import website_auth as auth
 
     auth._profile(profile)
     review_id = canonical_uuid(review)
     if review_id is None:
-        raise ValueError("--review must be the review id the website shows (a UUID).")
+        from chutes.cli_contract import InputError
+
+        raise InputError("--review must be the review id the website shows (a UUID).")
     credential = auth._load(profile)
     owner = credential.get("owner_id")
     if canonical_uuid(owner) is None:
@@ -2058,7 +2061,7 @@ def ensure_saved(profile: str, review: str) -> None:
     except auth.TrustBrokerRefusal as exc:
         if existed and exc.code == "review_closed":
             _print_already(trust, closed=True)
-            return
+            return trust, existed
         raise ValueError(NOT_RECORDED) from None
     except Exception:  # noqa: BLE001 - any other failure: the file is saved, not recorded
         raise ValueError(NOT_RECORDED) from None
@@ -2084,7 +2087,9 @@ def ensure_saved(profile: str, review: str) -> None:
             extras["volume"],
             trust.value["workload"]["container_manifest_digest"],
             review_id=review_id,
+            approve=approve,
         )
+    return trust, existed
 
 
 def _interactive() -> bool:
@@ -2107,11 +2112,12 @@ def _client_ssh_key(profile: str):
 
 
 def offer_volume_approval(
-    profile: str, volume: dict, digest: str, *, review_id=None, interactive=None
+    profile: str, volume: dict, digest: str, *, review_id=None, interactive=None, approve=False
 ) -> None:
     """The deploy flow's approval prompt for a reviewed Chutes-managed volume whose current approval
-    does not name the reviewed image's exact digest or this client's SSH key: on a terminal a yes
-    signs the next approval, otherwise the command is printed. Never fails the save."""
+    does not name the reviewed image's exact digest or this client's SSH key: with ``approve``
+    (``--yes``) or a yes on a terminal it signs the next approval, otherwise the command is
+    printed. Never fails the save."""
     from chutes.entrypoint import volume_approval as va
     from chutes.entrypoint import volume_broker as broker
 
@@ -2149,13 +2155,13 @@ def offer_volume_approval(
                 f"image before you deploy ({command}). A running "
                 "container keeps the approvals it started with."
             )
-        if not (_interactive() if interactive is None else interactive):
+        if not approve and not (_interactive() if interactive is None else interactive):
             return
 
         def confirm(lines):
             for line in lines:
                 _echo_inert(line)
-            return typer.confirm("Approve?", default=False)
+            return approve or typer.confirm("Approve?", default=False)
 
         va.approve(
             profile,
@@ -2183,7 +2189,9 @@ def review_digest(profile: str, review) -> tuple:
     auth._profile(profile)
     review_id = canonical_uuid(review)
     if review_id is None:
-        raise ValueError("--review must be the review id the website shows (a UUID).")
+        from chutes.cli_contract import InputError
+
+        raise InputError("--review must be the review id the website shows (a UUID).")
     credential = auth._load(profile)
     owner = credential.get("owner_id")
     if canonical_uuid(owner) is None:
@@ -2415,33 +2423,71 @@ def save(
         help="The website: vms. Default: the site this client was installed for.",
     ),
     review: str = typer.Option(..., help="The review id the website shows for this deployment."),
+    yes: bool = typer.Option(
+        False,
+        "--yes",
+        help="A reviewed volume with a Chutes-managed key that does not yet open for this image: "
+        "approve it without asking (without --yes and without a terminal, the command to run is "
+        "printed instead).",
+    ),
 ):
     """Save this review's trust file before you deploy (a Google Cloud or bare-metal job, or an
     owner VM): the signed base-image references, the launch record and, for bare metal, the release
     receipt checked against the keys built into this client for the profile's website; written
-    once."""
+    once. It never asks before saving: it accepts what the review shows, and its result names the
+    policy and base image it pinned."""
     import requests
 
+    from chutes import cli_contract
     from chutes.entrypoint import website_auth as auth
 
     try:
-        ensure_saved(auth.required_profile(profile), review)
+        trust, existed = ensure_saved(
+            auth.required_profile(profile), review, approve=cli_contract.assume_yes(yes)
+        )
     except (ValueError, OSError, requests.RequestException) as exc:
-        from chutes.entrypoint.website_auth import _inert
+        cli_contract.fail(exc)
+    cli_contract.result(**saved_result(trust, existed))
 
-        typer.echo(_inert(exc), err=True)
-        raise typer.Exit(2) from None
+
+def saved_result(trust: "OwnerTrust", existed: bool) -> dict:
+    """``chutes trust save --json`` and ``trust show --json``: the file, the review and what it
+    pins (the reviewed policy and base image, for an unattended caller to check or pin)."""
+    value = trust.value
+    review, manifest = value["review"], value.get("manifest") or {}
+    selector = manifest.get("selector") if isinstance(manifest, dict) else None
+    kind = "owner_vm" if trust.owner_vm else "bare_metal" if trust.bare_metal else "gcp"
+    fields = {
+        "kind": "trust_file",
+        "id": trust.job_id,
+        "path": str(trust.path),
+        "sha256": trust.sha256,
+        "trust_schema": value.get("schema"),
+        "mode": trust.mode,
+        "platform": kind,
+        "review_id": review.get("review_id"),
+        "owner": value.get("owner"),
+        "already_saved": bool(existed),
+        "offer_id": review.get("offer_id"),
+        "policy_sha256": review.get("policy_sha256"),
+        "base_image": selector,
+    }
+    workload = value.get("workload") if isinstance(value.get("workload"), dict) else {}
+    for name in ("container_manifest_digest", "code_sha256"):
+        if name in workload:
+            fields[name] = workload[name]
+    return fields
 
 
 @trust_app.command("show")
 def show(file: Path = typer.Argument(..., help="A trust file chutes trust save wrote.")):
     """Print a trust file's pins, job id, sha256 and recorded provenance (exit 2 if invalid)."""
+    from chutes import cli_contract
+
     try:
         trust = load(file)
     except (ValueError, OSError) as exc:
-        from chutes.entrypoint.website_auth import _inert
-
-        typer.echo(_inert(exc), err=True)
-        raise typer.Exit(2) from None
+        cli_contract.fail(exc, exit_code=cli_contract.EXIT_USAGE)
     for line in show_lines(trust):
         _echo_inert(line)
+    cli_contract.result(**saved_result(trust, True))

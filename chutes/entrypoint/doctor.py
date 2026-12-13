@@ -1,0 +1,201 @@
+"""``chutes doctor``: check this computer for the client, without changing anything.
+
+Each check is ``ok``, ``warn`` or ``fail``, with what to do about it. Only the site check uses the
+network: an anonymous ``GET /api/health`` on the site's fixed origin. The CLI session is checked on
+this computer only (present, readable, not expired); nothing is sent with it."""
+
+from __future__ import annotations
+
+import importlib.metadata
+import os
+import platform
+import shutil
+import sys
+import time
+from pathlib import Path
+from typing import Optional
+
+import typer
+
+from chutes import cli_contract
+
+PYTHON = (3, 12)
+MACHINES = ("x86_64", "amd64")
+# The tunnel (chutes connect, chutes ssh, chutes vm connect): wg-quick with the userspace
+# wireguard-go, ip, and ssh; sudo unless --no-sudo.
+TUNNEL_TOOLS = ("wg", "wg-quick", "wireguard-go", "ip", "ssh")
+TUNNEL_FIX = (
+    "For chutes connect and chutes ssh, install them (Debian and Ubuntu: apt-get install "
+    "wireguard-tools wireguard-go iproute2 openssh-client)."
+)
+HEALTH_PATH = "/api/health"
+HEALTH_TIMEOUT = (5, 10)
+
+
+def _check(name: str, status: str, detail: str, fix: Optional[str] = None) -> dict:
+    return {"name": name, "status": status, "detail": detail, "fix": fix}
+
+
+def check_python() -> dict:
+    version = sys.version_info
+    text = f"{platform.python_implementation()} {version.major}.{version.minor}.{version.micro}"
+    if (version.major, version.minor) == PYTHON and platform.python_implementation() == "CPython":
+        return _check("python", "ok", text)
+    return _check(
+        "python", "warn", text,
+        "The client is built and tested for CPython 3.12; install it in a CPython 3.12 environment.",
+    )
+
+
+def check_platform() -> dict:
+    machine = platform.machine().lower()
+    text = f"{sys.platform} {machine}"
+    if sys.platform.startswith("linux") and machine in MACHINES:
+        return _check("platform", "ok", text)
+    return _check("platform", "warn", text, "The client runs on Linux x86-64.")
+
+
+def check_client() -> dict:
+    try:
+        version = importlib.metadata.version("chutes")
+    except importlib.metadata.PackageNotFoundError:
+        from chutes import _version
+
+        version = f"{_version.version} (a source tree, not an installed package)"
+    return _check("client", "ok", f"chutes {version}")
+
+
+def check_verifier() -> dict:
+    from chutes.entrypoint import confidential
+
+    installed = confidential._installed_verifier_version()
+    if installed is None:
+        return _check(
+            "verifier", "fail", "chutes-attest is not installed",
+            f"Connect and ssh verify machines with it: {confidential.CHUTES_ATTEST_INSTALL}",
+        )
+    if not confidential._verifier_version_ok(installed):
+        return _check(
+            "verifier", "fail", f"chutes-attest {installed} is below the supported floor",
+            f"Install chutes-attest {confidential.CHUTES_ATTEST_VERSION}: "
+            f"{confidential.CHUTES_ATTEST_INSTALL}",
+        )
+    if installed != confidential.CHUTES_ATTEST_VERSION:
+        return _check(
+            "verifier", "warn", f"chutes-attest {installed}",
+            f"This client pins chutes-attest {confidential.CHUTES_ATTEST_VERSION}: "
+            f"{confidential.CHUTES_ATTEST_INSTALL}",
+        )
+    return _check("verifier", "ok", f"chutes-attest {installed}")
+
+
+def check_tunnel_tools(which=None) -> list:
+    which = which or shutil.which
+    missing = [tool for tool in TUNNEL_TOOLS if which(tool) is None]
+    checks = [
+        _check("tunnel-tools", "warn", "missing: " + ", ".join(missing), TUNNEL_FIX)
+        if missing
+        else _check("tunnel-tools", "ok", ", ".join(TUNNEL_TOOLS))
+    ]
+    if which("sudo") is None and os.geteuid() != 0:
+        checks.append(_check(
+            "sudo", "warn", "sudo is not installed",
+            "The tunnel runs wg-quick through sudo (or pass --no-sudo as root).",
+        ))
+    return checks
+
+
+def check_profile(profile: Optional[str]) -> tuple:
+    """``(site profile or None, check)``: the site this client uses (``--profile``, else the
+    installation's default)."""
+    from chutes.entrypoint import website_auth
+
+    try:
+        name = website_auth.resolve_profile(profile)
+    except ValueError as exc:
+        return None, _check("site", "fail", cli_contract._inert(exc), "Install the client again from its bundle.")
+    if name is None:
+        return None, _check(
+            "site", "warn", "this client has no default website",
+            "Name the site with --profile vms, or install the program client the site serves.",
+        )
+    origin = website_auth.SITES[name]
+    how = "the installation's default" if profile is None else "--profile"
+    return name, _check("site", "ok", f"{name} ({origin}), {how}")
+
+
+def check_session(profile: Optional[str], now=None) -> dict:
+    """The CLI session file of ``profile`` on this computer: present, readable and not expired.
+    Nothing is sent."""
+    from chutes.entrypoint import website_auth
+
+    if profile is None:
+        return _check("session", "warn", "no site to check a session for", "Name the site with --profile vms.")
+    fix = f"Run chutes auth login{website_auth.profile_flag(profile)}."
+    directory = Path(os.getenv("CHUTES_PROFILE_DIR", str(Path.home() / ".chutes" / "profiles")))
+    if not (directory / f"{profile}.json").exists():
+        return _check("session", "fail", "not signed in (no CLI session on this computer)", fix)
+    try:
+        value = website_auth._load(profile)
+    except (ValueError, OSError) as exc:
+        return _check("session", "fail", cli_contract._inert(exc), fix)
+    now = time.time() if now is None else now
+    hours = max(0, int((value["expires_at"] - now) // 3600))
+    user = cli_contract._inert(value.get("username") or "?")
+    return _check("session", "ok", f"signed in as {user}; the session ends in about {hours} h")
+
+
+def check_site(profile: Optional[str], get=None) -> dict:
+    """An anonymous ``GET /api/health`` on the site's fixed origin."""
+    import requests
+
+    from chutes.entrypoint import website_auth
+
+    if profile is None:
+        return _check("reachable", "warn", "no site to reach", "Name the site with --profile vms.")
+    url = website_auth.SITES[profile] + HEALTH_PATH
+    try:
+        if get is None:
+            with requests.Session() as session:
+                session.trust_env = False
+                response = session.get(url, timeout=HEALTH_TIMEOUT, allow_redirects=False)
+        else:
+            response = get(url)
+        status = response.status_code
+        body = response.json() if status == 200 else None
+    except (requests.RequestException, ValueError) as exc:
+        return _check(
+            "reachable", "fail", f"{url}: no answer ({type(exc).__name__})",
+            "Check this computer's network and HTTPS access to the site.",
+        )
+    if status != 200 or not isinstance(body, dict) or body.get("status") != "ok":
+        return _check("reachable", "fail", f"{url} answered HTTP {status}", "Try again later.")
+    return _check("reachable", "ok", f"{url} answered ok")
+
+
+def run_checks(profile: Optional[str]) -> list:
+    checks = [check_client(), check_python(), check_platform(), check_verifier()]
+    checks += check_tunnel_tools()
+    name, site = check_profile(profile)
+    checks += [site, check_session(name), check_site(name)]
+    return checks
+
+
+def doctor(
+    profile: Optional[str] = typer.Option(
+        None, help="The website: vms. Default: the site this client was installed for."
+    ),
+):
+    """Check this computer for the client: Python, platform, the verifier, the tunnel tools, the
+    site, the CLI session (on this computer only) and whether the site answers. Exit 1 if any
+    check fails."""
+    checks = run_checks(profile)
+    width = max(len(check["name"]) for check in checks)
+    for check in checks:
+        typer.echo(f"{check['status']:<4}  {check['name']:<{width}}  {check['detail']}")
+        if check["status"] != "ok" and check["fix"]:
+            typer.echo(f"{'':<4}  {'':<{width}}  {check['fix']}")
+    failed = [check["name"] for check in checks if check["status"] == "fail"]
+    cli_contract.result("doctor", None, passed=not failed, checks=checks)
+    if failed:
+        raise typer.Exit(cli_contract.EXIT_ERROR)

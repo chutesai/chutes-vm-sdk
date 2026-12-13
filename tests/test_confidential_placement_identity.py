@@ -234,7 +234,7 @@ def test_a_receipt_with_b_token_same_key_is_refused(monkeypatch, tmp_path):
             guest=b_guest,
         )
         result = harness.run("connect")
-        assert result.exit_code == 1, result.output
+        assert result.exit_code == 10, result.output
         assert harness.pinned == [] and harness.requests == []
 
 
@@ -249,7 +249,7 @@ def test_status_placement_must_match_verified_identity(monkeypatch, tmp_path, na
             guest=lambda request, status=status: httpx.Response(200, json=status),
         )
         result = harness.run(name)
-        assert result.exit_code == 1, result.output
+        assert result.exit_code == 10, result.output
         assert harness.pinned == ["PINNED-PEM"]
         assert harness.requests == [("GET", "/provision/status")]
 
@@ -269,7 +269,7 @@ def test_wg_peer_is_preceded_by_a_fail_closed_status_compare(monkeypatch, tmp_pa
 
     harness = Harness(monkeypatch, tmp_path, guest=failing)
     result = harness.run("connect")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert ("POST", "/wg/peer") not in harness.requests
 
     def other_placement(request):
@@ -279,7 +279,7 @@ def test_wg_peer_is_preceded_by_a_fail_closed_status_compare(monkeypatch, tmp_pa
 
     harness = Harness(monkeypatch, tmp_path, guest=other_placement)
     result = harness.run("connect")
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert ("POST", "/wg/peer") not in harness.requests
 
 
@@ -374,7 +374,7 @@ def test_published_identity_missing_keys_fails_the_compare(monkeypatch, tmp_path
             result=_result(verified),
         )
         result = harness.run("connect")
-        assert result.exit_code == 1, result.output
+        assert result.exit_code == 10, result.output
         # A decided exit 1, not an unhandled exception.
         assert isinstance(result.exception, SystemExit), result.exception
         assert harness.pinned == [] and harness.requests == []
@@ -414,7 +414,7 @@ def test_intent_config_id_is_injected_from_discovery(monkeypatch, tmp_path):
     monkeypatch.setattr(receipt_verification, "verify_with_receipt", conflicting)
     harness.requests.clear()
     result = harness.run("connect")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert harness.requests == []
 
 
@@ -429,7 +429,7 @@ def test_missing_placement_identity_fails_closed(monkeypatch, tmp_path):
     ):
         harness = Harness(monkeypatch, tmp_path, discovery=discovery, result=result)
         outcome = harness.run("connect")
-        assert outcome.exit_code == 1, outcome.output
+        assert outcome.exit_code == 10, outcome.output
         assert harness.pinned == [] and harness.requests == []
 
 
@@ -450,7 +450,7 @@ def test_host_target_without_evidence_url_exits_2(monkeypatch, tmp_path, name):
     receipt mode exits 2 before any verification."""
     harness = Harness(monkeypatch, tmp_path)
     result = harness.run(name, "--host", "198.51.100.7")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert harness.verify_calls == [] and harness.requests == []
 
 
@@ -463,7 +463,7 @@ def test_host_target_without_provision_token_exits_2(monkeypatch, tmp_path, name
     result = harness.run(
         name, "--host", "198.51.100.7", "--evidence-url", f"{API}/instances/inst-A/evidence"
     )
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert "--provision-token" in result.output
     assert harness.verify_calls == [] and harness.requests == []
 
@@ -561,7 +561,7 @@ def test_gpu_receipt_path_keeps_the_binding_compare(monkeypatch, tmp_path):
         guest=guest,
     )
     result = harness.run("connect")
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert harness.pinned == [] and harness.requests == []
 
 
@@ -608,7 +608,7 @@ def test_manifest_mode_a_statement_with_b_token_is_refused_before_any_guest_requ
     b = gcp_deploy_site.a.sibling("B", config_id="cfg-B", placement_generation=2)
     gcp_deploy_site.discovery["provision_token"] = b.token()
     result = gcp_deploy_site.run(name)
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert gcp_deploy_site.requests == [] and "pin" not in gcp_deploy_site.calls
     ((capture),) = gcp_deploy_site.captures
     assert {row["row"] for row in capture["rows"] if row["status"] == "fail"} == {
@@ -628,7 +628,7 @@ def test_manifest_mode_status_must_name_the_verified_placement(gcp_deploy_site, 
         gcp_deploy_site.status = other
         gcp_deploy_site.requests.clear()
         result = gcp_deploy_site.run(name)
-        assert result.exit_code == 1, result.output
+        assert result.exit_code == 10, result.output
         assert gcp_deploy_site.requests == [("GET", "/provision/status")]
         assert confidential.PLACEMENT_MISMATCH in " ".join(result.output.split())
 
@@ -651,13 +651,13 @@ def test_manifest_mode_wg_peer_follows_a_fail_closed_status_compare(gcp_deploy_s
     gcp_deploy_site.guest = failing
     gcp_deploy_site.requests.clear()
     result = gcp_deploy_site.run("connect")
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert ("POST", "/wg/peer") not in gcp_deploy_site.requests
     gcp_deploy_site.guest = gcp_deploy_site.default_guest
     gcp_deploy_site.status = gcp_deploy_site.a.sibling("B", config_id="cfg-B")
     gcp_deploy_site.requests.clear()
     result = gcp_deploy_site.run("connect")
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert ("POST", "/wg/peer") not in gcp_deploy_site.requests
 
 
@@ -674,7 +674,7 @@ def test_manifest_mode_ssh_provision_answer_must_name_the_verified_placement(gcp
 
     gcp_deploy_site.guest = guest
     result = gcp_deploy_site.run("ssh")
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 10, result.output
     assert gcp_deploy_site.requests == [("GET", "/provision/status"), ("POST", "/provision")]
     assert confidential.PLACEMENT_MISMATCH in " ".join(result.output.split())
     # The same answer naming the verified placement provisions, tunnels and runs ssh.

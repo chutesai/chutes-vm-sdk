@@ -299,7 +299,7 @@ def test_a_bad_archive_is_refused_before_the_website(site, tmp_path, key_file):
         "--measurement-key-file",
         str(key_file),
     )
-    assert outcome.exit_code == 2 and "archive_format_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "archive_format_invalid" in outcome.output
     assert calls(site, "vm-endpoint-images/") == []
 
 
@@ -317,7 +317,7 @@ def test_a_key_file_readable_by_others_is_refused(site, archive, key_file):
         "--measurement-key-file",
         str(key_file),
     )
-    assert outcome.exit_code == 2 and "vm_measurement_key_file" in outcome.output
+    assert outcome.exit_code == 1 and "vm_measurement_key_file" in outcome.output
     assert calls(site, "vm-endpoint-images/") == []
 
 
@@ -356,7 +356,7 @@ def test_an_hsm_key_proof_is_checked_here(site, archive, puts):
         "--key-proof",
         other,
     )
-    assert outcome.exit_code == 2 and "vm_measurement_key_proof_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "vm_measurement_key_proof_invalid" in outcome.output
     assert len(calls(site, "vm-endpoint-images/register")) == 1
 
 
@@ -386,7 +386,7 @@ def test_an_interrupted_upload_resumes(site, archive, key_file, monkeypatch):
         "--measurement-key-file",
         str(key_file),
     )
-    assert outcome.exit_code == 2 and "--resume" in outcome.output
+    assert outcome.exit_code == 1 and "--resume" in outcome.output
     import_id = site.store.import_id
     monkeypatch.setattr(vm_endpoint, "_put", lambda path, url, offset, size: '"etag-2"')
     outcome = run("vm", "image", "upload", str(archive), "--resume", import_id)
@@ -419,7 +419,7 @@ def test_a_resumed_upload_of_a_changed_archive_is_refused(site, archive, key_fil
     )
     archive.write_bytes(ARCHIVE + b"\x00")
     outcome = run("vm", "image", "upload", str(archive), "--resume", site.store.import_id)
-    assert outcome.exit_code == 2 and "vm_endpoint_archive_changed" in outcome.output
+    assert outcome.exit_code == 1 and "vm_endpoint_archive_changed" in outcome.output
 
 
 def test_a_registration_answer_for_other_bytes_is_refused(site, archive, key_file, puts):
@@ -444,7 +444,7 @@ def test_a_registration_answer_for_other_bytes_is_refused(site, archive, key_fil
         "--measurement-key-file",
         str(key_file),
     )
-    assert outcome.exit_code == 2 and "vm_endpoint_other_image" in outcome.output
+    assert outcome.exit_code == 1 and "vm_endpoint_other_image" in outcome.output
     assert puts == []
 
 
@@ -496,7 +496,7 @@ def test_measurements_add_refuses_an_all_zero_rtmr2(site, tmp_path):
         str(tmp_path / "m.json"),
         str(tmp_path / "m.json.sig"),
     )
-    assert outcome.exit_code == 2 and "vm_measurement_document_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "vm_measurement_document_invalid" in outcome.output
     assert "rtmr2 is all zero" in outcome.output
     assert calls(site, "vm-endpoint-images/measurements-add") == []
 
@@ -514,7 +514,7 @@ def test_measurements_add_refuses_a_document_for_another_image(site, tmp_path):
         str(tmp_path / "m.json"),
         str(tmp_path / "m.json.sig"),
     )
-    assert outcome.exit_code == 2 and "vm_measurement_document_image_mismatch" in outcome.output
+    assert outcome.exit_code == 1 and "vm_measurement_document_image_mismatch" in outcome.output
     assert calls(site, "vm-endpoint-images/measurements-add") == []
 
 
@@ -701,7 +701,7 @@ def test_key_max_bytes_sets_both_directions(site):
 @pytest.mark.parametrize("flag", ["--key-max-bytes-to-vm", "--key-max-bytes-from-vm"])
 def test_key_max_bytes_with_a_direction_is_refused_before_the_website(site, flag):
     outcome = run(*DEPLOY_ARGS, "--key-max-bytes", "1048576", flag, "1048576")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "--key-max-bytes sets both directions" in outcome.output
     assert calls(site, "endpoints/vm-deploy") == []
 
@@ -772,7 +772,7 @@ def test_deploy_without_a_lease_url_sends_none_and_prints_no_lease(site):
 )
 def test_a_bad_lease_url_is_refused_before_the_website(site, url):
     outcome = run(*DEPLOY_ARGS, "--lease-url", url)
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "--lease-url is an https:// URL" in outcome.output
     assert "secret" not in outcome.output
     assert calls(site, "endpoints/vm-deploy") == []
@@ -790,12 +790,12 @@ def test_replicas_and_delete(site):
     site.handlers["endpoints/vm-delete"] = lambda body: FakeResponse(
         409, headers={"X-Compute-Problem": "cvm_endpoint_not_stopped"}
     )
-    outcome = run("vm", "delete", ENDPOINT_ID)
-    assert outcome.exit_code == 2 and "wait for its VMs to be deleted" in outcome.output
+    outcome = run("vm", "delete", ENDPOINT_ID, "--yes")
+    assert outcome.exit_code == 6 and "wait for its VMs to be deleted" in outcome.output
     site.handlers["endpoints/vm-delete"] = lambda body: FakeResponse(
         200, {"deleted": True, "endpoint_id": ENDPOINT_ID}
     )
-    assert run("vm", "delete", ENDPOINT_ID).exit_code == 0
+    assert run("vm", "delete", ENDPOINT_ID, "--yes").exit_code == 0
 
 
 @pytest.mark.parametrize("lease_url", [LEASE_URL, None])
@@ -1112,7 +1112,7 @@ def test_trust_save_refuses_container_pins_for_a_vm_endpoint(site):
         "--image-digest",
         "sha256:" + "a" * 64,
     )
-    assert outcome.exit_code == 2 and "--measurement-key-sha256" in outcome.output
+    assert outcome.exit_code == 1 and "--measurement-key-sha256" in outcome.output
 
 
 def test_trust_save_refuses_vm_flags_for_a_container_endpoint(site):
@@ -1120,7 +1120,7 @@ def test_trust_save_refuses_vm_flags_for_a_container_endpoint(site):
     record["schema"] = "chutes.endpoint-trust-record.v1"
     site.answers["endpoints/trust-record"] = FakeResponse(200, copy.deepcopy(record))
     outcome = run("trust", "save", ENDPOINT_ID, "--measurement-key-sha256", MEASUREMENT_KEY_SHA256)
-    assert outcome.exit_code == 2 and "container endpoint" in outcome.output
+    assert outcome.exit_code == 1 and "container endpoint" in outcome.output
 
 
 def test_the_website_s_capability_refusal_is_named(site):
@@ -1128,7 +1128,7 @@ def test_the_website_s_capability_refusal_is_named(site):
         409, headers={"X-Compute-Problem": "update_program_client"}
     )
     outcome = run("trust", "save", ENDPOINT_ID, "--measurement-key-sha256", MEASUREMENT_KEY_SHA256)
-    assert outcome.exit_code == 2 and "newer program client" in outcome.output
+    assert outcome.exit_code == 6 and "newer program client" in outcome.output
 
 
 def test_trust_save_takes_a_grouped_upper_case_fingerprint_and_markers_in_any_order(site):
@@ -1164,7 +1164,7 @@ def test_trust_save_takes_a_grouped_upper_case_fingerprint_and_markers_in_any_or
     )
     assert again.exit_code == 0 and "already saved" in again.output, again.output
     outcome = run("trust", "save", ENDPOINT_ID, "--measurement-key-sha256", "xyz")
-    assert outcome.exit_code == 2 and "64 hex digits" in outcome.output
+    assert outcome.exit_code == 1 and "64 hex digits" in outcome.output
 
 
 def test_a_fingerprint_mismatch_never_prints_the_website_s_value(site):

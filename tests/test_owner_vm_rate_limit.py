@@ -91,7 +91,7 @@ def test_watch_keeps_watching_through_rate_limits_with_a_bounded_backoff(world, 
     monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
     monkeypatch.setattr(vm.time, "sleep", sleeps.append)
     outcome = CliRunner().invoke(app, ["vm", "unlock", VM_ID, "--watch"])
-    assert outcome.exit_code == 2 and "stage0_revoked" in outcome.output
+    assert outcome.exit_code == 1 and "stage0_revoked" in outcome.output
     assert "Waiting: owner_vm_rate_limited (next try in 120 s)" in outcome.output
     assert "Unlocked" in outcome.output
     # Retry-After honoured; without one 15 s doubling; capped at 600 s; the streak resets.

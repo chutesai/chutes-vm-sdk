@@ -200,7 +200,7 @@ def test_the_postup_injection_is_refused_before_any_file(
     wgquick = []
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
     result = harness.run(name)
-    assert result.exit_code == 2, result.output
+    assert result.exit_code == 1, result.output
     assert ("POST", "/wg/peer") in harness.requests
     printed = " ".join(result.output.split())
     assert prefix + "the guest's /wg/peer answer was refused and no tunnel file was written: " in (

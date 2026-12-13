@@ -233,7 +233,7 @@ def test_approve_review_approves_the_review_s_digest(website, vault):
 def test_approve_review_refuses_a_review_of_another_volume(website, vault):
     website.answer_volume = {"volume_id": OTHER_VOLUME, "name": "data-2", "custody": "chutes_vault"}
     outcome = _cli("volume", "approve", "data-1", "--review", REVIEW, "--yes")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert (
         f"Review {REVIEW} attaches volume data-2, not data-1; nothing was approved."
         in outcome.output
@@ -254,7 +254,7 @@ def test_approve_review_refuses_a_review_of_another_volume(website, vault):
 def test_approve_review_validates_the_record_as_trust_save_does(website, vault, change):
     change(website)
     outcome = _cli("volume", "approve", "data-1", "--review", REVIEW, "--yes")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "Trust file refused" not in outcome.output
     assert f"The website's trust record for review {REVIEW} is not consistent" in outcome.output
     assert "Nothing was approved." in outcome.output and vault.approvals == []
@@ -265,14 +265,14 @@ def test_approve_review_of_a_closed_review_names_container_unlock(website, vault
         409, {"detail": "closed"}, {"X-Compute-Problem": "review_closed"}
     )
     outcome = _cli("volume", "approve", "data-1", "--review", REVIEW, "--yes")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 6
     text = " ".join(outcome.output.split())
     assert "This review was used or expired." in text and "chutes container unlock JOB" in text
 
 
 def test_approve_with_nothing_named_names_the_exact_digest_ways(vault):
     outcome = _cli("volume", "approve", "data-1")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     text = " ".join(outcome.output.split())
     assert "chutes trust save --review REVIEW" in text
     assert "chutes volume approve data-1 --review REVIEW" in text
@@ -768,7 +768,7 @@ def connect(monkeypatch, tmp_path, attest):
 def test_connect_refuses_a_chutes_managed_volume_opened_with_another_key(connect, command):
     guest = CustodyGuest(connect, _member("chutes_escrow"))
     outcome = connect.run(command)
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     text = " ".join(outcome.output.split())
     assert (
         "The machine opened volume data-1 with a key Chutes holds, not its Chutes-managed key. Do "
@@ -798,7 +798,7 @@ def test_connect_refuses_a_release_under_another_approval_key(connect, monkeypat
     )
     guest = CustodyGuest(connect, _member(), approval_key=STRANGER_KEY)
     outcome = connect.run("connect")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "released under another approval key than yours" in " ".join(outcome.output.split())
     assert connect.requests == [STATUS] and guest.pushed == []
 
@@ -806,7 +806,7 @@ def test_connect_refuses_a_release_under_another_approval_key(connect, monkeypat
 def test_connect_with_no_key_push_checks_before_anything_else(connect):
     CustodyGuest(connect, _member("owner"), provisioned=True)
     outcome = connect.run("connect", "--no-key-push")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "not its Chutes-managed key" in " ".join(outcome.output.split())
     assert connect.requests == [STATUS]
 
@@ -816,7 +816,7 @@ def test_connect_without_a_key_push_checks_at_the_tunnel_s_status_read(connect):
     connect.discovery["ssh_port"] = None
     guest = CustodyGuest(connect, _member("owner"))
     outcome = connect.run("connect")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "not its Chutes-managed key" in " ".join(outcome.output.split())
     assert connect.requests == [STATUS] and guest.pushed == []
     guest.member = _member()

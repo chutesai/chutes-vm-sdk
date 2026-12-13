@@ -953,6 +953,9 @@ class FakeResponse:
     def iter_content(self, size):
         yield self._raw
 
+    def close(self):
+        pass
+
 
 def fake_session(answer):
     """A ``requests.Session`` whose ``post`` returns ``answer(url, body)`` (a FakeResponse or an

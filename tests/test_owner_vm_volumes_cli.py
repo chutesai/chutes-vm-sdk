@@ -81,7 +81,7 @@ def test_create_list_and_get_show_the_platform_and_this_computer(broker):
     assert outcome.exit_code == 0 and "available" in outcome.output
     # A name the website reports is never resolved: only an id or this computer's own names.
     outcome = run("vm", "volume", "get", "data1", "--profile", "vms")
-    assert outcome.exit_code == 2 and "volume_unknown" in outcome.output
+    assert outcome.exit_code == 5 and "volume_unknown" in outcome.output
 
 
 @pytest.mark.parametrize("args, code", [
@@ -91,13 +91,13 @@ def test_create_list_and_get_show_the_platform_and_this_computer(broker):
 ])
 def test_create_checks_its_input_before_calling(broker, args, code):
     outcome = run("vm", "volume", "create", *args, "--zone", "us-central1-a", "--profile", "vms")
-    assert outcome.exit_code == 2 and code in outcome.output and broker.calls == []
+    assert outcome.exit_code == 1 and code in outcome.output and broker.calls == []
 
 
 def test_attach_checks_the_path_pins_an_existing_binding_and_states_the_exposure(broker, world):
     volume_id = created(broker)
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--path", "/etc/x", "--profile", "vms")
-    assert outcome.exit_code == 2 and "volume_mount_path_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "volume_mount_path_invalid" in outcome.output
     assert [op for op, _ in broker.calls] == ["create"]
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
     assert outcome.exit_code == 0, outcome.output
@@ -123,7 +123,7 @@ def test_an_attach_whose_answer_does_not_show_it_is_not_pinned(broker, world, at
                              vm_id="bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb", mount_path="/srv"))
     broker.attach_answer = lambda body: broker._operation(body, attachment)
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
-    assert outcome.exit_code == 2 and "broker_answer_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "broker_answer_invalid" in outcome.output
     assert vol.load(volume_id)["binding"]["vm_id"] == "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb"
 
 
@@ -143,7 +143,7 @@ def test_an_invalid_operation_answer_is_refused(broker, world, change):
 
     broker.attach_answer = answer
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
-    assert outcome.exit_code == 2 and "broker_answer_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "broker_answer_invalid" in outcome.output
 
 
 def test_the_records_are_strict(broker):
@@ -167,7 +167,7 @@ def test_the_kill_switch_refuses_writes_and_list_says_so(broker, world):
     volume_id = created(broker)
     broker.enabled = False
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
-    assert outcome.exit_code == 2 and "owner_vm_volumes_closed" in outcome.output
+    assert outcome.exit_code == 1 and "owner_vm_volumes_closed" in outcome.output
     outcome = run("vm", "volume", "list", "--profile", "vms")
     assert outcome.exit_code == 0 and "not open for new volumes" in outcome.output and volume_id in outcome.output
 
@@ -176,7 +176,7 @@ def test_attach_and_detach_are_refused_while_the_vm_runs(broker):
     volume_id = created(broker)
     broker.vm_state = "running"
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
-    assert outcome.exit_code == 2 and "Stop the VM first" in outcome.output
+    assert outcome.exit_code == 1 and "Stop the VM first" in outcome.output
 
 
 def test_detach_clears_this_vms_binding(broker, world):
@@ -203,14 +203,14 @@ def test_key_backup_and_key_restore_through_the_cli(broker, world, tmp_path):
     assert outcome.exit_code == 0, outcome.output
     assert "Keyring backup verified" in outcome.output
     outcome = run("vm", "volume", "key-backup", "--out", str(out), "--profile", "vms", input=PROMPTED)
-    assert outcome.exit_code == 2 and "backup_exists" in outcome.output
+    assert outcome.exit_code == 1 and "backup_exists" in outcome.output
     vol.shred(volume_id)
     outcome = run("vm", "volume", "key-restore", str(out), input=f"{PASS}\n")
     assert outcome.exit_code == 0, outcome.output
     assert f"Restored volume {volume_id}: unknown." in outcome.output and "nothing is formatted" in outcome.output
     assert vol.load(volume_id)["state"] == "unknown"
     outcome = run("vm", "volume", "key-restore", str(out), input="a wrong passphrase\n")
-    assert outcome.exit_code == 2 and "backup_invalid" in outcome.output
+    assert outcome.exit_code == 1 and "backup_invalid" in outcome.output
 
 
 def test_delete_needs_a_detached_volume_waits_for_the_erase_then_shreds_and_asks_for_a_new_keyring(
@@ -219,11 +219,11 @@ def test_delete_needs_a_detached_volume_waits_for_the_erase_then_shreds_and_asks
     run("vm", "volume", "key-backup", "--out", str(tmp_path / "old.keyring"), "--profile", "vms",
         input=PROMPTED)
     run("vm", "volume", "attach", VM_ID, one, "--profile", "vms")
-    outcome = run("vm", "volume", "delete", one, "--profile", "vms")
-    assert outcome.exit_code == 2 and "Detach it first" in outcome.output and vol.exists(one)
+    outcome = run("vm", "volume", "delete", "--yes", one, "--profile", "vms")
+    assert outcome.exit_code == 1 and "Detach it first" in outcome.output and vol.exists(one)
     run("vm", "volume", "detach", VM_ID, one, "--profile", "vms")
     broker.erase_ticks = 2
-    outcome = run("vm", "volume", "delete", one, "--profile", "vms")
+    outcome = run("vm", "volume", "delete", "--yes", one, "--profile", "vms")
     assert outcome.exit_code == 0, outcome.output
     assert "Shredded its key" in outcome.output and not vol.exists(one)
     assert "now reads stale" in outcome.output and "destroy" in outcome.output  # no file listed yet
@@ -242,7 +242,7 @@ def test_delete_with_new_backup_rewrites_at_once_and_lists_the_old_files(broker,
     run("vm", "volume", "key-backup", "--out", str(tmp_path / "old.keyring"), "--profile", "vms",
         input=PROMPTED)
     old_sha = vol.load_index()["files"][0]["file_sha256"]
-    outcome = run("vm", "volume", "delete", one, "--new-backup", str(tmp_path / "new.keyring"), "--profile",
+    outcome = run("vm", "volume", "delete", "--yes", one, "--new-backup", str(tmp_path / "new.keyring"), "--profile",
                   "vms", input=PROMPTED)
     assert outcome.exit_code == 0, outcome.output
     assert "New keyring backup verified" in outcome.output and f"sha256 {old_sha}" in outcome.output
@@ -258,7 +258,7 @@ def test_a_delete_still_erasing_keeps_the_key(broker, world, monkeypatch):
     broker.erase_ticks = 10**6
     clock = iter(range(0, 10**6, 60))
     monkeypatch.setattr(vm, "_monotonic", lambda: next(clock))
-    outcome = run("vm", "volume", "delete", one, "--profile", "vms")
+    outcome = run("vm", "volume", "delete", "--yes", one, "--profile", "vms")
     assert outcome.exit_code == 0 and "run this command again" in outcome.output and vol.exists(one)
 
 
@@ -294,20 +294,20 @@ def test_watch_never_takes_an_accept_volume_flag(world, flag):
 
 def test_an_unknown_volume_name_in_a_flag_is_refused(world, cli_client):
     outcome = run("vm", "unlock", VM_ID, "--accept-volume", "website-name")
-    assert outcome.exit_code == 2 and "volume_unknown" in outcome.output and cli_client == []
+    assert outcome.exit_code == 5 and "volume_unknown" in outcome.output and cli_client == []
 
 
 def test_unlock_asks_at_a_terminal_and_refuses_without_one(world, cli_client, monkeypatch):
     volume_id = attach(world)
     monkeypatch.setattr(vm, "_interactive", lambda: False)
     outcome = run("vm", "unlock", VM_ID)
-    assert outcome.exit_code == 2 and "volume_unconfirmed" in outcome.output and not vol.exists(volume_id)
+    assert outcome.exit_code == 1 and "volume_unconfirmed" in outcome.output and not vol.exists(volume_id)
     assert cli_client[-1]["confirm"] is None
     monkeypatch.setattr(vm, "_interactive", lambda: True)
     outcome = run("vm", "unlock", VM_ID, input="n\n")
-    assert outcome.exit_code == 2 and "volume_unconfirmed" in outcome.output and not vol.exists(volume_id)
+    assert outcome.exit_code == 1 and "volume_unconfirmed" in outcome.output and not vol.exists(volume_id)
     outcome = run("vm", "unlock", VM_ID, input="y\n")
-    assert outcome.exit_code == 2 and "key_backup_required" in outcome.output and vol.exists(volume_id)
+    assert outcome.exit_code == 1 and "key_backup_required" in outcome.output and vol.exists(volume_id)
     assert "formats the whole disk" in outcome.output
 
 
@@ -315,7 +315,7 @@ def test_unlock_with_accept_volume_by_id_then_a_keyring_unlocks(world, cli_clien
     volume_id = attach(world)
     monkeypatch.setattr(vm, "_interactive", lambda: False)
     outcome = run("vm", "unlock", VM_ID, "--accept-volume", volume_id)
-    assert outcome.exit_code == 2 and "key_backup_required" in outcome.output
+    assert outcome.exit_code == 1 and "key_backup_required" in outcome.output
     assert cli_client[-1]["volumes"].accept == frozenset({volume_id})
     vol.key_backup("vms", tmp_path / "k.keyring", PASS)
     outcome = run("vm", "unlock", VM_ID)
@@ -343,7 +343,7 @@ def test_connect_refuses_before_the_tunnel_for_a_volume_pinned_in_the_session(wo
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **kwargs: tunnels.append(args))
     monkeypatch.setattr(vm, "_backup_current_or_refuse", lambda state, after_unlock: None)
     outcome = run("vm", "connect", VM_ID)
-    assert outcome.exit_code == 2 and "key_backup_stale" in outcome.output and tunnels == []
+    assert outcome.exit_code == 1 and "key_backup_stale" in outcome.output and tunnels == []
     outcome = run("vm", "connect", VM_ID, "--without-volumes", "--tunnel-only")
     assert outcome.exit_code == 0, outcome.output
     assert len(tunnels) == 1
@@ -412,7 +412,7 @@ def test_deletes_and_a_prune_through_the_cli_never_list_the_last_cover(broker, w
     run("vm", "volume", "key-backup", "--out", str(tmp_path / "k1"), "--profile", "vms", input=PROMPTED)
     y = keyed(broker, world, "data-y")
     run("vm", "volume", "key-backup", "--out", str(tmp_path / "k2"), "--profile", "vms", input=PROMPTED)
-    outcome = run("vm", "volume", "delete", w, "--new-backup", str(tmp_path / "k3"), "--profile", "vms",
+    outcome = run("vm", "volume", "delete", "--yes", w, "--new-backup", str(tmp_path / "k3"), "--profile", "vms",
                   input=PROMPTED)
     assert outcome.exit_code == 0, outcome.output
     sha = {name: vol.sha256_hex((tmp_path / name).read_bytes()) for name in ("k1", "k2", "k3")}
@@ -433,9 +433,9 @@ def test_deletes_and_a_prune_through_the_cli_never_list_the_last_cover(broker, w
 def test_delete_new_backup_refuses_a_short_passphrase_before_the_platform_delete(broker, world, tmp_path):
     """The passphrase is checked before the erase, not after it."""
     one = keyed(broker, world)
-    outcome = run("vm", "volume", "delete", one, "--new-backup", str(tmp_path / "k"), "--profile", "vms",
+    outcome = run("vm", "volume", "delete", "--yes", one, "--new-backup", str(tmp_path / "k"), "--profile", "vms",
                   input="short\nshort\n")
-    assert outcome.exit_code == 2 and "backup_passphrase" in outcome.output
+    assert outcome.exit_code == 1 and "backup_passphrase" in outcome.output
     assert [op for op, _ in broker.calls] == ["create"] and vol.exists(one)
 
 
@@ -444,7 +444,7 @@ def test_attach_refuses_a_volume_of_another_profile_or_owner(broker, world):
     volume_id = keyed(broker, world)
     vol.update(volume_id, lambda v: v.update(owner="55555555-5555-4555-8555-555555555555"))
     outcome = run("vm", "volume", "attach", VM_ID, volume_id, "--profile", "vms")
-    assert outcome.exit_code == 2 and "volume_owner_mismatch" in outcome.output
+    assert outcome.exit_code == 1 and "volume_owner_mismatch" in outcome.output
     assert [op for op, _ in broker.calls] == ["create"]
 
 
@@ -471,7 +471,7 @@ def test_watch_never_prompts_even_at_a_terminal(world, monkeypatch):
     monkeypatch.setattr(vm, "_interactive", lambda: True)
     monkeypatch.setattr(ovm, "OwnerVmClient", Client)
     outcome = run("vm", "unlock", VM_ID, "--watch")
-    assert outcome.exit_code == 2 and "volume_unconfirmed" in outcome.output
+    assert outcome.exit_code == 1 and "volume_unconfirmed" in outcome.output
     assert seen and seen[0]["confirm"] is None
     seen.clear()
     run("vm", "unlock", VM_ID)
@@ -510,7 +510,7 @@ def test_a_prune_while_the_platform_still_erases(broker, world, tmp_path):
 def test_forget_is_refused_while_the_platform_lists_the_volume_as_live(broker, world):
     one = keyed(broker, world)
     outcome = run("vm", "volume", "forget", one, "--profile", "vms", "--yes")
-    assert outcome.exit_code == 2 and "volume_live" in outcome.output and vol.exists(one)
+    assert outcome.exit_code == 1 and "volume_live" in outcome.output and vol.exists(one)
 
 
 @pytest.mark.parametrize("platform", ["tombstone", "not_found", "revoked", "no_pairing"])
@@ -530,7 +530,7 @@ def test_forget_after_the_platform_no_longer_shows_the_volume(broker, world, mon
 
         monkeypatch.setattr(auth, "owner_vm_volume_request", refuse)
     outcome = run("vm", "volume", "forget", "data1", "--profile", "vms", input="data2\n")
-    assert outcome.exit_code == 2 and "volume_forget_unconfirmed" in outcome.output and vol.exists(one)
+    assert outcome.exit_code == 1 and "volume_forget_unconfirmed" in outcome.output and vol.exists(one)
     outcome = run("vm", "volume", "forget", "data1", "--profile", "vms", input="data1\n")
     assert outcome.exit_code == 0, outcome.output
     assert f"Forgot the key of volume {one}" in outcome.output and not vol.exists(one)
@@ -543,7 +543,7 @@ def test_forget_needs_the_id_with_yes_and_an_answer_from_the_website(broker, wor
     one = keyed(broker, world)
     broker.views[one].update(state="deleted", deleted_at="2026-10-31T13:00:00Z")
     outcome = run("vm", "volume", "forget", "data1", "--profile", "vms", "--yes")
-    assert outcome.exit_code == 2 and "with --yes, name the volume by its id" in outcome.output and vol.exists(one)
+    assert outcome.exit_code == 5 and "with --yes, name the volume by its id" in outcome.output and vol.exists(one)
     import requests
 
     def unavailable(profile, operation, body):
@@ -551,12 +551,12 @@ def test_forget_needs_the_id_with_yes_and_an_answer_from_the_website(broker, wor
 
     monkeypatch.setattr(auth, "owner_vm_volume_request", unavailable)
     outcome = run("vm", "volume", "forget", one, "--profile", "vms", "--yes")
-    assert outcome.exit_code == 2 and "volume_platform_unanswered" in outcome.output and vol.exists(one)
+    assert outcome.exit_code == 12 and "volume_platform_unanswered" in outcome.output and vol.exists(one)
     monkeypatch.setattr(auth, "owner_vm_volume_request", broker)
     outcome = run("vm", "volume", "forget", one, "--profile", "vms", "--yes")
     assert outcome.exit_code == 0 and not vol.exists(one)
     outcome = run("vm", "volume", "forget", one, "--profile", "vms", "--yes")
-    assert outcome.exit_code == 2 and "volume_unknown" in outcome.output
+    assert outcome.exit_code == 5 and "volume_unknown" in outcome.output
 
 
 def test_a_detach_the_platform_no_longer_holds_clears_the_binding(broker, world):
@@ -608,7 +608,7 @@ def test_a_detach_refused_while_the_volume_is_still_on_this_vm_keeps_the_binding
 
     monkeypatch.setattr(auth, "owner_vm_volume_request", busy)
     outcome = run("vm", "volume", "detach", VM_ID, one, "--profile", "vms")
-    assert outcome.exit_code == 2 and "volume_not_available" in outcome.output
+    assert outcome.exit_code == 1 and "volume_not_available" in outcome.output
     assert vol.load(one)["binding"]["vm_id"] == VM_ID
 
 

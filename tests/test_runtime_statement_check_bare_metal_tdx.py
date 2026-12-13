@@ -430,7 +430,7 @@ def test_the_gate_admits_a_bare_metal_tdx_manifest(capsys):
             expected_gcp_identity=None,
             model_a_identity=None,
         )
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     err = capsys.readouterr().err
     assert "a runtime statement check for a bare-metal job" not in err
     assert "The runtime statement check cannot run" in err
@@ -448,7 +448,7 @@ def test_a_tdx_bare_metal_check_with_a_model_a_identity_cannot_run(capsys):
             expected_gcp_identity=None,
             model_a_identity={"token": "x"},
         )
-    assert exited.value.exit_code == 1
+    assert exited.value.exit_code == 10
     assert (
         "a bare-metal job has no GCE instance identity and no signed identity statement from the "
         "validator"

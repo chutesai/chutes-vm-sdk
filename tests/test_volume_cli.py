@@ -165,7 +165,7 @@ def test_create_refuses_bad_input_before_any_request(website, option, value, tex
     values = {"--name": "data-1", "--size": "20", "--zone": "us-central1-a", option: value}
     arguments = [item for pair_ in values.items() for item in pair_]
     outcome = _run("create", *_profile(), *arguments)
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert text in outcome.output
     assert website.requests == []
 
@@ -183,7 +183,7 @@ def test_create_refuses_an_answer_that_is_not_the_volume_asked_for(website, chan
     outcome = _run(
         "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a"
     )
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "volumes/create answer is invalid" in outcome.output
 
 
@@ -235,7 +235,7 @@ def test_an_invalid_list_answer_prints_nothing_of_it(website, change):
     website.add(name="secret-name")
     website.mutate = change
     outcome = _run("list", *_profile())
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "secret-name" not in outcome.output
     assert "volumes/list answer is invalid" in outcome.output
 
@@ -276,7 +276,7 @@ def test_an_attached_volume_with_a_bad_holder_is_invalid(website):
     volume = website.add(state="attached", job=JOB)
     website.mutate = lambda answer: answer["attached"].update(job_id="not-a-uuid")
     outcome = _run("get", volume["id"], *_profile())
-    assert outcome.exit_code == 2 and "invalid" in outcome.output
+    assert outcome.exit_code == 1 and "invalid" in outcome.output
 
 
 def test_get_sends_the_canonical_id_and_needs_that_volume_back(website):
@@ -289,9 +289,9 @@ def test_get_sends_the_canonical_id_and_needs_that_volume_back(website):
     other = website.add(name="other")
     website.mutate = lambda answer: answer.update(id=other["id"])
     outcome = _run("get", volume["id"], *_profile())
-    assert outcome.exit_code == 2 and "invalid" in outcome.output
+    assert outcome.exit_code == 1 and "invalid" in outcome.output
     outcome = _run("get", "not-a-uuid", *_profile())
-    assert outcome.exit_code == 2 and "A volume id is a UUID." in outcome.output
+    assert outcome.exit_code == 1 and "A volume id is a UUID." in outcome.output
 
 
 def test_served_text_is_printed_inert(website):
@@ -325,7 +325,8 @@ def test_create_refusals_print_their_fixed_text(website, status, code, text):
     outcome = _run(
         "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a"
     )
-    assert outcome.exit_code == 2
+    # Conflict, usage, platform; the provider's capacity refusal is "no capacity" (9).
+    assert outcome.exit_code == {409: 6, 422: 2, 503: 12, 429: 9}[status]
     assert outcome.output.strip() == text
 
 
@@ -335,7 +336,7 @@ def test_create_refusals_print_their_fixed_text(website, status, code, text):
 def test_detach_of_a_running_container_s_volume_says_stop_it_first(website):
     volume = website.add(state="attached", job=JOB)
     outcome = _run("detach", volume["id"], *_profile())
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 6
     assert outcome.output.strip() == (
         "This volume is attached to a running container. Stop that container first (HTTP 409)."
     )
@@ -358,13 +359,13 @@ def test_a_detach_answer_that_is_not_released_is_invalid(website):
                                     "state": None}, actions=["detach"]
     )
     outcome = _run("detach", volume["id"], *_profile())
-    assert outcome.exit_code == 2 and "invalid" in outcome.output
+    assert outcome.exit_code == 1 and "invalid" in outcome.output
 
 
 def test_delete_asks_for_the_name_and_a_wrong_name_deletes_nothing(website):
     volume = website.add(name="keep-me")
     outcome = _run("delete", volume["id"], *_profile(), input="other\n")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 1
     assert "nothing was deleted" in outcome.output
     assert website.requests == [("get", {"volume_id": volume["id"]})]
     outcome = _run("delete", volume["id"], *_profile(), input="keep-me\n")
@@ -377,7 +378,7 @@ def test_delete_yes_skips_the_question_and_an_attached_volume_is_refused(website
     volume = website.add(state="attached", job=JOB)
     website.refusal = (409, "volume_in_use")
     outcome = _run("delete", volume["id"], *_profile(), "--yes")
-    assert outcome.exit_code == 2 and "Stop that container first" in outcome.output
+    assert outcome.exit_code == 6 and "Stop that container first" in outcome.output
     assert website.requests == [("delete", {"volume_id": volume["id"]})]
     website.volumes[volume["id"]].update(state="available", attached=None, actions=["delete"])
     outcome = _run("delete", volume["id"], *_profile(), "--yes")
@@ -389,13 +390,13 @@ def test_a_delete_answer_that_is_not_deleting_is_invalid(website):
     volume = website.add()
     website.mutate = lambda answer: answer.update(state="available")
     outcome = _run("delete", volume["id"], *_profile(), "--yes")
-    assert outcome.exit_code == 2 and "invalid" in outcome.output
+    assert outcome.exit_code == 1 and "invalid" in outcome.output
 
 
 def test_an_unknown_refusal_names_its_status_and_code(website):
     website.refusal = (500, "weird_code")
     outcome = _run("list", *_profile())
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 12
     assert outcome.output.strip() == (
         "CLI volumes/list refused (HTTP 500, weird_code). Sign in again if the session ended."
     )
@@ -411,7 +412,7 @@ def test_an_unpaired_cli_is_refused_before_any_request(monkeypatch, tmp_path):
         auth.requests, "Session", fake_session(lambda url, body: calls.append(url))
     )
     outcome = _run("list", *_profile())
-    assert outcome.exit_code == 2 and calls == []
+    assert outcome.exit_code == 3 and calls == []
 
 
 def test_an_unknown_profile_is_refused(website):

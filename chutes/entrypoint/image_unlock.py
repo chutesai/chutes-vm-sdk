@@ -383,8 +383,11 @@ def unlock_named(profile: str, deployment: str, *, trust_file=None, timeout: flo
     """``chutes image unlock <deployment>``."""
     found = _matching(awaiting(profile), deployment)
     if not found:
-        typer.echo(f"{_printable(deployment)} is not waiting for its image key.")
-        raise typer.Exit(1)
+        from chutes import cli_contract
+
+        text = f"{_printable(deployment)} is not waiting for its image key."
+        typer.echo(text)
+        raise cli_contract.stop(cli_contract.EXIT_CONFLICT, "not_waiting", text)
     if len(found) > 1:
         raise UnlockRefusal(
             "deployment_ambiguous", "several waiting deployments have that name: use the job id"

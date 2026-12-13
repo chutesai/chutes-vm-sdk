@@ -569,8 +569,8 @@ def test_connect_substitutes_under_the_effective_floor(monkeypatch, index_dir):
     assert manifest.snp.vtpm_pcrs["0"] == cf.gce_pcr0(2, "sev-snp")
 
 
-@pytest.mark.parametrize("code, exit_code", [("firmware_floor_catalog_unavailable", 1),
-                                             ("firmware_below_floor", 1), ("firmware_preread_failed", 2)])
+@pytest.mark.parametrize("code, exit_code", [("firmware_floor_catalog_unavailable", 10),
+                                             ("firmware_below_floor", 10), ("firmware_preread_failed", 1)])
 def test_connect_refusals_exit_before_any_verification(monkeypatch, code, exit_code):
     from chutes.entrypoint import confidential
 

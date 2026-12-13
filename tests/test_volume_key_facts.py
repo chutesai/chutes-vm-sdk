@@ -386,7 +386,7 @@ def test_an_alarm_in_the_statement_refuses_before_the_pass_line(phrase, monkeypa
     try:
         with pytest.raises(typer.Exit) as stopped:
             check._volume_key_line({"statement": {vkf.MEMBER: _facts("0" * 64)}})
-        assert stopped.value.exit_code == 1
+        assert stopped.value.exit_code == 10
         err = capsys.readouterr().err
         assert "ALARM: the machine opened volume" in err and check.FAILED_LINE in err
     finally:
@@ -426,7 +426,7 @@ def test_connect_names_the_statement_s_volume_key_of_this_computer(site, phrase,
 def test_connect_stops_at_a_statement_naming_another_key(site, phrase):
     _statement_facts(site, _facts("0" * 64))
     outcome = site.run("connect")
-    assert outcome.exit_code == 1
+    assert outcome.exit_code == 10
     assert "ALARM: the machine opened volume" in outcome.output
     assert check.PASS_LINE not in outcome.output.splitlines()
     assert "Verified and connected." not in outcome.output

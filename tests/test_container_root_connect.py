@@ -315,7 +315,7 @@ def test_a_pinned_mode_the_machine_or_website_does_not_share_refuses(
         del site.expectations["container_root"]
         expected = {"website_record"}
     outcome = site.run(command)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert FAILED_LINE in outcome.output.splitlines()
     assert site.requests == [] and "pin" not in site.calls
     assert not [argv for argv in argvs if argv[0] == "ssh"]
@@ -391,7 +391,7 @@ def test_a_bare_metal_mismatch_refuses(pool, monkeypatch, change, expected):
     else:
         del pool.expectations["container_root"]
     outcome = pool.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert pool.requests == []
     ((capture),) = pool.captures
     if change == "machine-locked":

@@ -755,7 +755,7 @@ def test_connect_passes_with_the_saved_checkpoint(site):
 def test_connect_with_the_checkpoint_removed_is_refused(site):
     site.trust["anchors"]["transparency_checkpoint"] = None
     outcome = site.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert "Verified and connected." not in outcome.output
     ((capture),) = site.captures
     receipt_row = next(row for row in capture["rows"] if row["row"] == "receipt")

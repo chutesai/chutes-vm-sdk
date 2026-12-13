@@ -64,7 +64,7 @@ def test_missing_trust_inputs_refused_by_cli_before_discovery(vm, monkeypatch):
 def test_revoke_is_explicit_artifact_delete(vm, monkeypatch):
     request = Mock(return_value={})
     monkeypatch.setattr(vm, "request", request)
-    result = CliRunner().invoke(vm.vm_app, ["revoke", ID])
+    result = CliRunner().invoke(vm.vm_app, ["revoke", ID, "--yes"])
     assert result.exit_code == 0
     request.assert_called_once_with("DELETE", f"/vm/artifacts/{ID}")
 
@@ -426,7 +426,8 @@ def test_profile_vm_ssh_never_opens_unverified_shell(vm, profile_vm_ssh, monkeyp
     runner = Mock()
     monkeypatch.setattr(vm.subprocess, "run", runner)
     result = CliRunner().invoke(vm.vm_app, state.args)
-    assert result.exit_code == 2, result.output
+    # A refused attestation (a ValueError of the verifier stub) is 1; the SSH refusals are usage (2).
+    assert result.exit_code == (1 if failure == "attestation" else 2), result.output
     runner.assert_not_called()
     state.tunnel.assert_not_called()
     if failure != "host-key":
@@ -544,7 +545,7 @@ def test_vm_verified_rejects_token_discovery_disagreement(owner_vm_connection):
     )
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert state.calls == []
 
 
@@ -581,7 +582,7 @@ def test_vm_verified_rejects_unknown_or_malformed_bindings(owner_vm_connection, 
     state.set_binding(dict(state.discovery["placement_binding"], **changed))
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert state.calls == []
 
 
@@ -591,7 +592,7 @@ def test_vm_binding_cannot_downgrade_discovered_gpu(owner_vm_connection):
     state.discovery["compute_type"] = "gpu"
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert state.calls == []
 
 
@@ -604,7 +605,7 @@ def test_vm_path_keeps_gpu_manifest_requirement(owner_vm_connection, compute_typ
     state.discovery["compute_type"] = compute_type
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert "attest" not in state.calls
     assert "identity" not in state.calls
 
@@ -619,7 +620,7 @@ def test_vm_path_keeps_verified_gpu_placement_requirement(owner_vm_connection):
     state.verified_gpu_binding = dict(state.discovery["placement_binding"], lease_generation=2)
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
     assert state.calls == ["signature", "attest"]
 
 
@@ -741,7 +742,7 @@ def test_vm_identity_refuses_a_malformed_token_before_the_request(
     state.discovery["provision_token"] = bad
     with pytest.raises(typer.Exit) as error:
         state.verify()
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     assert state.calls == []
     captured = capsys.readouterr()
     assert bad.strip() not in captured.out + captured.err

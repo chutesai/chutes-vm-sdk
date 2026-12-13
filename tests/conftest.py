@@ -27,3 +27,20 @@ def _isolate_developer_chutes_config(monkeypatch, tmp_path):
     chutes.config.get_generic_config.cache_clear()
     yield
     chutes.config.get_generic_config.cache_clear()
+
+
+@pytest.fixture(autouse=True)
+def _vms_cli_contract_defaults(monkeypatch):
+    """The agent contract's environment never leaks into a test: no JSON or --yes from the
+    environment, and no retries of a rate-limited answer (a test of them sets its own budget).
+    CliRunner input stands for a person at a terminal, so the contract's prompts are asked; a test
+    of the no-terminal rules patches ``cli_contract.interactive`` back. (Autouse fixtures are set
+    up in name order: this one comes after ``_clear_td_native_predicate_cache``, so the shared
+    ``monkeypatch`` is undone before that fixture's teardown.)"""
+    from chutes import cli_contract
+    from chutes.util import rate_limit
+
+    for name in (cli_contract.JSON_ENV, cli_contract.YES_ENV):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv(rate_limit.WAIT_ENV, "0")
+    monkeypatch.setattr(cli_contract, "interactive", lambda: True)

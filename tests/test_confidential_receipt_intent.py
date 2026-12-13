@@ -29,7 +29,7 @@ from chutes.entrypoint import confidential, receipt_verification
 def test_incomplete_receipt_inputs_refuse_before_connection(kwargs):
     with pytest.raises(typer.Exit) as error:
         confidential._verify_or_exit("host", 8443, None, None, False, 30, **kwargs)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
 
 
 def test_receipt_failure_never_returns_provisioning_pin(monkeypatch):
@@ -43,7 +43,7 @@ def test_receipt_failure_never_returns_provisioning_pin(monkeypatch):
         confidential._verify_or_exit(
             "host", 8443, None, None, False, 30, receipt_path="r", intent_path="i"
         )
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
 
 
 def test_receipt_success_keeps_pin_and_gpu_owner_match(monkeypatch):
@@ -297,7 +297,7 @@ def test_receipt_mode_requires_l0_publisher_keys(monkeypatch):
             receipt_key="r.pub",
             provenance_key="p.pub",
         )
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     runtime_module.verify_instance_v2.assert_not_awaited()
 
 

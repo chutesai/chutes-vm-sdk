@@ -26,6 +26,7 @@ from uuid import UUID
 
 import typer
 
+from chutes import cli_contract
 from chutes.config import get_config
 from chutes.util.api import api_session
 from chutes.util.auth import sign_request
@@ -99,12 +100,25 @@ def request(method, path, payload=None):
     try:
         return asyncio.run(_request_async(method, path, payload))
     except (ValueError, RuntimeError, OSError) as exc:
-        typer.echo(str(exc), err=True)
-        raise typer.Exit(2) from None
+        cli_contract.fail(exc)
 
 
-def _print(value):
+def _print(value, kind="vm_api", id=None):
+    """An API answer: printed as JSON, and with ``--json`` the result object's ``data``."""
     typer.echo(json.dumps(value, indent=2, sort_keys=True))
+    cli_contract.result(kind, id, data=value)
+
+
+YES_HELP = "Do it without asking (needed without a terminal)."
+PASSPHRASE_FILE_HELP = "Read the passphrase from this file (- for standard input) instead of asking."
+PASSPHRASE_FD_HELP = "Read the passphrase from this open file descriptor instead of asking."
+
+
+def _destructive(prompt: str, yes: bool, what: str) -> None:
+    """A destructive command's confirmation: ``--yes`` (or ``CHUTES_VMS_YES=1``), else asked on a
+    terminal; refused without one (``confirmation_required``, exit 2)."""
+    if not cli_contract.confirm(prompt, yes=yes, what=what):
+        cli_contract.fail(cli_contract.CliError("declined", "Nothing was changed."))
 
 
 @vm_app.command("register")
@@ -161,7 +175,8 @@ def inspect_artifact(artifact_id: str):
 
 
 @vm_app.command("revoke")
-def revoke(artifact_id: str):
+def revoke(artifact_id: str, yes: bool = typer.Option(False, "--yes", help=YES_HELP)):
+    _destructive(f"Revoke VM artifact {artifact_id}?", yes, "Revoking an artifact")
     _print(request("DELETE", f"/vm/artifacts/{_id(artifact_id)}"))
 
 
@@ -224,7 +239,7 @@ def inspect_vm(
     if _owner_vm(vm_id):
         with _owner_errors():
             state = _owner_state(vm_id, profile)
-            _print(owner_vm.BrokerPlatform(state["profile"]).act(state, "status"))
+            _print(owner_vm.BrokerPlatform(state["profile"]).act(state, "status"), "vm", state["vm_id"])
         return
     with _owner_errors():
         site = resolve_profile(profile)
@@ -232,7 +247,7 @@ def inspect_vm(
             canonical = owner_vm_state.canonical_uuid(vm_id)
             if canonical is None:
                 raise owner_vm.OwnerVmRefusal("vm_id_invalid", "a VM id is a UUID")
-            _print(owner_vm.BrokerPlatform(site).act({"vm_id": canonical}, "status"))
+            _print(owner_vm.BrokerPlatform(site).act({"vm_id": canonical}, "status"), "vm", canonical)
             return
     _print(request("GET", f"/vm/workloads/{_id(vm_id)}"))
 
@@ -260,13 +275,27 @@ def relaunch(vm_id: str):
 
 
 @vm_app.command("delete")
-def delete(vm_id: str, profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP)):
+def delete(
+    vm_id: str,
+    profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help=YES_HELP),
+    forget_keys: Optional[bool] = typer.Option(
+        None, "--forget-keys/--keep-keys",
+        help="Owner VM whose host is unreachable (its disk is erased when the host returns): forget "
+        "its keys on this computer now, or keep them. Default: ask on a terminal, else keep them.",
+    ),
+):
     """Request durable teardown; history and unresolved custody remain retained. An
     owner-administered VM (stopped only) is deleted with its OS volume, then this computer's state
     for it is removed after the read-back."""
+    prompt = f"Delete VM {vm_id}? Its OS volume and what it holds are erased."
     if _owner_vm(vm_id):
-        return _owner_delete(vm_id, profile)
+        with _owner_errors():
+            _owner_state(vm_id, profile)  # this computer's state and its website, before asking
+        _destructive(prompt, yes, "Deleting a VM")
+        return _owner_delete(vm_id, profile, forget_keys=forget_keys)
     _native_vm(profile)
+    _destructive(prompt, yes, "Deleting a VM")
     _print(request("DELETE", f"/vm/workloads/{_id(vm_id)}"))
 
 
@@ -354,7 +383,7 @@ def _verified(vm_id, manifest, signature, public_key, timeout, intent):
     if not c._owner_token_shape_ok(target.get("token")):
         c.err_console.print("[red]the placement owner's token is missing or not a compact JWS "
                             "of at most 8192 bytes[/red]")
-        raise typer.Exit(code=2)
+        raise c._refused()
     expected = read_document(Path(intent))
     verify_vm_intent(expected, expected, vm_id)
     binding = target.get("placement_binding")
@@ -444,7 +473,7 @@ def _volume_confirm(prompt: str) -> bool:
     return typer.confirm(_inert(prompt), default=False)
 
 
-def _volume_options(without, accept, counters, reinitialise):
+def _volume_options(without, accept, counters, reinitialise, yes=False):
     """The data-volume flags, each volume an id or a name of this computer's volume states
     (never a name the API reports)."""
     from chutes.entrypoint import owner_vm_volumes as vol
@@ -456,15 +485,20 @@ def _volume_options(without, accept, counters, reinitialise):
     for volume_id in sorted(reinitialised):
         local = vol.load_optional(volume_id)
         name = f"{local['name']} ({volume_id})" if local is not None else volume_id
-        if not typer.confirm(_REINITIALISE_VOLUME_PROMPT.format(name=name), default=False):
-            raise typer.Exit(1)
+        if not cli_contract.confirm(
+            _REINITIALISE_VOLUME_PROMPT.format(name=name), yes=yes,
+            what="--accept-reinitialise-volume",
+        ):
+            cli_contract.fail(cli_contract.CliError("declined", "Nothing was changed."))
     return vol.Options(without=without is True, accept=ids(accept), accept_counters=ids(counters),
                        accept_reinitialise=reinitialised)
 
 
-def _confirm_reinitialise(accept: bool) -> bool:
-    if accept and not typer.confirm(_REINITIALISE_PROMPT, default=False):
-        raise typer.Exit(1)
+def _confirm_reinitialise(accept: bool, yes: bool = False) -> bool:
+    if accept and not cli_contract.confirm(
+        _REINITIALISE_PROMPT, yes=yes, what="--accept-reinitialise"
+    ):
+        cli_contract.fail(cli_contract.CliError("declined", "Nothing was changed."))
     return accept
 
 
@@ -487,6 +521,9 @@ def _owner_vm_dispatch(function):
         volume_flags = (arguments.get("without_volumes"), arguments.get("accept_volume"),
                         arguments.get("accept_volume_counters"), arguments.get("accept_reinitialise_volume"))
         backup_dir = arguments.get("backup_dir")
+        passphrase_file, passphrase_fd = arguments.get("passphrase_file"), arguments.get("passphrase_fd")
+        passphrase_file = passphrase_file if isinstance(passphrase_file, (str, Path)) else None
+        passphrase_fd = passphrase_fd if type(passphrase_fd) is int else None
         if _owner_vm(arguments.get("vm_id")):
             # The VM's owner state names its website; a --profile must be that one.
             return _owner_connect(
@@ -495,13 +532,16 @@ def _owner_vm_dispatch(function):
                 arguments.get("accept_reinitialise") is True, volume_flags,
                 profile=arguments.get("profile"),
                 backup_dir=backup_dir if isinstance(backup_dir, (str, Path)) else None,
+                yes=arguments.get("yes") is True,
+                passphrase=(passphrase_file, passphrase_fd),
             )
         if (arguments.get("command") or arguments.get("tunnel_only") is True
                 or arguments.get("accept_reinitialise") is True or volume_flags[0] is True
-                or any(volume_flags[1:]) or isinstance(backup_dir, (str, Path))):
+                or any(volume_flags[1:]) or isinstance(backup_dir, (str, Path))
+                or passphrase_file is not None or passphrase_fd is not None):
             raise typer.BadParameter(
-                "-- <command>, --tunnel-only, --accept-reinitialise, --backup-dir and the data-volume options "
-                "are for owner-administered VMs whose owner state is on this computer"
+                "-- <command>, --tunnel-only, --accept-reinitialise, --backup-dir, the passphrase and the "
+                "data-volume options are for owner-administered VMs whose owner state is on this computer"
             )
         return function(*args, **kwargs)
 
@@ -530,13 +570,22 @@ def connect(vm_id: str, manifest: Optional[Path] = typer.Option(None),
                 None, "--accept-volume-counters", help=_ACCEPT_COUNTERS_HELP),
             accept_reinitialise_volume: Optional[List[str]] = typer.Option(
                 None, "--accept-reinitialise-volume", help=_ACCEPT_REINITIALISE_VOLUME_HELP),
-            backup_dir: Optional[Path] = typer.Option(None, "--backup-dir", help=_BACKUP_DIR_HELP)):
+            backup_dir: Optional[Path] = typer.Option(None, "--backup-dir", help=_BACKUP_DIR_HELP),
+            yes: bool = typer.Option(
+                False, "--yes", help="Owner VM: confirm --accept-reinitialise(-volume) without asking."),
+            passphrase_file: Optional[Path] = typer.Option(
+                None, "--passphrase-file", help="Owner VM, --backup-dir: " + PASSPHRASE_FILE_HELP),
+            passphrase_fd: Optional[int] = typer.Option(
+                None, "--passphrase-fd", help="Owner VM, --backup-dir: " + PASSPHRASE_FD_HELP)):
     from chutes.entrypoint import confidential as c
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     tunnel = c._establish_wg_tunnel(target["host"], target["provision_port"], target["token"],
                                   context, target["wg_port"], iface, sudo, timeout)
     if not print_connection_summary(tunnel, iface):
-        _print({"overlay_server_ip": tunnel["overlay_server_ip"], "interface": iface})
+        _print({"overlay_server_ip": tunnel["overlay_server_ip"], "interface": iface}, "vm_tunnel", vm_id)
+    else:
+        cli_contract.result("vm_tunnel", vm_id, verified=True, interface=iface,
+                            overlay_server_ip=tunnel["overlay_server_ip"])
 
 
 @vm_app.command("ssh")
@@ -751,16 +800,14 @@ vm_app.add_typer(firmware_app, name="firmware-index")
 
 @contextlib.contextmanager
 def _owner_errors():
-    """Every owner-VM refusal prints its code and fixed text (inert) and exits 2."""
-    from chutes.entrypoint.website_auth import _inert
-
+    """Every owner-VM refusal prints its code and fixed text (inert) and exits with the agent
+    contract's code (``cli_contract``)."""
     try:
         yield
     except (typer.Exit, typer.Abort):
         raise
-    except (ValueError, OSError, RuntimeError) as exc:
-        typer.echo(_inert(exc), err=True)
-        raise typer.Exit(2) from None
+    except (ValueError, OSError, RuntimeError, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
 
 
 def _check_owner_profile(state_profile, profile, vm_id):
@@ -846,17 +893,26 @@ def _volumes_current_or_refuse(outcome, options):
         raise owner_vm.OwnerVmRefusal("key_backup_stale", vol.stale_text(stale, after_unlock=True))
 
 
-def _guided_backups(directory):
-    """``--backup-dir`` as the client's ``GuidedBackups`` (None without it). The passphrase is
-    asked only when a backup is due, once (confirmed), for every file of the run."""
+def _guided_backups(directory, passphrase=(None, None)):
+    """``--backup-dir`` as the client's ``GuidedBackups`` (None without it). The passphrase
+    (``--passphrase-file``/``--passphrase-fd``, else asked on a terminal, once and confirmed) is read
+    only when a backup is due, for every file of the run. Without a terminal and without either
+    flag the command stops before it starts."""
     from chutes.entrypoint import owner_vm
 
     if directory is None:
         return None
+    file, fd = passphrase
+    if file is None and fd is None:
+        cli_contract.require_terminal(
+            "The --backup-dir passphrase", "--passphrase-file FILE (- for standard input) or --passphrase-fd N"
+        )
     return owner_vm.GuidedBackups(
         directory,
-        lambda: typer.prompt("Backup passphrase (for every backup this run writes)", hide_input=True,
-                             confirmation_prompt=True),
+        lambda: cli_contract.secret(
+            "Backup passphrase (for every backup this run writes)", file=file, fd=fd,
+            confirm_prompt=True,
+        ),
         echo=typer.echo,
     )
 
@@ -881,14 +937,16 @@ def _guided_after_unlock(backups, outcome, options):
 
 
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,
-                   profile=None, backup_dir=None):
+                   profile=None, backup_dir=None, yes=False, passphrase=(None, None)):
     from chutes.entrypoint import owner_vm, owner_vm_state
 
-    _confirm_reinitialise(accept_reinitialise)
+    if cli_contract.json_mode() and not command and not tunnel_only:
+        raise typer.BadParameter("--json runs one command (-- COMMAND) or --tunnel-only, not a shell")
+    _confirm_reinitialise(accept_reinitialise, yes)
     with _owner_errors():
-        options = _volume_options(*(volume_flags or (False, None, None, None)))
+        options = _volume_options(*(volume_flags or (False, None, None, None)), yes=yes)
         state = _owner_state(vm_id, profile)
-        backups = _guided_backups(backup_dir)
+        backups = _guided_backups(backup_dir, passphrase)
         if state["volume"]["state"] == "initialised":
             if backups is not None and not owner_vm_state.backup_current(state):
                 state["backup"] = backups.vm(state["vm_id"])["backup"]
@@ -902,15 +960,21 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
         _backup_current_or_refuse(outcome.state, after_unlock=True)
         _volumes_current_or_refuse(outcome, options)
         owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
-        typer.echo(f"Tunnel: {owner_vm.WG_IFACE} -> {outcome.state['boot']['overlay_server_ip']} (MTU 1280)")
+        overlay = outcome.state['boot']['overlay_server_ip']
+        typer.echo(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
+        fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "overlay_server_ip": overlay}
         if tunnel_only:
-            typer.echo(f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{outcome.state['boot']['overlay_server_ip']}")
+            typer.echo(f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}")
+            cli_contract.result("vm_session", outcome.state["vm_id"], **fields)
             return
+        captured: dict = {}
         # The command runs at most once: only the wait for the VM's sshd is retried.
         code = owner_vm.ssh_run(
             outcome.state, " ".join(command) if command else None,
             notice=lambda text: typer.echo(text, err=True),
+            **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
         )
+        cli_contract.result("vm_session", outcome.state["vm_id"], **fields, exit_code=code, **captured)
     raise typer.Exit(code)
 
 
@@ -949,6 +1013,10 @@ def unlock(
         None, "--accept-reinitialise-volume", help=_ACCEPT_REINITIALISE_VOLUME_HELP),
     profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
     backup_dir: Optional[Path] = typer.Option(None, "--backup-dir", help=_BACKUP_DIR_HELP),
+    yes: bool = typer.Option(False, "--yes", help="Confirm --accept-reinitialise(-volume) without asking."),
+    passphrase_file: Optional[Path] = typer.Option(
+        None, "--passphrase-file", help="--backup-dir: " + PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help="--backup-dir: " + PASSPHRASE_FD_HELP),
 ):
     """Release this owner VM's keys to its attested boot stage (unlock only: no tunnel or SSH)."""
     from chutes.entrypoint import owner_vm
@@ -959,11 +1027,12 @@ def unlock(
             "--watch runs unattended: --rescue, --accept-reinitialise, --backup-dir and the --accept-volume "
             "options are separate runs"
         )
-    _confirm_reinitialise(accept_reinitialise)
+    _confirm_reinitialise(accept_reinitialise, yes)
     with _owner_errors():
-        options = _volume_options(without_volumes, accept_volume, accept_volume_counters, accept_reinitialise_volume)
+        options = _volume_options(without_volumes, accept_volume, accept_volume_counters, accept_reinitialise_volume,
+                                  yes=yes)
         state = _owner_state(vm_id, profile)
-        backups = _guided_backups(backup_dir)
+        backups = _guided_backups(backup_dir, (passphrase_file, passphrase_fd))
         # --watch never asks: a volume that needs the owner's confirmation stops it (refused).
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=typer.echo, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if (not watch and _interactive()) else None,
@@ -975,6 +1044,12 @@ def unlock(
                 _guided_after_unlock(backups, outcome, options)
             _warn_backup(outcome.state)
             _warn_volume_backups(outcome, options)
+            from chutes.entrypoint import owner_vm_state
+
+            cli_contract.result(
+                "vm_unlock", outcome.state["vm_id"], outcome=outcome.kind,
+                backup_current=owner_vm_state.backup_current(outcome.state),
+            )
             return
         last, streak = None, 0
         while True:
@@ -1004,6 +1079,7 @@ def _owner_action(vm_id, op, profile=None, **body):
     with _owner_errors():
         state = _owner_state(vm_id, profile)
         answer = owner_vm.BrokerPlatform(state["profile"]).act(state, op, **body)
+        cli_contract.result("vm", state["vm_id"], state=answer["state"], vm=answer)
         typer.echo(f"{op}: the VM is {answer['state']}")
         # Why the platform stopped it, when the answer says (start_failed with its code, e.g. a
         # data volume's re-seat).
@@ -1021,7 +1097,7 @@ def start(vm_id: str, profile: Optional[str] = typer.Option(None, help=_OWNER_PR
     _owner_action(vm_id, "start", profile)
 
 
-def _owner_delete(vm_id, profile=None):
+def _owner_delete(vm_id, profile=None, forget_keys=None):
     from chutes.entrypoint import owner_vm
 
     with _owner_errors():
@@ -1041,17 +1117,22 @@ def _owner_delete(vm_id, profile=None):
                 "Delete accepted: the VM's host is unreachable, so its disk is erased when the host "
                 "returns. Until then it stays encrypted with your key, which Chutes never held."
             )
-            if not typer.confirm(
-                "Forget this VM's keys on this computer now? Once the host erases the disk its data "
-                "cannot come back, and without these keys (or your backup) it is unreadable even before.",
-                default=False,
-            ):
+            if forget_keys is None and cli_contract.interactive():
+                forget_keys = typer.confirm(
+                    "Forget this VM's keys on this computer now? Once the host erases the disk its data "
+                    "cannot come back, and without these keys (or your backup) it is unreadable even before.",
+                    default=False,
+                )
+            if not forget_keys:
                 typer.echo(
                     f"Kept this computer's keys and state for {state['vm_id']}. Run chutes vm delete "
-                    f"{state['vm_id']} again to remove them."
+                    f"{state['vm_id']} --forget-keys again to remove them."
                 )
+                cli_contract.result("vm", state["vm_id"], state=answer["state"], keys_forgotten=False)
                 return
         removed = owner_vm.forget(state)
+        cli_contract.result("vm", state["vm_id"], state=answer["state"], keys_forgotten=True,
+                            removed=[str(path) for path in removed])
         typer.echo(f"Deleted ({answer['state']}). This computer's files for the VM are removed:")
         for path in removed:
             typer.echo(f"  {path}")
@@ -1092,6 +1173,8 @@ def key_backup(
     out: Optional[Path] = typer.Option(None, "--out", help="A new file, e.g. on removable media."),
     status: bool = typer.Option(False, "--status", help="Show whether your backup restores access (exit 1 if not)."),
     profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
+    passphrase_file: Optional[Path] = typer.Option(None, "--passphrase-file", help=PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help=PASSPHRASE_FD_HELP),
 ):
     """Write the offline key backup (scrypt + AES-256-GCM) and verify it by decrypting it once.
     The first unlock refuses until a backup is verified; after the first unlock, make it again (it
@@ -1106,9 +1189,14 @@ def key_backup(
             current, lines = _backup_status_lines(state)
             for line in lines:
                 typer.echo(line)
+            cli_contract.result("vm_key_backup", state["vm_id"], current=current, backup=state["backup"])
             raise typer.Exit(0 if current else 1)
-        passphrase = typer.prompt("Backup passphrase", hide_input=True, confirmation_prompt=True)
+        passphrase = cli_contract.secret(
+            "Backup passphrase", file=passphrase_file, fd=passphrase_fd, confirm_prompt=True
+        )
         state = owner_vm.key_backup(state["vm_id"], out, passphrase)
+        cli_contract.result("vm_key_backup", state["vm_id"], file=str(out), current=True,
+                            backup=state["backup"])
         held = (
             "the volume's pins, header digest, generation floor and launch generation"
             if state["volume"]["state"] == "initialised"
@@ -1125,12 +1213,15 @@ def key_restore(
     profile: Optional[str] = typer.Option(
         None, help="The website the backup was made under (vms). Optional: the backup names it, "
         "and another is refused."),
+    passphrase_file: Optional[Path] = typer.Option(None, "--passphrase-file", help=PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help=PASSPHRASE_FD_HELP),
 ):
     """Restore (or merge) an owner VM's state from its key backup; never lowers the floor."""
     from chutes.entrypoint import owner_vm
 
     with _owner_errors():
-        passphrase = typer.prompt("Backup passphrase", hide_input=True)
+        passphrase = cli_contract.secret("Backup passphrase", file=passphrase_file, fd=passphrase_fd)
+        cli_contract.result("vm_key_restore", None, file=str(backup))
         owner_vm.key_restore(
             backup, passphrase, echo=typer.echo, read_only=read_only,
             check=lambda content: _check_owner_profile(content["profile"], profile, content["vm_id"]),
@@ -1144,7 +1235,7 @@ def boot_update(
     cancel: bool = typer.Option(
         False, "--cancel",
         help="Drop a pending boot update: only until the platform starts applying it (shortly after the approval)."),
-    yes: bool = typer.Option(False, "--yes", help="Approve without the confirmation prompt."),
+    yes: bool = typer.Option(False, "--yes", help="Approve without the confirmation prompt (needed without a terminal)."),
     profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
 ):
     """Approve a new stage-0 release or platform variant while the VM is stopped. This computer's
@@ -1163,8 +1254,8 @@ def boot_update(
         )
         for line in plan.lines:
             typer.echo(line)
-        if not yes and not typer.confirm("Approve?", default=False):
-            raise typer.Exit(1)
+        if not cli_contract.confirm("Approve?", yes=yes, what="Approving a boot update"):
+            raise cli_contract.CliError("declined", "Nothing was approved.")
         if plan.kind == "cancel":
             current = state["stage0"]["approved"][0]["entry"]
             target = {"release": current["owner_vm"]["release"],
@@ -1186,6 +1277,8 @@ def boot_update(
                 ) from None
             raise
         owner_vm_state.update(state["vm_id"], lambda value: value.update(stage0=plan.stage0))
+        cli_contract.result("vm_boot_update", state["vm_id"], plan=plan.kind, state=answer["state"],
+                            release=target["release"])
         if plan.kind == "cancel":
             typer.echo(f"Cancelled the pending release {state['stage0']['next_boot']['entry']['owner_vm']['release']}.")
         typer.echo(f"boot-update: the VM is {answer['state']}; it boots the approved stage 0 at the next Start.")
@@ -1204,6 +1297,11 @@ def firmware_refresh(
     with _owner_errors():
         now = dt.datetime.now(dt.timezone.utc)
         index, lines = owner_vm_firmware.refresh(measurement, mrtds=mrtd, now=now)
+        cli_contract.result(
+            "firmware_index", None,
+            builds=[build.uefi_sha384 for build in index.builds],
+            tdx_builds=[build.uefi_sha384 for build in index.tdx_builds],
+        )
         for line in lines:
             typer.echo(line)
         for build in index.builds:
@@ -1235,7 +1333,9 @@ def image_import(
     from chutes.entrypoint import owner_vm_image
 
     with _owner_errors():
-        owner_vm_image.import_image(disk, name=name, echo=typer.echo, profile=resolve_profile(profile))
+        imported = owner_vm_image.import_image(disk, name=name, echo=typer.echo, profile=resolve_profile(profile))
+        cli_contract.result("vm_image", imported.get("image_id") if isinstance(imported, dict) else None,
+                            image=imported if isinstance(imported, dict) else None)
 
 
 @image_app.command("list")
@@ -1245,6 +1345,7 @@ def image_list(profile: Optional[str] = typer.Option(None, help=_IMAGE_PROFILE_H
 
     with _owner_errors():
         items = owner_vm_image.list_images(resolve_profile(profile))
+    views = []
     for item in items:
         try:
             owner_vm_image.load_record(item["image_id"])
@@ -1252,16 +1353,26 @@ def image_list(profile: Optional[str] = typer.Option(None, help=_IMAGE_PROFILE_H
         except (ValueError, OSError):
             local = "no key here"
         typer.echo(f"{item['image_id']} {item['state']} {item['name']} {item['os']} ({local})")
+        views.append({"kind": "vm_image", "id": item["image_id"], "state": item["state"], "name": item["name"],
+                      "os": item["os"], "key_on_this_computer": local == "key on this computer"})
+    cli_contract.items("vm_image_list", views)
 
 
 @image_app.command("delete")
-def image_delete(image_id: str, profile: Optional[str] = typer.Option(None, help=_IMAGE_PROFILE_HELP)):
+def image_delete(
+    image_id: str,
+    profile: Optional[str] = typer.Option(None, help=_IMAGE_PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help=YES_HELP),
+):
     """Delete an image from the store (every object version), its local key and its upload
     checkpoint."""
     from chutes.entrypoint import owner_vm_image, owner_vm_state
 
     with _owner_errors():
-        record = owner_vm_image.delete_image(_id(image_id), resolve_profile(profile))
+        site = resolve_profile(profile)
+        _destructive(f"Delete VM image {image_id} and its key on this computer?", yes, "Deleting an image")
+        record = owner_vm_image.delete_image(_id(image_id), site)
+        cli_contract.result("vm_image", image_id, state=record["state"], deleted=True)
         typer.echo(f"Image {image_id} is {record['state']} in the store.")
         owner_vm_state.shred(owner_vm_image.record_path(image_id))
         # The checkpoint holds ids, digests and part ETags, no secret.
@@ -1334,6 +1445,7 @@ def volume_create(
     with _owner_errors():
         profile = required_profile(profile)
         view = broker.create(profile, name=name, size_gb=size, zone=zone)
+        cli_contract.result("vm_volume", view["volume_id"], volume=view)
         typer.echo(_volume_line(view, None, vol.load_index()))
         typer.echo("Attach it to a stopped VM (chutes vm volume attach VM VOLUME); at that VM's next unlock your "
                    "client confirms it, makes its key and asks you for a keyring backup before its first use.")
@@ -1363,6 +1475,12 @@ def volume_list(
             typer.echo(f"Warning: unreadable volume state {_inert(problem)}", err=True)
         local = {item["volume_id"]: item for item in states if item["profile"] == profile}
         index = vol.load_index()
+        cli_contract.items(
+            "vm_volume_list",
+            ({"kind": "vm_volume", "id": view["volume_id"], "volume": view,
+              "key_on_this_computer": view["volume_id"] in local} for view in views),
+            enabled=listing["enabled"],
+        )
         # Volumes this computer holds a key for that the platform is still erasing.
         erasing = [view for view in views if view["state"] == "deleting" and view["volume_id"] in local]
         for view in views:
@@ -1436,7 +1554,9 @@ def volume_get(volume: str, profile: Optional[str] = typer.Option(None, help=_VO
         profile = required_profile(profile)
         volume_id = vol.resolve_ref(volume, profile=profile)
         view = broker.get(profile, volume_id)
-        typer.echo(_volume_line(view, vol.load_optional(volume_id), vol.load_index()))
+        local = vol.load_optional(volume_id)
+        cli_contract.result("vm_volume", volume_id, volume=view, key_on_this_computer=local is not None)
+        typer.echo(_volume_line(view, local, vol.load_index()))
 
 
 def _attach_owner_check(vm_id, local, profile):
@@ -1475,6 +1595,7 @@ def volume_attach(
         mount_path = vol.check_mount_path(path or vol.DEFAULT_MOUNT_PATH)
         _attach_owner_check(vm_id, vol.load_optional(volume_id), profile)
         answer = broker.attach(profile, vm_id=vm_id, volume_id=volume_id, mount_path=mount_path)
+        cli_contract.result("vm_volume", volume_id, vm_id=vm_id, mount_path=mount_path, volume=answer)
         typer.echo(f"Attached volume {volume_id} to VM {vm_id} at {mount_path} ({answer['attachment']['phase']}); it "
                    "applies when the VM starts.")
         typer.echo(vol.EXPOSURE_TEXT)
@@ -1521,11 +1642,14 @@ def volume_detach(vm: str, volume: str, profile: Optional[str] = typer.Option(No
             if held is not None and held["vm_id"] == vm_id:
                 raise
             unbind()
+            cli_contract.result("vm_volume", volume_id, vm_id=vm_id, detached=True, volume=record)
             where = f"attached to VM {held['vm_id']}" if held is not None else record["state"]
             typer.echo(f"Volume {volume_id} is not attached to VM {vm_id} on the platform (it reads {where}); your "
                        "client no longer releases its key to that VM.")
             return
         unbind()
+        cli_contract.result("vm_volume", volume_id, vm_id=vm_id, detached=answer["attachment"] is None,
+                            volume=answer)
         done = "detached" if answer["attachment"] is None else f"detach accepted ({answer['attachment']['phase']})"
         typer.echo(f"Volume {volume_id} on VM {vm_id}: {done}; your client no longer releases its key to that VM.")
 
@@ -1536,6 +1660,10 @@ def volume_delete(
     new_backup: Optional[Path] = typer.Option(
         None, "--new-backup", help="Write and verify a new keyring without this volume at once (a new file)."),
     profile: Optional[str] = typer.Option(None, help=_VOLUME_PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help=YES_HELP),
+    passphrase_file: Optional[Path] = typer.Option(
+        None, "--passphrase-file", help="--new-backup: " + PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help="--new-backup: " + PASSPHRASE_FD_HELP),
 ):
     """Delete a detached volume: the platform erases its disk; once it reads deleted this computer
     shreds its key, and the older keyring backups that held the key are listed for you to destroy
@@ -1545,18 +1673,20 @@ def volume_delete(
     with _owner_errors():
         profile = required_profile(profile)
         volume_id = vol.resolve_ref(volume, profile=profile)
+        _destructive(f"Delete VM volume {volume}? Its disk is erased.", yes, "Deleting a volume")
         local = vol.load_optional(volume_id)
         passphrase = None
         if new_backup is not None:
             if os.path.lexists(new_backup):
                 raise vol.VolumeRefusal("backup_exists", f"{new_backup} exists: a keyring backup is a new file")
-            passphrase = vol.check_passphrase(
-                typer.prompt("Keyring passphrase", hide_input=True, confirmation_prompt=True))
+            passphrase = vol.check_passphrase(cli_contract.secret(
+                "Keyring passphrase", file=passphrase_file, fd=passphrase_fd, confirm_prompt=True))
         view = broker.delete(profile, volume_id)
         deadline = _monotonic() + DELETE_WAIT_SECONDS
         while view["state"] != "deleted" and _monotonic() < deadline:
             _sleep(DELETE_POLL_SECONDS)
             view = broker.get(profile, volume_id)
+        cli_contract.result("vm_volume", volume_id, state=view["state"], deleted=view["state"] == "deleted")
         if view["state"] != "deleted":
             typer.echo(f"Erasing volume {volume_id} ({view['state']}). Its key stays on this computer until the "
                        "platform reads it deleted: run this command again to finish.")
@@ -1584,7 +1714,9 @@ def volume_delete(
 def volume_forget(
     volume: str,
     profile: Optional[str] = typer.Option(None, help=_VOLUME_PROFILE_HELP),
-    yes: bool = typer.Option(False, "--yes", help="No typed confirmation: VOLUME must then be the volume's id."),
+    yes: bool = typer.Option(
+        False, "--yes",
+        help="No typed confirmation (needed without a terminal): VOLUME must then be the volume's id."),
 ):
     """Forget a volume's key on this computer only, as a delete does (its older keyrings then need a
     rewrite). For a volume the website can no longer show you, e.g. after your access to it was
@@ -1622,12 +1754,14 @@ def volume_forget(
                 "longer shows")
         typer.echo(_inert(f"Volume {local['name']} ({volume_id}, {local['size_gb']} GiB): {seen}. Forgetting removes "
                           "its key from this computer for good; only an older keyring backup can bring it back."))
-        if not yes:
+        if not cli_contract.assume_yes(yes):
+            cli_contract.require_confirmation("Forgetting a volume's key")
             typed = typer.prompt(f"Type the volume's name ({local['name']}) to forget its key")
             if typed != local["name"]:
                 raise vol.VolumeRefusal("volume_forget_unconfirmed", "the typed name does not match: nothing was "
                                         "forgotten")
         outcome = vol.forget(volume_id)
+        cli_contract.result("vm_volume_key", volume_id, forgotten=True, path=str(outcome.path))
         typer.echo(f"Forgot the key of volume {volume_id} on this computer ({outcome.path}). The platform was not "
                    "asked to change anything.")
         _destroy_report(list(outcome.destroy), profile)
@@ -1637,6 +1771,8 @@ def volume_forget(
 def volume_key_backup(
     out: Path = typer.Option(..., "--out", help="A new file, e.g. on removable media."),
     profile: Optional[str] = typer.Option(None, help=_VOLUME_PROFILE_HELP),
+    passphrase_file: Optional[Path] = typer.Option(None, "--passphrase-file", help=PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help=PASSPHRASE_FD_HELP),
 ):
     """Write the keyring backup of every VM-volume key the profile's owner holds here (scrypt +
     AES-256-GCM) and verify it by decrypting it once. A first use waits for it; after a first use
@@ -1647,8 +1783,12 @@ def volume_key_backup(
         profile = required_profile(profile)
         if os.path.lexists(out):
             raise vol.VolumeRefusal("backup_exists", f"{out} exists: a keyring backup is a new file")
-        passphrase = typer.prompt("Keyring passphrase", hide_input=True, confirmation_prompt=True)
+        passphrase = cli_contract.secret(
+            "Keyring passphrase", file=passphrase_file, fd=passphrase_fd, confirm_prompt=True
+        )
         outcome = vol.key_backup(profile, out, passphrase)
+        cli_contract.result("vm_volume_keyring", None, file=str(out), sha256=outcome.file_sha256,
+                            volume_ids=list(outcome.volume_ids))
         typer.echo(f"Keyring backup verified: {out} (sha256 {outcome.file_sha256}). It holds {len(outcome.volume_ids)} "
                    "volume key(s) with their pins and floors. Keep it offline; Chutes cannot recover it.")
         for line in vol.destroy_lines(outcome.destroy):
@@ -1662,6 +1802,8 @@ def volume_key_restore(
     profile: Optional[str] = typer.Option(
         None, help="The website the keyring was made under (vms). Optional: the keyring names it, "
         "and another is refused."),
+    passphrase_file: Optional[Path] = typer.Option(None, "--passphrase-file", help=PASSPHRASE_FILE_HELP),
+    passphrase_fd: Optional[int] = typer.Option(None, "--passphrase-fd", help=PASSPHRASE_FD_HELP),
 ):
     """Restore VM-volume keys from a keyring backup: never lowers a floor; a volume without pins is
     restored as unknown (its next unlock proves ownership and never formats)."""
@@ -1675,8 +1817,10 @@ def volume_key_restore(
                 raise vol.VolumeRefusal("volume_unknown", "--volume takes a volume id")
         with backup.open("rb") as stream:
             raw = stream.read(vol.MAX_KEYRING_BYTES + 1)
-        passphrase = typer.prompt("Keyring passphrase", hide_input=True)
+        passphrase = cli_contract.secret("Keyring passphrase", file=passphrase_file, fd=passphrase_fd)
         outcome = vol.key_restore(raw, passphrase, volume=selected, profile=profile)
+        cli_contract.result("vm_volume_keyring", None, file=str(backup),
+                            restored=[{"volume_id": volume_id, "state": state} for volume_id, state in outcome.restored])
         for volume_id, state in outcome.restored:
             typer.echo(f"Restored volume {volume_id}: {state}.")
             if state == "unknown":

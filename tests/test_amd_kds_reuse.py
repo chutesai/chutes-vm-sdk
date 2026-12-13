@@ -305,7 +305,7 @@ def test_two_429s_fail_closed_with_the_hardware_row_failed(monkeypatch, tmp_path
     bm = BareMetal(monkeypatch, tmp_path, attest, instance_snp=False)
     bm.kds.script["vcek"] = [(429, {"Retry-After": "10"}), (429, {"Retry-After": "10"})]
     outcome = bm.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert FAILED_LINE in outcome.output
     assert sleeps == [10.0]
     assert bm.kds.gets == {"vcek": 2, "cert_chain": 0, "crl": 0, "other": 0}
@@ -1097,7 +1097,7 @@ def test_the_substitution_is_installed_for_both_names_and_restored(bm):
 def test_the_substitution_is_restored_after_a_failing_connect(bm):
     bm.kds.vcek = _tampered(bm.chain.vcek_der)
     outcome = bm.run("connect")
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     ((verifier_name, snp_name),) = bm.substituted
     assert getattr(verifier_name, "_chutes_amd_kds_wrapper", False) is True
     assert snp_name is verifier_name
@@ -1124,7 +1124,7 @@ def test_a_replaced_verify_snp_report_is_refused_before_verification(bm, monkeyp
     module = bm.attest.verifier if name == "verifier" else bm.snp_verify
     monkeypatch.setattr(module, "verify_snp_report", other)
     outcome = bm.run("connect")
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert REFUSED in " ".join(outcome.output.split())
     assert bm.site.calls == [] and bm.kds.total() == 0 and bm.site.key_pushes() == []
     assert module.verify_snp_report is other
@@ -1192,7 +1192,7 @@ def test_a_refused_scope_exits_2_with_inert_text(attest, monkeypatch, capsys):
     monkeypatch.setattr(verifier, "verify_snp_report", other)
     with pytest.raises(typer.Exit) as exited:
         c._verify_or_exit("203.0.113.9", 8443, None, None, False, 5, require_receipt=True)
-    assert exited.value.exit_code == 2
+    assert exited.value.exit_code == 1
     assert REFUSED in " ".join(capsys.readouterr().err.split())
 
 

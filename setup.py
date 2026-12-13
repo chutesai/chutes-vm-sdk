@@ -89,6 +89,8 @@ setup(
     entry_points={
         "console_scripts": [
             "chutes=chutes.cli:app",
+            # The vms.chutes.ai command name; `chutes` stays for current users.
+            "vms=chutes.cli:app",
         ],
     },
 )

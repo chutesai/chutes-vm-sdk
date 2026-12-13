@@ -261,14 +261,14 @@ def test_unlock_by_name(unlock):
 def test_a_machine_that_already_applied_a_key_gets_none(unlock):
     unlock.state["key_state"] = "applied"  # the image-key evidence route answers 409
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 1, result.output
+    assert result.exit_code == 6, result.output
     assert "is not waiting for its image key" in result.output and unlock.posted == []
 
 
 def test_a_running_statement_from_the_image_key_route_gets_no_key(unlock):
     unlock.awaiting_shape = False
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 1 and FAILED_LINE in result.output and unlock.posted == []
+    assert result.exit_code == 10 and FAILED_LINE in result.output and unlock.posted == []
     assert "awaiting_serving_key" in json.dumps(unlock.site.captures[0]["rows"])
 
 
@@ -286,20 +286,20 @@ def test_the_image_key_evidence_and_the_pin(unlock):
 def test_a_statement_naming_another_image_gets_no_key(unlock, name):
     unlock.stated[name] = "sha256:" + "f" * 64 if name == "config_digest" else "f" * 64
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 1 and unlock.posted == []
+    assert result.exit_code == 10 and unlock.posted == []
 
 
 def test_a_plain_statement_gets_no_key(unlock):
     unlock.awaiting_shape = False
     unlock.site.evidence_options.pop("mutate")
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 1 and unlock.posted == []
+    assert result.exit_code == 10 and unlock.posted == []
 
 
 def test_without_the_key_nothing_is_contacted(unlock):
     ci.key_path(PROFILE, IMAGE_ID).unlink()
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_key_not_held" in result.output
+    assert result.exit_code == 1 and "image_key_not_held" in result.output
     assert unlock.image_key_connects() == [] and unlock.posted == []
 
 
@@ -307,21 +307,21 @@ def test_a_key_that_is_not_the_launchs_recipient_is_not_sent(unlock):
     ci.key_path(PROFILE, IMAGE_ID).unlink()
     ci.store_key(PROFILE, IMAGE_ID, ocl.private_pem(ocl.generate_image_key()))
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "is not the one the launch names" in result.output
+    assert result.exit_code == 1 and "is not the one the launch names" in result.output
     assert unlock.image_key_connects() == []
 
 
 def test_the_website_naming_another_image_than_the_trust_file_is_refused(unlock):
     unlock.waiting = [unlock.item(image_encryption={**unlock.encryption, "config_digest": "sha256:" + "e" * 64})]
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_encryption_mismatch" in result.output
+    assert result.exit_code == 1 and "image_encryption_mismatch" in result.output
     assert unlock.image_key_connects() == []
 
 
 def test_an_image_key_connection_with_a_provisioning_token_is_refused(unlock):
     unlock.token_in_image_key = True
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "carries a provisioning token" in result.output
+    assert result.exit_code == 1 and "carries a provisioning token" in result.output
     assert "verify" not in unlock.site.calls and unlock.posted == []
 
 
@@ -329,14 +329,14 @@ def test_a_trust_file_is_required(unlock):
     unlock.site.write_trust()
     unlock.site.trust_path.unlink()
     result = CliRunner().invoke(unlock.site.app, ["image", "unlock", JOB_A, "--profile", PROFILE])
-    assert result.exit_code == 2 and "trust_file_required" in result.output
+    assert result.exit_code == 1 and "trust_file_required" in result.output
     assert unlock.image_key_connects() == []
 
 
 def test_a_deployment_that_does_not_wait_is_named(unlock):
     unlock.waiting = []
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 1 and "is not waiting for an image or volume key" in result.output
+    assert result.exit_code == 6 and "is not waiting for an image or volume key" in result.output
 
 
 @pytest.mark.parametrize(
@@ -344,9 +344,9 @@ def test_a_deployment_that_does_not_wait_is_named(unlock):
     [
         (404, {"detail": "no_awaiting_launch"}, 0, image_unlock.OUTCOMES["not_awaiting"]),
         (409, {"detail": "image_key_applied"}, 0, image_unlock.OUTCOMES["already_applied"]),
-        (422, {"detail": "image_key_mismatch"}, 2, "image_key_mismatch"),
-        (429, {"detail": "image_key_rate_limited"}, 2, "image_key_rate_limited"),
-        (500, {"detail": "boom"}, 2, "image_key_delivery_failed"),
+        (422, {"detail": "image_key_mismatch"}, 1, "image_key_mismatch"),
+        (429, {"detail": "image_key_rate_limited"}, 11, "image_key_rate_limited"),
+        (500, {"detail": "boom"}, 1, "image_key_delivery_failed"),
     ],
 )
 def test_the_guests_answers(unlock, status, body, exit_code, text):
@@ -379,7 +379,8 @@ def test_watch_backs_off_a_refused_deployment(unlock, capsys):
                        monotonic=lambda: clock[0], passes=3)
     out = capsys.readouterr().out
     assert unlock.posted == []
-    assert "verification refused (exit 1); no key sent" in out
+    # The image-key route answers 409 for a key already applied: a conflict (6), never a pass.
+    assert "verification refused (exit 6); no key sent" in out
     # Passes at 0 s, 30 s and 60 s: the first refusal waits 30 s, the second 60 s.
     assert unlock.site.calls.count("verify") == 2
 
@@ -419,7 +420,7 @@ def test_connect_sends_the_key_first_then_requires_it_applied(unlock):
 def test_connect_to_a_job_whose_key_is_not_applied_is_refused(unlock):
     unlock.waiting = []  # the website does not list it, but the machine still waits
     result = unlock.site.run("connect")
-    assert result.exit_code == 1
+    assert result.exit_code == 10
     assert unlock.posted == [] and "/wg/peer" not in [path for _, path in unlock.site.requests]
     assert "has not applied your image key yet" in json.dumps(unlock.site.captures[0]["rows"])
 
@@ -452,7 +453,7 @@ def test_connect_to_a_plain_job_never_asks_about_image_keys(monkeypatch, tmp_pat
 def test_a_key_whose_final_image_this_computer_did_not_check_is_not_sent(unlock):
     ci.facts_path(PROFILE, IMAGE_ID).unlink()
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_not_checked" in result.output
+    assert result.exit_code == 1 and "image_not_checked" in result.output
     assert unlock.image_key_connects() == [] and unlock.posted == []
 
 
@@ -463,7 +464,7 @@ def test_a_launch_of_another_final_image_than_the_checked_one_gets_no_key(unlock
         **LOCAL,
     )
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_config_mismatch" in result.output
+    assert result.exit_code == 1 and "image_config_mismatch" in result.output
     assert unlock.image_key_connects() == []
 
 
@@ -551,7 +552,7 @@ def test_unlock_reads_the_instance_from_the_relayed_placement_identity(unlock):
 def test_a_discovery_naming_no_awaiting_placement_is_refused(unlock, changes):
     unlock.discovery_changes = changes
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "placement_unnamed" in result.output
+    assert result.exit_code == 1 and "placement_unnamed" in result.output
     assert "verify" not in unlock.site.calls and unlock.posted == []
 
 
@@ -560,7 +561,7 @@ def test_a_placement_identity_whose_instance_is_not_its_config_is_refused(unlock
     identity["instance_id"] = "inst-A"
     unlock.discovery_changes = {"placement_identity": identity}
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "placement_unnamed" in result.output
+    assert result.exit_code == 1 and "placement_unnamed" in result.output
     assert unlock.posted == []
 
 
@@ -580,7 +581,7 @@ def test_a_trust_pin_of_another_manifest_than_the_checked_one_gets_no_key(unlock
         recipient_spki_sha256=unlock.encryption["recipient_spki_sha256"], checked="upload", **LOCAL,
     )
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_manifest_mismatch" in result.output
+    assert result.exit_code == 1 and "image_manifest_mismatch" in result.output
     assert unlock.image_key_connects() == [] and unlock.posted == []
 
 
@@ -607,10 +608,10 @@ def test_the_key_post_reads_no_environment(unlock, monkeypatch):
 def test_unlock_without_a_pinned_runtime_bundle_sends_no_key(unlock):
     ci.PINS_PATH.write_text(json.dumps({"schema": "chutes.runtime-bundle-pins.v1", "profiles": {}}))
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "runtime_bundle_unpinned" in result.output
+    assert result.exit_code == 1 and "runtime_bundle_unpinned" in result.output
     assert unlock.image_key_connects() == [] and unlock.posted == []
     result = unlock.site.run("connect")
-    assert result.exit_code == 2 and "runtime_bundle_unpinned" in result.output
+    assert result.exit_code == 1 and "runtime_bundle_unpinned" in result.output
     assert unlock.posted == [] and "/wg/peer" not in [path for _, path in unlock.site.requests]
 
 
@@ -620,7 +621,7 @@ def test_facts_without_the_pin_they_were_checked_against_are_not_checked_facts(u
     del value["runtime_bundle_pin"]
     path.write_text(json.dumps(value))
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "image_not_checked" in result.output
+    assert result.exit_code == 1 and "image_not_checked" in result.output
     assert unlock.posted == []
 
 
@@ -637,13 +638,13 @@ def _withdraw(unlock, monkeypatch, tmp_path, *entries):
 def test_no_key_goes_to_an_image_checked_under_a_withdrawn_runtime(unlock, monkeypatch, tmp_path, by):
     _withdraw(unlock, monkeypatch, tmp_path, LOCAL["runtime_bundle_pin"][by])
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "runtime_bundle_withdrawn" in result.output
+    assert result.exit_code == 1 and "runtime_bundle_withdrawn" in result.output
     assert "this image was checked under a withdrawn runtime; delete it and upload it again" in " ".join(
         result.output.split()
     )
     assert unlock.image_key_connects() == [] and unlock.posted == []
     result = unlock.site.run("connect")  # Connect's delivery
-    assert result.exit_code == 2 and "runtime_bundle_withdrawn" in result.output
+    assert result.exit_code == 1 and "runtime_bundle_withdrawn" in result.output
     assert unlock.posted == [] and "/wg/peer" not in [path for _, path in unlock.site.requests]
 
 
@@ -673,7 +674,7 @@ def test_no_key_goes_out_while_this_clients_own_pin_is_withdrawn(unlock, monkeyp
     pin_table(monkeypatch, tmp_path, pin=current, withdrawn=[current["layer_diff_id"]])
     result = unlock.unlock(JOB_A)
     output = " ".join(result.output.split())
-    assert result.exit_code == 2 and "runtime_bundle_withdrawn" in output
+    assert result.exit_code == 1 and "runtime_bundle_withdrawn" in output
     assert "runtime bundle pin for the website" in output and "is withdrawn" in output
     assert "this image was checked under a withdrawn runtime" not in output
     assert unlock.image_key_connects() == [] and unlock.posted == []
@@ -750,7 +751,7 @@ def test_a_certificate_added_to_the_relayed_agent_certificate_gets_no_key(unlock
     assert image_unlock.OUTCOMES["delivered"] not in result.output
     _refused_before_the_pin(unlock, result.output)
     if unlock.site.captures[0]["passed"]:
-        assert result.exit_code == 2 and PASS_LINE in result.output
+        assert result.exit_code == 1 and PASS_LINE in result.output
 
 
 def test_the_watcher_sends_no_key_over_an_agent_certificate_with_two_certificates(unlock, capsys):
@@ -779,7 +780,7 @@ def test_a_certificate_the_signed_statement_does_not_name_is_no_pin(unlock, monk
 
     monkeypatch.setattr(image_unlock, "_verify", other_statement)
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "agent_certificate_unverified" in result.output
+    assert result.exit_code == 1 and "agent_certificate_unverified" in result.output
     assert unlock.pinned == [] and unlock.posted == []
 
 
@@ -920,7 +921,7 @@ def test_the_key_goes_only_to_the_holder_of_the_one_pinned_certificate(
     # Another certificate's holder at the address discovery names: the handshake is refused.
     _real_key_channel(unlock, monkeypatch, attest, listen(other))
     result = unlock.unlock(JOB_A)
-    assert result.exit_code == 2 and "machine_unreachable" in result.output
+    assert result.exit_code == 1 and "machine_unreachable" in result.output
     assert bodies == []
     # The agent's own listener: the key is delivered over a context with one trust anchor.
     unlock.discovery_changes["provision_port"] = listen(agent)

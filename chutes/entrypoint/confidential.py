@@ -11,6 +11,7 @@ ssh over the attested WireGuard overlay.
 
 import contextlib
 import functools
+import inspect
 import os
 import ipaddress
 import re
@@ -23,6 +24,7 @@ from typing import Iterator, Optional
 from uuid import UUID
 
 import typer
+from chutes import cli_contract
 from rich.console import Console
 from rich.markup import escape
 from rich.panel import Panel
@@ -41,7 +43,18 @@ from chutes.entrypoint.website_auth import (
 # emoji=False: Rich would otherwise replace ``:name:`` codes in served text (a validator-chosen
 # ``config_id`` of ``cfg:cross_mark:x`` is not an emoji), even with markup off.
 console = Console(emoji=False)
-err_console = Console(stderr=True, emoji=False)
+# Refusals printed here are also the agent contract's error message (cli_contract).
+err_console = cli_contract.recording_console(stderr=True, emoji=False)
+
+
+def _verification_failed() -> "typer.Exit":
+    """The exit of a printed verification refusal: exit 10, ``verification_failed``."""
+    return cli_contract.stop(cli_contract.EXIT_VERIFICATION, "verification_failed")
+
+
+def _refused(code: str = "connection_refused") -> "typer.Exit":
+    """The exit of any other printed refusal: exit 1 with ``code``."""
+    return cli_contract.stop(cli_contract.EXIT_ERROR, code)
 
 
 def _printable(value, keep_newlines: bool = False) -> str:
@@ -202,7 +215,7 @@ def _require_verifier():
         err_console.print(
             f"[red]the confidential-instance verifier is not available:[/red] {exc}\n{_ATTEST_HELP}"
         )
-        raise typer.Exit(code=2)
+        raise _refused("verifier_unavailable")
     installed = getattr(chutes_attest, "__version__", None)
     if not _verifier_version_ok(installed):
         err_console.print(
@@ -210,7 +223,7 @@ def _require_verifier():
             "or a pre-release[/red]: it cannot verify the tagged public-quote slot of current "
             f"images and would report a misleading nonce mismatch.\n{_ATTEST_HELP}"
         )
-        raise typer.Exit(code=2)
+        raise _refused("verifier_unavailable")
     return (
         verify_instance,
         MeasurementManifest,
@@ -311,7 +324,7 @@ def _read_user_pubkey(identity: Optional[str]) -> tuple[str, Optional[str]]:
             priv = ident
         if not pub.exists():
             err_console.print(f"[red]public key not found:[/red] {pub}")
-            raise typer.Exit(code=2)
+            raise _refused()
         return pub.read_text().strip(), (str(priv) if priv.exists() else None)
     candidates: list[Path] = []
     for name in ("id_ed25519", "id_ecdsa", "id_rsa"):
@@ -323,7 +336,7 @@ def _read_user_pubkey(identity: Optional[str]) -> tuple[str, Optional[str]]:
             "[red]no SSH public key found[/red] (looked for ~/.ssh/id_ed25519.pub, id_ecdsa.pub, "
             "id_rsa.pub). Pass --identity <path-to-your-private-key>."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     pub = candidates[0]
     return pub.read_text().strip(), str(pub)[: -len(".pub")]
 
@@ -356,7 +369,7 @@ def _lookup_or_exit(lookup, *args, **kwargs):
         return lookup(*args, **kwargs)
     except ApiLookupError as exc:
         err_console.print(f"[red]{_console_text(exc)}[/red]")
-        raise typer.Exit(code=2) from None
+        raise _refused() from None
 
 
 def _same_generation(value, expected) -> bool:
@@ -661,7 +674,7 @@ def _placement_binding_kind(binding):
                  and re.fullmatch(r"[a-f0-9]{64}", binding["cert_spki_sha256"]) is not None)
     if not valid:
         err_console.print("[red]Invalid or unsupported placement binding[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     return kind
 
 
@@ -671,7 +684,7 @@ def _token_placement_binding(token):
         return None
     if not isinstance(token, str) or len(token.encode()) > 8192:
         err_console.print("[red]Invalid bounded provisioning token[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     try:
         import jwt
         claims = jwt.decode(token, options={"verify_signature": False})
@@ -716,19 +729,19 @@ def _resolve_target(
         }
     if not instance:
         err_console.print("[red]provide an instance id or --host[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     info = (discover or _discover_instance)(instance)
     token_binding = _token_placement_binding(token or info.get("provision_token"))
     discovered_binding = info.get("placement_binding")
     _placement_binding_kind(discovered_binding)
     if token_binding is not None and info.get("placement_binding") not in (None, token_binding):
         err_console.print("[red]Discovered placement differs from provisioning token[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     binding = discovered_binding or token_binding
     binding_kind = _placement_binding_kind(binding)
     if binding_kind is not None and info.get("compute_type") not in (None, binding_kind):
         err_console.print("[red]Discovered compute type differs from placement binding[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     # Discovery's ports reach connections and printed commands: only ints 1..65535 (null for an
     # optional port) are accepted, else exit 2 before any connection.
     ports = {}
@@ -745,7 +758,7 @@ def _resolve_target(
                 f"[red]discovery named an invalid {name}[/red] (an integer 1..65535"
                 f"{' or null' if optional else ''}); refusing to connect"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
         ports[name] = value
     if manifest_path is None and not receipt_mode:
         err_console.print(
@@ -753,7 +766,7 @@ def _resolve_target(
             "Pass --manifest with an explicit user-supplied manifest. Validator discovery may "
             "locate the instance, but it is not an independent image-trust root."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     # The instance id is the user's argument or, with --job, the server id the API's job answer
     # named: printed inert like the host.
     if connection_details_enabled():
@@ -814,7 +827,7 @@ def _load_gcp_identity(path: Optional[str]) -> Optional[dict]:
                 raise ValueError(f"{name} must be a nonempty string")
     except (OSError, ValueError) as exc:
         err_console.print(f"[red]invalid --gcp-identity file:[/red] {exc}")
-        raise typer.Exit(code=2) from None
+        raise _refused() from None
     return identity
 
 
@@ -833,7 +846,7 @@ def _gcp_identity_split(loaded_manifest, expected_gcp_identity) -> bool:
             "[red]a GCP SEV-SNP manifest requires --gcp-identity FILE[/red] (your exact project id, "
             "zone and numeric instance id): without it any Google-signed AK would be accepted."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if not runs_vtpm and expected_gcp_identity is not None:
         if gcp_tdx:
             err_console.print(
@@ -843,7 +856,7 @@ def _gcp_identity_split(loaded_manifest, expected_gcp_identity) -> bool:
             )
         else:
             err_console.print("[red]--gcp-identity applies only to a GCP SEV-SNP manifest[/red] (its vTPM step).")
-        raise typer.Exit(code=2)
+        raise _refused()
     return gcp_tdx
 
 
@@ -913,7 +926,7 @@ def _model_a_identity_inputs(loaded_manifest, gcp_tdx: bool, token, expected_ser
             "website serves.\n"
             f"{_ATTEST_HELP}"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if getattr(loaded_manifest, "gcp_tdx", None) is None:
         err_console.print(
             "[red]this GCP TDX manifest names no gcp_tdx.identity_key_ids[/red]: nothing would "
@@ -921,7 +934,7 @@ def _model_a_identity_inputs(loaded_manifest, gcp_tdx: bool, token, expected_ser
             "measurements alone; refusing to connect. A Google Cloud job's trust file and the "
             "website's catalog name them."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if token is None or not (isinstance(expected_server_id, str) and expected_server_id):
         err_console.print(
             "[red]this GCP TDX manifest names gcp_tdx.identity_key_ids: verification requires the "
@@ -929,13 +942,13 @@ def _model_a_identity_inputs(loaded_manifest, gcp_tdx: bool, token, expected_ser
             "discovery of the named instance returns (a --host target has none); refusing to "
             "connect"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if not _owner_token_shape_ok(token):
         err_console.print(
             "[red]the discovered identity statement is not a compact JWS of at most 8192 "
             "bytes[/red]; refusing to connect"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     return {"model_a_identity": token}
 
 
@@ -948,7 +961,7 @@ def _model_a_identity_names_or_exit(result, expected_server_id) -> None:
             "[red]the verified identity statement does not name the instance you asked for; "
             "refusing to connect[/red]"
         )
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     provenance = getattr(result, "gcp_tdx_provenance", None)
     if not isinstance(provenance, dict) or any(
         str(provenance.get(key)) != str(named.get(key))
@@ -958,7 +971,7 @@ def _model_a_identity_names_or_exit(result, expected_server_id) -> None:
             "[red]Google's provenance does not vouch for the instance the validator names "
             "(MR_OWNER and Google's host registry); refusing to connect[/red]"
         )
-        raise typer.Exit(code=1)
+        raise _verification_failed()
 
 
 MAX_MANIFEST_BYTES = 1024 * 1024
@@ -1007,7 +1020,7 @@ def _amd_kds_reuse(function):
                 return function(*args, **kwargs)
         except amd_kds.KdsReuseRefused as exc:
             err_console.print(f"[red]{_console_text(exc)}[/red]")
-            raise typer.Exit(code=2) from None
+            raise _refused() from None
 
     return scoped
 
@@ -1025,7 +1038,7 @@ def _firmware_floor_manifest(loaded_manifest, manifest_bytes, manifest_class, ho
         floor = container_firmware.parse_floor(json.loads(manifest_bytes))
     except container_firmware.ContainerFirmwareRefusal as exc:
         err_console.print(f"[red]{_console_text(exc)}[/red]")
-        raise typer.Exit(code=2) from None
+        raise _refused() from None
     if floor is None:
         return loaded_manifest, None
     try:
@@ -1046,13 +1059,16 @@ def _firmware_floor_manifest(loaded_manifest, manifest_bytes, manifest_class, ho
         substituted = manifest_class.model_validate(document)
     except container_firmware.ContainerFirmwareRefusal as exc:
         err_console.print(f"[red]{_console_text(exc)}; refusing to connect[/red]")
-        code = 2 if exc.code in ("firmware_floor_invalid", "firmware_preread_failed") else 1
-        raise typer.Exit(code=code) from None
+        raise (
+            _refused(exc.code)
+            if exc.code in ("firmware_floor_invalid", "firmware_preread_failed")
+            else _verification_failed()
+        ) from None
     except ValueError as exc:
         err_console.print(
             f"[red]the firmware-substituted manifest does not load: {_console_text(exc)}[/red]"
         )
-        raise typer.Exit(code=2) from None
+        raise _refused() from None
     console.print(f"[dim]{_console_text(admission.display())}[/dim]", soft_wrap=True)
     return substituted, admission
 
@@ -1094,7 +1110,7 @@ def _verify_or_exit(
         from chutes.entrypoint.receipt_verification import verify_with_receipt
         if expected_gcp_identity is not None:
             err_console.print("[red]--gcp-identity is manifest-mode only[/red]; receipt mode reads the intent's gcp_identity.")
-            raise typer.Exit(code=2)
+            raise _refused()
         try:
             result = verify_with_receipt(host, attest_port, receipt_path=receipt_path,
                 intent_path=intent_path, receipt_key=receipt_key, provenance_key=provenance_key,
@@ -1106,14 +1122,14 @@ def _verify_or_exit(
             err_console.print(
                 f"[red]receipt verification could not complete: {_console_text(exc)}[/red]"
             )
-            raise typer.Exit(code=2) from None
+            raise _refused() from None
         failed = (not result.passed or (require_gpu and result.gpu_placement_binding is None)
                   or (expected_gpu_binding is not None and result.gpu_placement_binding != expected_gpu_binding))
         if failed or connection_details_enabled():
             _render_verification(result, host, attest_port)
         if failed:
             err_console.print("[red]Receipt/intent verification failed; refusing to connect.[/red]")
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         if serving_port is not None and not any(
             check.name == "serving_tls" and check.passed for check in getattr(result, "checks", [])
         ):
@@ -1121,7 +1137,7 @@ def _verify_or_exit(
                 "[red]the serving port was not verified against the statement's serving "
                 "key (serving_tls); refusing to connect[/red]"
             )
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         return result
 
     if not manifest_path:
@@ -1129,13 +1145,13 @@ def _verify_or_exit(
             "[red]an explicit user-supplied measurement manifest is required[/red] — refusing "
             "hardware-only verification without an independent image identity."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if serving_port is not None:
         err_console.print(
             "[red]--serving-port needs receipt mode[/red]: the serving TLS leaf is attested by the "
             "signed runtime statement, which manifest verification does not read."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     key_mode = bool(manifest_signature and manifest_key)
     keyless_mode = bool(
         manifest_bundle and manifest_identity and manifest_oidc_issuer
@@ -1147,7 +1163,7 @@ def _verify_or_exit(
             "--manifest-identity and --manifest-oidc-issuer. An unsigned manifest is not an "
             "independent image-trust root."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     (
         verify_instance,
         MeasurementManifest,
@@ -1159,7 +1175,7 @@ def _verify_or_exit(
         manifest_bytes = _read_manifest_bytes(manifest_path)
     except (OSError, ValueError) as exc:
         err_console.print(f"[red]cannot read the measurement manifest:[/red] {exc}")
-        raise typer.Exit(code=2)
+        raise _refused()
     # One read: cosign verifies a private copy of exactly the bytes that are then parsed.
     with _private_manifest_copy(manifest_bytes) as private_manifest:
         try:
@@ -1184,7 +1200,7 @@ def _verify_or_exit(
             err_console.print(
                 f"[red]measurement manifest signature verification failed:[/red] {detail}"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
         try:
             loaded_manifest = MeasurementManifest.load(private_manifest)
         except ValueError as exc:
@@ -1214,16 +1230,16 @@ def _verify_or_exit(
                 f"{_console_text(detail, keep_newlines=True)}"
                 f"{_console_text(hint, keep_newlines=True)}"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
     if (require_gpu or expected_gpu_binding is not None) and getattr(loaded_manifest, "gpu", None) is None:
         err_console.print("[red]GPU access requires an explicitly signed GPU measurement manifest[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     # An SNP manifest above the installed chutes-attest's floor is refused before any connection.
     if (getattr(loaded_manifest, "tee_type", "tdx") or "tdx").strip().lower() in _SNP_TEE_TYPES:
         problem = snp_attest_floor_problem(getattr(loaded_manifest, "snp", None))
         if problem is not None:
             err_console.print(f"[red]{_console_text(problem)}[/red]\n{_ATTEST_HELP}")
-            raise typer.Exit(code=2)
+            raise _refused()
     # chutes-runtime-events/v1: a manifest naming runtime events needs a chutes-attest that replays
     # them (an older one would ignore the block); under the client floor an image without them is
     # refused. Before any connection.
@@ -1232,7 +1248,7 @@ def _verify_or_exit(
     problem = _statement_check.runtime_events_problem(manifest_bytes)
     if problem is not None:
         err_console.print(f"[red]{_console_text(problem)}[/red]\n{_ATTEST_HELP}")
-        raise typer.Exit(code=2)
+        raise _refused()
     # Discovery may already have run; this still precedes every connection to the instance.
     gcp_tdx = _gcp_identity_split(loaded_manifest, expected_gcp_identity)
     model_a_kwargs = _model_a_identity_inputs(
@@ -1248,7 +1264,7 @@ def _verify_or_exit(
         problem = _owner_token_problem(owner_token)
         if problem is not None:
             err_console.print(f"[red]{problem}[/red]")
-            raise typer.Exit(code=2)
+            raise _refused()
         owner_kwargs["owner_token"] = owner_token
     if connection_details_enabled():
         console.print(
@@ -1281,7 +1297,7 @@ def _verify_or_exit(
                 "[red]verification could not complete[/red] (no verdict: the verifier's own "
                 f"inputs were unavailable or stale): {_console_text(exc)}"
             )
-            raise typer.Exit(code=2) from None
+            raise _refused() from None
         raise
     binding_mismatch = (expected_gpu_binding is not None
                         and getattr(result, "gpu_placement_binding", None) != expected_gpu_binding)
@@ -1292,7 +1308,7 @@ def _verify_or_exit(
         _render_verification(result, host, attest_port)
     if binding_mismatch:
         err_console.print("[red]attested GPU placement does not match the discovered owner placement[/red]")
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     if (expected_cert_spki_sha256 is not None
             and getattr(result, "pinned_cert_pubkey_sha256", None) != expected_cert_spki_sha256):
         # Another TD answering the host-chosen address fails here (defence against the
@@ -1301,7 +1317,7 @@ def _verify_or_exit(
             "[red]the attested key differs from the discovered placement's attested SPKI "
             "(cert_spki_sha256); refusing to connect[/red]"
         )
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     if not result.passed:
         err_console.print(
             Panel.fit(
@@ -1309,14 +1325,14 @@ def _verify_or_exit(
                 border_style="red",
             )
         )
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     try:
         # A manifest naming runtime events: the quote's register replayed to a log prefix with no
         # operator login (row runtime_events); a verifier that returned no such row refuses.
         _statement_check.direct_recorded_placement(result, manifest_bytes)
     except ValueError as exc:
         err_console.print(f"[red]{_console_text(exc)}; refusing to connect[/red]")
-        raise typer.Exit(code=1) from None
+        raise _verification_failed() from None
     if model_a_kwargs:
         _model_a_identity_names_or_exit(result, expected_server_id)
     if statement_inputs is not None:
@@ -1406,13 +1422,13 @@ def _connection_inputs(
             "[red]--no-serving-tls applies only to --host targets: a discovered serving port is "
             "always checked[/red]"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if no_serving_tls and isinstance(serving_port_option, int):
         err_console.print(
             "[red]--no-serving-tls contradicts --serving-port[/red]: an explicit serving port is "
             "always checked (serving_tls); pass only one of them"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     inputs = {"native_cpu": native_cpu, "evidence_url": evidence_url, "serving_port": None,
               "discovered_placement": None, "expected_cert_spki_sha256": None}
     if not receipt_mode:
@@ -1422,7 +1438,7 @@ def _connection_inputs(
                     "[red]discovery published no attested SPKI (cert_spki_sha256) for this CPU "
                     "placement; refusing to connect[/red]"
                 )
-                raise typer.Exit(code=1)
+                raise _verification_failed()
             inputs["expected_cert_spki_sha256"] = target["cert_spki_sha256"]
         return inputs
     if no_serving_tls:
@@ -1436,13 +1452,13 @@ def _connection_inputs(
                 "[red]a --host target needs --evidence-url: the client does not read the agent's "
                 "direct statement listener; use the validator relay[/red]"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
         instance_id = target.get("instance_id")
         if not isinstance(instance_id, str) or not instance_id:
             err_console.print(
                 "[red]discovery named no instance for the evidence relay; refusing to connect[/red]"
             )
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         inputs["evidence_url"] = _default_relay_url(instance_id)
     if direct_host and not target.get("token"):
         err_console.print(
@@ -1450,7 +1466,7 @@ def _connection_inputs(
             "the placement identifiers only to a provisioning token, and every placement payload "
             "must name the verified statement's placement[/red]"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     if not direct_host:
         identity = target.get("placement_identity")
         binding = target.get("placement_binding")
@@ -1472,7 +1488,7 @@ def _serving_port_to_check(explicit, discovered):
             f"placement ({_console_text(discovered)})[/red]: a discovered serving port is always "
             "checked; refusing to connect"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     return explicit if explicit is not None else discovered
 
 
@@ -1486,7 +1502,7 @@ def _verified_placement_or_exit(result, target: dict, token: Optional[str], *, n
         err_console.print(
             "[red]the verified statement carries no placement identity; refusing to connect[/red]"
         )
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     if native_cpu:
         published = target.get("placement_identity")
         if published is None:
@@ -1494,18 +1510,18 @@ def _verified_placement_or_exit(result, target: dict, token: Optional[str], *, n
                 "[red]discovery published no placement identity for this CPU placement; "
                 "refusing to connect[/red]"
             )
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         mismatches = identity_mismatches(published, identity)
         if mismatches:
             # The names are the published identity's keys, chosen by the API: printed inert.
             differs = ", ".join(_console_text(name) for name in mismatches)
             err_console.print(f"[red]{PLACEMENT_MISMATCH} (differs: {differs})[/red]")
-            raise typer.Exit(code=1)
+            raise _verification_failed()
     try:
         _require_token_names_verified_placement(token, identity)
     except PlacementMismatch as exc:
         err_console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1) from None
+        raise _verification_failed() from None
     return identity
 
 
@@ -1529,7 +1545,7 @@ def _statement_inputs(target: dict, job: Optional[str], nonce, receipt_mode: boo
         not isinstance(nonce, str) or _STATEMENT_NONCE_RE.fullmatch(nonce) is None
     ):
         err_console.print("[red]--nonce must be 64 lowercase hexadecimal characters[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     import secrets
 
     from chutes.entrypoint import runtime_statement_check as check
@@ -1606,9 +1622,24 @@ def _machine_volume_check(profile, job, statement_inputs, token):
 
 def _stop_for_volume(exc) -> None:
     err_console.print(f"[red]{_console_text(exc)}[/red]")
-    raise typer.Exit(code=2)
+    raise _refused()
 
 
+def _json_needs_command(function):
+    """``chutes ssh --json`` runs one command: without --command it stops before any request (an
+    interactive shell has no result object)."""
+    signature = inspect.signature(function)
+
+    @functools.wraps(function)
+    def wrapped(*args, **kwargs):
+        if cli_contract.json_mode() and not signature.bind(*args, **kwargs).arguments.get("command"):
+            raise typer.BadParameter("--json runs one command: add --command (-C)")
+        return function(*args, **kwargs)
+
+    return wrapped
+
+
+@_json_needs_command
 @with_connection_profile("job")
 def instance_ssh(
     instance: Optional[str] = typer.Argument(
@@ -1744,7 +1775,10 @@ def instance_ssh(
 
     A job's SSH port is reachable only over the attested WireGuard overlay, so this brings up the
     tunnel (like `chutes connect`) and SSHes to the overlay IP. Pass --no-tunnel for an instance
-    whose SSH port you expose directly."""
+    whose SSH port you expose directly.
+
+    With --json, --command is needed: its exit status, standard output and error are the result
+    object's (an interactive shell has no result)."""
     _, _, pinned_ssl_context, _, _ = _require_verifier()
     if job and not instance and not host:
         instance = _lookup_or_exit(_server_id_from_job, job)
@@ -1772,7 +1806,7 @@ def instance_ssh(
             "[red]this workload exposes no SSH listener[/red] (no @chute.job sshd; owner access "
             "to a placed workload is container-only). Use `chutes connect` for its job ports."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     token = target["token"]
     wg_port = target.get("wg_port") or wg_port
     inputs = _connection_inputs(
@@ -1851,21 +1885,21 @@ def instance_ssh(
         )
     except PlacementMismatch as exc:
         err_console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     except MachineVolumeStop as exc:
         _stop_for_volume(exc)
     except Exception as exc:  # noqa: BLE001
         err_console.print(
             f"[red]could not provision / fetch attested host key:[/red] {_console_text(exc)}"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
 
     if not host_keys:
         err_console.print(
             "[red]the instance returned no attested SSH host key[/red] — cannot pin; refusing to "
             "connect (a host-key prompt here would defeat the attestation)."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
 
     # SSH rides the attested WireGuard overlay (the host does not forward the SSH port). Bring the
     # tunnel up and target the overlay IP; --no-tunnel connects to the host directly.
@@ -1885,12 +1919,12 @@ def instance_ssh(
             )
         except PlacementMismatch as exc:
             err_console.print(f"[red]{exc}[/red]")
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         except Exception as exc:  # noqa: BLE001
             err_console.print(
                 f"[red]could not bring up the WireGuard tunnel:[/red] {_console_text(exc)}"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
         ssh_target = tun["overlay_server_ip"]
         # Prefer the host keys returned alongside the tunnel if the earlier call returned none.
         host_keys = host_keys or tun.get("host_keys") or []
@@ -1948,7 +1982,18 @@ def instance_ssh(
                 f"[dim]$ {_console_text(shlex.join(cmd))}[/dim]\n"
                 "[green]Connecting — pinned to the attested host key.[/green]"
             )
-        completed = subprocess.run(cmd)  # nosec B603 - fixed argv, no shell
+        captured: dict = {}
+        run = cli_contract.capture_run(captured) if cli_contract.json_mode() else subprocess.run
+        completed = run(cmd)  # nosec B603 - fixed argv, no shell
+        cli_contract.result(
+            "ssh_command",
+            str(job) if job else (instance or resolved_host),
+            exit_code=completed.returncode,
+            user=login_user,
+            host=ssh_target,
+            port=ssh_port,
+            **captured,
+        )
         raise typer.Exit(code=completed.returncode)
     finally:
         try:
@@ -1971,12 +2016,12 @@ def _wg_genkey() -> tuple[str, str]:
             "[red]`wg` not found[/red] — install wireguard-tools + wireguard-go (e.g. "
             "`sudo apt install wireguard-tools wireguard-go`) to use `chutes connect`."
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     except subprocess.CalledProcessError as exc:
         err_console.print(
             f"[red]failed to generate WireGuard key:[/red] {(exc.stderr or '').strip()}"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     return priv, pub
 
 
@@ -2442,13 +2487,15 @@ def instance_connect(
         err_console.print(
             f"[red]--refresh needs this client's tunnel file {conf_path} (and not --down)[/red]"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
 
     if down:
         if not conf_path.exists():
             console.print(f"[yellow]no tunnel config at {conf_path}[/]")
+            cli_contract.result("tunnel", None, interface=iface, down=True, was_up=False)
             raise typer.Exit(code=0)
         rc = _wgquick(conf_path, "down", use_sudo)
+        cli_contract.result("tunnel", None, interface=iface, down=rc == 0, was_up=True)
         raise typer.Exit(code=rc)
 
     _, _, pinned_ssl_context, _, _ = _require_verifier()
@@ -2490,7 +2537,7 @@ def instance_connect(
             "[red]--volume-key-wait is the SSH gateway's unlock hop: it needs --overlay ssh and "
             "--no-key-push, without receipt flags[/red]"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
     statement_inputs = (
         None if volume_key_wait is True else _statement_inputs(target, job, nonce, receipt_mode)
     )
@@ -2569,17 +2616,17 @@ def instance_connect(
             )
         except PlacementMismatch as exc:
             err_console.print(f"[red]{exc}[/red]")
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         except MachineVolumeStop as exc:
             _stop_for_volume(exc)
         except NoKeyHeld as exc:
             err_console.print(f"[red]{_console_text(exc)}[/red]")
-            raise typer.Exit(code=2)
+            raise _refused()
         except Exception as exc:  # noqa: BLE001 - the same refusal as a key push's, before any tunnel
             err_console.print(
                 f"[red]could not fetch the attested host key:[/red] {_console_text(exc)}"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
     elif isinstance(profile, str) and overlay_ssh_port is not None:
         tunnel_check = None
         profile_public_key, profile_key = profile_ssh_identity(profile)
@@ -2596,7 +2643,7 @@ def instance_connect(
             )
         except PlacementMismatch as exc:
             err_console.print(f"[red]{exc}[/red]")
-            raise typer.Exit(code=1)
+            raise _verification_failed()
         except MachineVolumeStop as exc:
             _stop_for_volume(exc)
         except ProvisionRefused as exc:
@@ -2607,7 +2654,7 @@ def instance_connect(
             err_console.print(
                 f"[red]could not provision / fetch attested host key:[/red] {_console_text(exc)}"
             )
-            raise typer.Exit(code=2)
+            raise _refused()
 
     try:
         tun = _establish_wg_tunnel(
@@ -2626,18 +2673,18 @@ def instance_connect(
         )
     except PlacementMismatch as exc:
         err_console.print(f"[red]{exc}[/red]")
-        raise typer.Exit(code=1)
+        raise _verification_failed()
     except MachineVolumeStop as exc:
         _stop_for_volume(exc)
     except OverlayRefused as exc:
         err_console.print(f"[red]{_console_text(exc)}[/red]")
-        raise typer.Exit(code=2)
+        raise _refused()
     except Exception as exc:  # noqa: BLE001
         err_console.print(
             "[red]could not bring up the WireGuard tunnel over the attested channel:[/red] "
             f"{_console_text(exc)}"
         )
-        raise typer.Exit(code=2)
+        raise _refused()
 
     server_pub = tun["server_pub"]
     overlay_server_ip = tun["overlay_server_ip"]
@@ -2647,6 +2694,10 @@ def instance_connect(
         # and the pinned host keys are left as they are.
         typer.echo(
             f"Peer refreshed: {_printable(overlay_client_ip)} -> {_printable(overlay_server_ip)}"
+        )
+        cli_contract.result(
+            "tunnel", str(job) if job else None, refreshed=True, interface=iface,
+            overlay_server_ip=overlay_server_ip, overlay_client_ip=overlay_client_ip,
         )
         return
     host_keys = tun["host_keys"] or provisioned_keys
@@ -2702,6 +2753,16 @@ def instance_connect(
             ]
         )
 
+    cli_contract.result(
+        "tunnel",
+        str(job) if job else None,
+        verified=True,
+        interface=iface,
+        overlay_server_ip=overlay_server_ip,
+        overlay_client_ip=overlay_client_ip,
+        ssh=ssh_hint if host_keys and overlay_ssh_port is not None and provision_refusal is None else None,
+        disconnect=f"chutes connect --iface {iface} --down",
+    )
     if print_connection_summary(tun, iface):
         if overlay == "ssh":
             # The SSH-only peer reaches the job's sshd alone: none of the job's application ports

@@ -156,7 +156,7 @@ def test_gcp_tdx_path_refuses_a_verifier_below_0_6_0(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=TOKEN, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     output = err.getvalue()
     assert "0.6.0 floor of the GCP TDX connect path" in output
@@ -290,7 +290,7 @@ def test_a_pass_without_google_s_provenance_of_the_named_instance_is_refused(
     out, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=TOKEN, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
     assert "Google's provenance does not vouch for the instance the validator names" in err.getvalue()
     assert "VERIFIED" not in out.getvalue()
 
@@ -307,7 +307,7 @@ def test_unkeyed_gcp_tdx_manifest_is_refused_before_any_connection(
     out, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=token, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     assert "names no gcp_tdx.identity_key_ids" in err.getvalue()
     assert "refusing to connect" in err.getvalue()
@@ -326,7 +326,7 @@ def test_keyed_manifest_without_a_token_exits_before_connecting(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=token, expected_server_id=server_id)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     assert "names gcp_tdx.identity_key_ids" in err.getvalue()
 
@@ -350,7 +350,7 @@ def test_a_malformed_discovered_token_exits_before_connecting(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=token, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     assert "not a compact JWS of at most 8192 bytes" in err.getvalue()
     # The token is a capability-free statement, yet never echoed.
@@ -375,7 +375,7 @@ def test_a_token_naming_another_server_is_refused_after_verification(
     out, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=TOKEN, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
     assert "does not name the instance you asked for" in err.getvalue()
     assert "VERIFIED" not in out.getvalue().replace("NOT VERIFIED", "")
 
@@ -392,7 +392,7 @@ def test_a_failed_verification_is_not_verified_whatever_the_token(
     out, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=TOKEN, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 1
+    assert error.value.exit_code == 10
     assert "NOT VERIFIED" in err.getvalue()
     assert "does not name the instance" not in err.getvalue()
 
@@ -524,7 +524,7 @@ def test_a_manifest_an_older_verifier_rejects_exits_2_with_the_floor(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file, model_a_identity=TOKEN, expected_server_id=SERVER_ID)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     verify_instance.assert_not_awaited()
     output = err.getvalue()
     assert "the signed measurement manifest is not valid for chutes-attest" in output
@@ -540,7 +540,7 @@ def test_a_manifest_a_current_verifier_rejects_exits_2_without_the_floor_hint(
     _, err = _consoles(monkeypatch)
     with pytest.raises(typer.Exit) as error:
         _verify(manifest_file)
-    assert error.value.exit_code == 2
+    assert error.value.exit_code == 1
     output = err.getvalue()
     assert "not valid for chutes-attest 0.3.0" in output
     assert "needs >= 0.6.0" not in output

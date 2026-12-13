@@ -55,6 +55,15 @@ def test_the_distribution_version_is_the_base_version_with_the_release_label():
     assert parsed.local == "vms.2"
 
 
+def test_the_wheel_installs_the_command_as_chutes_and_as_vms(tmp_path):
+    wheel, _receipt = _build(tmp_path, "client")
+    with zipfile.ZipFile(wheel) as archive:
+        (name,) = [item for item in archive.namelist() if item.endswith(".dist-info/entry_points.txt")]
+        entry_points = archive.read(name).decode()
+    assert "chutes = chutes.cli:app" in entry_points
+    assert "vms = chutes.cli:app" in entry_points
+
+
 def test_the_package_data_files_exist():
     for name in PACKAGE_DATA:
         assert (REPO_ROOT / "chutes" / "entrypoint" / name).is_file()

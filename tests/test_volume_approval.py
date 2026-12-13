@@ -717,7 +717,7 @@ def test_cli_approve_and_get(site):
     )
     assert "Approved (approval 1, receipt verified): 1 images, 0 SSH keys." in outcome.output
     outcome = _cli("approve", "data-1", "--image", IMAGE_B, input="n\n")
-    assert outcome.exit_code == 2 and "Nothing was approved." in outcome.output
+    assert outcome.exit_code == 1 and "Nothing was approved." in outcome.output
     outcome = _cli("approve", "data-1", "--image", IMAGE_B, "--yes")
     assert outcome.exit_code == 0 and len(site.approvals) == 2
     outcome = _cli("get", VOLUME)
@@ -760,7 +760,7 @@ def test_cli_create_with_chutes_makes_the_approval_key_and_checks_the_receipt(ke
 
     monkeypatch.setattr(broker, "call", forged)
     outcome = _cli("create", "--name", "data-2", "--size", "20", "--zone", "us-central1-a", "--key", "chutes")
-    assert outcome.exit_code == 2 and va.RECEIPT_INVALID in outcome.output
+    assert outcome.exit_code == 1 and va.RECEIPT_INVALID in outcome.output
 
 
 def test_cli_create_with_chutes_unpinned_keeps_the_website_s_answer(keystore, monkeypatch):
@@ -786,7 +786,7 @@ def test_cli_approval_key_commands(keystore, monkeypatch):
     outcome = _cli("approval-key", "show", "--phrase")
     assert VECTORS["phrase"]["words"] in outcome.output
     outcome = _cli("approval-key", "init")
-    assert outcome.exit_code == 2 and "already keeps an approval key" in outcome.output
+    assert outcome.exit_code == 1 and "already keeps an approval key" in outcome.output
 
 
 # --- the deploy flow ---------------------------------------------------------------------------

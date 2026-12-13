@@ -2,6 +2,7 @@
 
 import typer
 from typer.core import TyperGroup
+from chutes import cli_contract
 from chutes.entrypoint.api_key import create_api_key
 from chutes.entrypoint.deploy import deploy_chute
 from chutes.entrypoint.register import register
@@ -26,12 +27,18 @@ from chutes.entrypoint.custody import custody_app
 from chutes.entrypoint.private_storage import volumes_app, mounts_app
 from chutes.entrypoint.volume import volume_app
 from chutes.entrypoint.container_image import image_app
+from chutes.entrypoint.doctor import doctor
 from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
 
 # The commands a site's program client lists. Where the installation's site marker makes the site
 # its default profile, every other command and the ``--profile`` option are hidden from help (they
 # still work); without the marker everything is listed.
-SITE_COMMANDS = {"vms": ("auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container")}
+SITE_COMMANDS = {
+    "vms": (
+        "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container",
+        "doctor",
+    )
+}
 
 
 def _site_profile():
@@ -64,17 +71,31 @@ def site_view(group, site) -> None:
 
 
 class SiteGroup(TyperGroup):
-    """The root command group: on a site's program client, only that site's commands are listed."""
+    """The root command group: on a site's program client, only that site's commands are listed.
+    Every command takes ``--json`` and exits with the agent contract's codes (``cli_contract``)."""
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         site_view(self, _site_profile())
+        cli_contract.add_json_option(self)
+
+    def main(self, args=None, prog_name=None, complete_var=None, standalone_mode=True, **extra):
+        def invoke(arguments):
+            return super(SiteGroup, self).main(
+                arguments, prog_name, complete_var, standalone_mode=False, **extra
+            )
+
+        return cli_contract.run(invoke, args, standalone_mode, group=self)
 
 
 # Never print local variables in a traceback: the owner-VM and volume states in a frame hold keys.
 # Some typer releases the setup.py floor allows default to showing them.
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False, cls=SiteGroup)
 app.add_typer(auth_app, name="auth")
+app.command(
+    name="doctor",
+    help="Check this computer for the client: Python, platform, tools, sign-in and the site.",
+)(doctor)
 app.add_typer(trust_app, name="trust")
 app.add_typer(endpoint_app, name="endpoint")
 app.command(name="export")(export_deployment)

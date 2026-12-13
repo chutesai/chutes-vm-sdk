@@ -65,9 +65,11 @@ def _inert(value) -> str:
     return inert(value)
 
 
-def _fail(exc, code=2):
-    typer.echo(_inert(exc), err=True)
-    raise typer.Exit(code) from None
+def _fail(exc, code=None):
+    """Stop with ``exc`` under the agent contract (its exit code and error object)."""
+    from chutes import cli_contract
+
+    cli_contract.fail(exc)
 
 
 OPERATIONS = (
@@ -81,6 +83,8 @@ OPERATIONS = (
     "vm-delete",
     "vm-deploy",
 )
+# The operations that only read: a rate-limited one is sent again (``chutes.util.rate_limit``).
+READ_OPERATIONS = frozenset({"trust-record", "keys-list", "vm-status"})
 # The website's codes with their own sentence; any other code is named as it is.
 WEBSITE_PROBLEMS = {
     "endpoint_not_found": "The website shows you no such endpoint.",
@@ -153,16 +157,24 @@ def cli_request(profile, operation, body):
         "Authorization": "Bearer " + credential["access_token"],
         auth.CAPABILITIES_HEADER: ", ".join(auth.client_capabilities(profile)),
     }
+    from chutes.util import rate_limit
+
+    url = origin + "/api/compute/cli/endpoints/" + operation
     with requests.Session() as session:
         session.trust_env = False
-        with session.request(
-            "POST",
-            origin + "/api/compute/cli/endpoints/" + operation,
-            json=body,
-            headers=headers,
-            timeout=(5, 60),
-            allow_redirects=False,
-            stream=True,
+        with rate_limit.send(
+            lambda: session.request(
+                "POST",
+                url,
+                json=body,
+                headers=headers,
+                timeout=(5, 60),
+                allow_redirects=False,
+                stream=True,
+            ),
+            read=operation in READ_OPERATIONS,
+            label=f"endpoints/{operation}",
+            notice=lambda text: typer.echo(text, err=True),
         ) as response:
             raw = bytearray()
             for chunk in response.iter_content(65536):
@@ -524,6 +536,16 @@ def trust_save(
     except (ValueError, OSError, requests.RequestException) as exc:
         _fail(exc)
     _print_trust(trust, existed)
+    from chutes import cli_contract
+
+    cli_contract.result(
+        "endpoint_trust",
+        trust.endpoint_id,
+        trust_file=str(trust.path),
+        sha256=trust.sha256,
+        mode=trust.mode,
+        already_saved=bool(existed),
+    )
 
 
 # --- keys ----------------------------------------------------------------------------------------
@@ -590,12 +612,19 @@ def keys_create(
             _write_key_file(out, key)
     except (ValueError, OSError, requests.RequestException) as exc:
         _fail(exc)
+    from chutes import cli_contract
+
     typer.echo(_inert(f"Created key {key[4:36]} ({name}) for endpoint {endpoint_id}."))
     if out is not None:
         typer.echo(_inert(f"Key written to {out} (mode 0600). It is not shown again."))
+        cli_contract.result(
+            "endpoint_key", key[4:36], endpoint_id=endpoint_id, name=name, key_file=str(out)
+        )
     else:
-        typer.echo(key)
+        if not cli_contract.json_mode():
+            typer.echo(key)
         typer.echo("Store it now: it is not shown again.", err=True)
+        cli_contract.result("endpoint_key", key[4:36], endpoint_id=endpoint_id, name=name, key=key)
 
 
 @keys_app.command("list")
@@ -610,6 +639,8 @@ def keys_list(
         items = list_keys(required_profile(profile), endpoint_trust.canonical_endpoint_id(endpoint))
     except (ValueError, OSError, requests.RequestException) as exc:
         _fail(exc)
+    from chutes import cli_contract
+
     if not items:
         typer.echo("No keys.")
     for item in items:
@@ -620,6 +651,22 @@ def keys_list(
                 f"  last used {item.get('last_used_at') or 'never'}"
             )
         )
+    cli_contract.items(
+        "endpoint_key_list",
+        (
+            {
+                "kind": "endpoint_key",
+                "id": item.get("key_id"),
+                "name": item.get("name"),
+                "state": "revoked" if item.get("revoked_at") else "live",
+                "created_at": item.get("created_at"),
+                "last_used_at": item.get("last_used_at"),
+                "revoked_at": item.get("revoked_at"),
+            }
+            for item in items
+        ),
+        endpoint_id=endpoint_trust.canonical_endpoint_id(endpoint),
+    )
 
 
 @keys_app.command("revoke")
@@ -627,20 +674,33 @@ def keys_revoke(
     endpoint: str = typer.Argument(..., help="The endpoint id."),
     key_id: str = typer.Argument(..., help="The key id (32 hex)."),
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    yes: bool = typer.Option(False, "--yes", help="Revoke without asking (needed without a terminal)."),
 ):
-    """Revoke one of your endpoint keys."""
+    """Revoke one of your endpoint keys (it cannot be undone)."""
+    from chutes import cli_contract
     from chutes.endpoint import trust as endpoint_trust
 
     try:
         endpoint_id = endpoint_trust.canonical_endpoint_id(endpoint)
         if not _KEY_ID.fullmatch(key_id):
-            raise ValueError("A key id is 32 lowercase hexadecimal characters.")
-        answer = revoke_key(required_profile(profile), endpoint_id, key_id)
+            raise cli_contract.CliError(
+                "usage_error", "A key id is 32 lowercase hexadecimal characters.",
+                exit_code=cli_contract.EXIT_USAGE,
+            )
+        site = required_profile(profile)
+        if not cli_contract.confirm(
+            f"Revoke key {key_id} of endpoint {endpoint_id}? It cannot be undone.",
+            yes=yes,
+            what="Revoking an endpoint key",
+        ):
+            raise cli_contract.CliError("declined", "Nothing was revoked.")
+        answer = revoke_key(site, endpoint_id, key_id)
         if answer.get("revoked") is not True:
             raise ValueError("The website did not confirm the revocation.")
-    except (ValueError, OSError, requests.RequestException) as exc:
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
         _fail(exc)
     typer.echo(_inert(f"Revoked key {key_id}."))
+    cli_contract.result("endpoint_key", key_id, endpoint_id=endpoint_id, revoked=True)
 
 
 # --- call ----------------------------------------------------------------------------------------
@@ -653,11 +713,15 @@ def read_key(key_file: Optional[Path]) -> str:
         with os.fdopen(descriptor, "rb") as stream:
             info = os.fstat(stream.fileno())
             if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
-                raise ValueError("--key-file must be a regular file of yours with mode 0600.")
+                from chutes.cli_contract import InputError
+
+                raise InputError("--key-file must be a regular file of yours with mode 0600.")
             return stream.read(512).decode("ascii", "replace").strip()
     value = os.environ.get(KEY_ENV)
     if not value:
-        raise ValueError(f"Give the endpoint key with --key-file or ${KEY_ENV}.")
+        from chutes.cli_contract import InputError
+
+        raise InputError(f"Give the endpoint key with --key-file or ${KEY_ENV}.")
     return value.strip()
 
 
@@ -670,12 +734,14 @@ def read_data(data: str):
             raise ValueError(f"--data exceeds {MAX_DATA_BYTES} bytes.")
     else:
         raw = data.encode("utf-8")
+    from chutes.cli_contract import InputError
+
     try:
         value = json.loads(raw)
     except (ValueError, UnicodeDecodeError):
-        raise ValueError("--data is not JSON.") from None
+        raise InputError("--data is not JSON.") from None
     if not isinstance(value, dict):
-        raise ValueError("--data must be a JSON object.")
+        raise InputError("--data must be a JSON object.")
     return value
 
 
@@ -693,6 +759,26 @@ def _print_answer(answer):
         sys.stdout.buffer.flush()
     else:
         typer.echo(json.dumps(answer, indent=2, ensure_ascii=False))
+
+
+def _json_answer(endpoint_id, path, answer, *, stream: bool, plain: bool) -> None:
+    """``endpoint call --json``: the answer in the result object (``answer`` for JSON, else
+    ``text``, or ``answer_base64`` for bytes that are not UTF-8; a stream's chunks joined)."""
+    import base64
+
+    from chutes import cli_contract
+
+    fields = {"path": path, "verified": not plain, "stream": stream}
+    if stream:
+        answer = b"".join(bytes(chunk) for chunk in answer)
+    if isinstance(answer, (bytes, bytearray)):
+        try:
+            fields["text"] = bytes(answer).decode("utf-8")
+        except UnicodeDecodeError:
+            fields["answer_base64"] = base64.b64encode(bytes(answer)).decode("ascii")
+    else:
+        fields["answer"] = answer
+    cli_contract.result("endpoint_call", endpoint_id, **fields)
 
 
 @endpoint_app.command("call")
@@ -824,7 +910,11 @@ def call(
                 ),
                 err=True,
             )
-        if stream:
+        from chutes import cli_contract
+
+        if cli_contract.json_mode():
+            _json_answer(endpoint_id, path, answer, stream=stream, plain=plain)
+        elif stream:
             for chunk in answer:
                 sys.stdout.buffer.write(chunk)
                 sys.stdout.buffer.flush()
@@ -832,8 +922,14 @@ def call(
             _print_answer(answer)
     except EndpointVerificationFailed as exc:
         _render(exc.rows, only_failed=not details)
-        _fail(exc, 1)
+        _fail(exc)
     except (EndpointError, ValueError, OSError) as exc:
         if details and client.last_rows:
             _render(client.last_rows, only_failed=False)
-        _fail(call_problem(exc, path, stream), 1)
+        from chutes import cli_contract
+
+        problem = call_problem(exc, path, stream)
+        error = cli_contract.classify(exc)
+        if isinstance(problem, str):
+            error.message = _inert(problem)
+        _fail(error)

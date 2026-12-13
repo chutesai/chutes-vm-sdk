@@ -301,7 +301,7 @@ def test_a_callers_pin_must_be_exactly_the_endpoint_s_set(website):
     assert "trusted as much as the owner's code" in outcome.output and not website.path.exists()
     outcome = website.save("--callers", OTHER)
     assert outcome.exit_code == 2 and not website.path.exists()
-    assert website.save("--callers", "not-a-uuid").exit_code == 2
+    assert website.save("--callers", "not-a-uuid").exit_code == 1
     outcome = website.save("--callers", CALLER.upper())
     assert outcome.exit_code == 0, outcome.output
     assert endpoint_trust.load(website.path).callers == [CALLER]
@@ -322,7 +322,7 @@ def test_an_owner_mode_endpoint_saves_no_callers(website):
 @pytest.mark.parametrize("value", ["sha256:ABC", "d" * 64])
 def test_a_malformed_pin_is_refused(website, value):
     outcome = website.save("--image-digest", value)
-    assert outcome.exit_code == 2 and not website.path.exists()
+    assert outcome.exit_code == 1 and not website.path.exists()
 
 
 OTHER = "77777777-7777-4777-8777-777777777777"
@@ -404,7 +404,7 @@ def test_a_website_refusal_names_its_status_and_code(website):
         headers={"X-Compute-Problem": "endpoint_trust_record_not_found"},
     )
     outcome = website.save()
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 5
     assert "HTTP 404, endpoint_trust_record_not_found" in outcome.output
     assert "not deployed through this site" in outcome.output
 
@@ -417,7 +417,7 @@ def test_keys_create_on_your_own_isolated_endpoint_says_why(website):
     )
     website.answers["keys-create"] = forbidden
     outcome = website.run("keys", "create", ENDPOINT_ID, "--profile", "vms", "--name", "n")
-    assert outcome.exit_code == 2
+    assert outcome.exit_code == 4
     assert (
         "You can't call your own isolated endpoint: only the callers you listed create keys."
         in outcome.output
@@ -436,7 +436,7 @@ def test_the_commands_take_the_installation_s_default_website(website, monkeypat
     assert endpoint_trust.load(website.path).profile == "vms"
     assert website.run("keys", "list", ENDPOINT_ID).exit_code == 0
     assert website.run("keys", "create", ENDPOINT_ID, "--name", "n").exit_code == 0
-    assert website.run("keys", "revoke", ENDPOINT_ID, "c" * 32).exit_code == 0
+    assert website.run("keys", "revoke", ENDPOINT_ID, "c" * 32, "--yes").exit_code == 0
     assert [operation for operation, _, _ in website.requests] == [
         "trust-record",
         "keys-list",
@@ -446,7 +446,7 @@ def test_the_commands_take_the_installation_s_default_website(website, monkeypat
     # A refusal of an ended session names the login without --profile under the default.
     website.answers["keys-list"] = FakeResponse(401, {"detail": "ended"})
     outcome = website.run("keys", "list", ENDPOINT_ID)
-    assert outcome.exit_code == 2 and "Sign in again: chutes auth login." in outcome.output
+    assert outcome.exit_code == 3 and "Sign in again: chutes auth login." in outcome.output
 
 
 def test_without_a_default_website_the_commands_need_profile(website, monkeypatch):
@@ -470,7 +470,8 @@ def test_without_a_default_website_the_commands_need_profile(website, monkeypatc
 )
 def test_trust_save_arguments(website, args):
     outcome = website.run("trust", "save", *args)
-    assert outcome.exit_code == 2 and website.requests == []
+    # An invalid endpoint id is refused (1); an unknown profile is a usage error (2).
+    assert outcome.exit_code == (1 if args[0] == "not-a-uuid" else 2) and website.requests == []
 
 
 def test_the_trust_file_loader_refuses_changed_or_loose_files(website):
@@ -542,7 +543,7 @@ def test_keys_create_shows_the_key_once(website, tmp_path):
     again = website.run(
         "keys", "create", ENDPOINT_ID, "--profile", "vms", "--name", "k3", "--out", str(out)
     )
-    assert again.exit_code == 2
+    assert again.exit_code == 1
 
 
 @pytest.mark.parametrize(
@@ -556,7 +557,7 @@ def test_keys_create_shows_the_key_once(website, tmp_path):
 def test_keys_create_refuses_an_answer_without_the_named_key(website, answer):
     website.answers["keys-create"] = FakeResponse(200, answer)
     outcome = website.run("keys", "create", ENDPOINT_ID, "--profile", "vms", "--name", "n")
-    assert outcome.exit_code == 2 and NEW_KEY not in outcome.output
+    assert outcome.exit_code == 1 and NEW_KEY not in outcome.output
 
 
 def test_keys_list_and_revoke(website):
@@ -585,7 +586,7 @@ def test_keys_list_and_revoke(website):
         f"{'e' * 32}  b  revoked  created t1  last used t2",
     ]
     assert website.requests[-1][:2] == ("keys-list", {"endpoint_id": ENDPOINT_ID})
-    outcome = website.run("keys", "revoke", ENDPOINT_ID, "c" * 32, "--profile", "vms")
+    outcome = website.run("keys", "revoke", ENDPOINT_ID, "c" * 32, "--profile", "vms", "--yes")
     assert outcome.exit_code == 0 and website.requests[-1][:2] == (
         "keys-revoke",
         {"endpoint_id": ENDPOINT_ID, "key_id": "c" * 32},
@@ -661,7 +662,7 @@ def test_plain_is_refused_for_an_isolated_endpoint_before_any_request(caller, mo
 
     monkeypatch.setattr("chutes.endpoint.client.requests.Session", no_session)
     outcome = _call("/v1/compress", "--data", "{}", "--plain")
-    assert outcome.exit_code == 2 and "endpoint_e2e_required" in outcome.output
+    assert outcome.exit_code == 1 and "endpoint_e2e_required" in outcome.output
 
 
 def test_an_e2e_call_through_the_cli(caller, monkeypatch, attest):
@@ -728,7 +729,7 @@ def test_a_streaming_route_called_without_stream_names_the_flag(caller, monkeypa
     validator = FakeValidator(attest, instance)
     _sessions(monkeypatch, validator)
     outcome = _call("/v1/stream", "--data", '{"text": "s"}')
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 2, outcome.output
     assert "/v1/stream streams: add --stream." in outcome.output
     assert "stream=True" not in outcome.output and "e2e" not in validator.events
 
@@ -742,7 +743,7 @@ def test_a_revoked_key_is_named_as_such(caller, monkeypatch, attest):
     validator.answers["instances"] = FakeResponse(401, {"detail": {"code": "endpoint_key_invalid"}})
     _sessions(monkeypatch, validator)
     outcome = _call("/v1/compress", "--data", "{}")
-    assert outcome.exit_code == 1
+    assert outcome.exit_code == 3
     assert "This key was revoked or isn't a key of this endpoint." in outcome.output
 
 
@@ -754,7 +755,7 @@ def test_a_failed_check_prints_the_failing_rows_and_exits_1(caller, monkeypatch,
     validator = FakeValidator(attest, instance)
     _sessions(monkeypatch, validator)
     outcome = _call("/v1/compress", "--data", '{"text": "hi"}')
-    assert outcome.exit_code == 1 and "endpoint_unverified" in outcome.output
+    assert outcome.exit_code == 10 and "endpoint_unverified" in outcome.output
     assert "posture" in outcome.output and "e2e" not in validator.events
     assert outcome.stdout == ""
 

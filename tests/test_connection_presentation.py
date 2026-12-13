@@ -263,7 +263,7 @@ def test_profile_failure_keeps_full_diagnostics_and_never_opens_tunnel(
     if receipt:
         arguments += ["--receipt", "receipt.json"]
     outcome = CliRunner().invoke(app, arguments)
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert "Attestation verification" in outcome.output and "FAIL" in outcome.output
     assert "expected digest" in outcome.output and "refusing to connect" in outcome.output
     assert "tunnel" not in calls
@@ -280,7 +280,7 @@ def test_profile_summary_shows_checks_when_attested_spki_differs(connection):
     app = typer.Typer()
     app.command()(c.instance_connect)
     outcome = CliRunner().invoke(app, ["--job", "job1", "--profile", "vms"])
-    assert outcome.exit_code == 1, outcome.output
+    assert outcome.exit_code == 10, outcome.output
     assert "Attestation verification" in outcome.output
     assert "cert_spki_sha256" in outcome.output and "refusing to connect" in outcome.output
     assert "tunnel" not in calls
@@ -325,7 +325,7 @@ def test_profile_refusal_text_is_printed_inert(monkeypatch):
     app = typer.Typer()
     app.command()(c.instance_connect)
     outcome = CliRunner().invoke(app, ["--job", "job1", "--profile", "vms"])
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "\x1b" not in outcome.output and "\x07" not in outcome.output
     assert "refused \\x1b]52;c;eA==\\x07 workload" in outcome.output
 
@@ -377,7 +377,7 @@ def test_pairing_and_logout_refusals_are_printed_inert(monkeypatch, command):
     if command == "login":
         arguments.append("--no-browser")
     outcome = CliRunner().invoke(auth.auth_app, arguments)
-    assert outcome.exit_code == 2, outcome.output
+    assert outcome.exit_code == 1, outcome.output
     assert "\x1b" not in outcome.output and "\x07" not in outcome.output
     assert "refused \\x1b]52;c;eA==\\x07 session" in outcome.output
 

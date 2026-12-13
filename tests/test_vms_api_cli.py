@@ -305,7 +305,7 @@ def test_run_reviews_saves_trust_launches_waits_and_verifies_on_bare_metal(api, 
     (body,) = api.bodies("/api/v1/containers/reviews")
     assert body == {"kind": "container", "container_mode": "standalone", "name": "ubuntu-24-04", "scratch_gb": 10,
                     "allow_external_egress": False, "os_template_id": "ubuntu-24-04", "provider": "automatic",
-                    "tee_type": "automatic", "vcpus": 2, "memory_mib": 2048}
+                    "tee_type": "sev-snp", "vcpus": 2, "memory_mib": 2048}
     (launch,) = api.headers("/api/v1/containers/reviews/{review_id}/launch")
     assert launch["Idempotency-Key"] == review_id
     assert saved.saves == [review_id] and saved.verifications == [(job_id, result["trust_file"])]
@@ -313,6 +313,18 @@ def test_run_reviews_saves_trust_launches_waits_and_verifies_on_bare_metal(api, 
     calls = api.calls()
     assert calls.index(("POST", "/api/v1/containers/reviews")) < calls.index(
         ("POST", "/api/v1/containers/reviews/{review_id}/launch"))
+
+
+def test_run_on_bare_metal_names_one_pool(api, monkeypatch, tmp_path):
+    """The site reviews a pool job on one named pool (an automatic TEE is refused when it offers more
+    than one): the cheapest without --tee, the one --tee names, or a TDX location by --offer."""
+    Saved(monkeypatch, tmp_path)
+    assert run("container", "create", "ubuntu-24.04", "--profile", "vms", "--tee", "tdx", "--json").exit_code == 0
+    assert run("container", "create", "ubuntu-24.04", "--profile", "vms", "--offer", "bare-metal-tdx-sgp",
+               "--json").exit_code == 0
+    first, second = api.bodies("/api/v1/containers/reviews")
+    assert first["tee_type"] == "tdx" and "tdx_family" not in first
+    assert second["tee_type"] == "tdx" and second["tdx_family"] == "sgp"
 
 
 def test_run_with_the_same_idempotency_key_returns_the_same_container(api, monkeypatch, tmp_path):

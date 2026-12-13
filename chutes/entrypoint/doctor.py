@@ -172,11 +172,15 @@ def check_session(profile: Optional[str], now=None) -> dict:
             saved = vms_api.read_key_file(profile)
             if saved is None:
                 return _check("session", "fail", "the saved vms API key has expired", fix)
-            days = max(0, int(((saved.expires_at or now) - now) // 86400))
+            remaining = max(0.0, (saved.expires_at or now) - now)
+            when = (
+                f"about {int(remaining // 86400)} days" if remaining >= 86400
+                else f"about {int(remaining // 3600)} h"
+            )
             user = cli_contract._inert(saved.username or "?")
             return _check(
                 "session", "ok",
-                f"vms API key {saved.key_id} of {user} saved on this computer; it expires in about {days} days",
+                f"vms API key {saved.key_id} of {user} saved on this computer; it expires in {when}",
             )
     except (ValueError, OSError, cli_contract.CliError) as exc:
         return _check("session", "fail", cli_contract._inert(exc), fix)

@@ -464,7 +464,8 @@ def _volume(value: Optional[str]) -> Optional[dict]:
 def placement(catalog, cloud, pricing, *, where, tee, region, offer_id, policy, volume) -> dict:
     """Where the container runs: ``{"where": "bare-metal", "tee", "family"}`` or ``{"where":
     "cloud", "offer"}``. The default is the cheapest: a bare-metal pool when the site offers one
-    (half the list price), else the cheapest Traditional Cloud machine."""
+    (half the list price; the cheapest of its TEEs, since the site reviews a pool job on one
+    named pool), else the cheapest Traditional Cloud machine."""
     cloud_only = volume or region is not None or policy is not None or (
         offer_id is not None and not offer_id.startswith("bare-metal-")
     )
@@ -489,7 +490,16 @@ def placement(catalog, cloud, pricing, *, where, tee, region, offer_id, policy, 
                     exit_code=cli_contract.EXIT_CAPACITY,
                 )
         if pool_tees and (tee is None or tee in pool_tees):
-            return {"where": "bare-metal", "tee": tee or "automatic", "family": family}
+            # The site reviews a pool job on one named pool: without --tee, the cheapest.
+            chosen = tee or min(
+                pool_tees,
+                key=lambda name: (
+                    vms_account.bare_metal_hourly(pricing, name, 2, 2048, vms_account.BARE_METAL_SCRATCH_GB) is None,
+                    vms_account.bare_metal_hourly(pricing, name, 2, 2048, vms_account.BARE_METAL_SCRATCH_GB) or 0.0,
+                    name,
+                ),
+            )
+            return {"where": "bare-metal", "tee": chosen, "family": family}
         if where == "bare-metal":
             raise cli_contract.CliError(
                 "capacity_unavailable",

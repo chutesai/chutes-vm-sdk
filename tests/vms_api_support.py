@@ -417,6 +417,9 @@ class ApiV1:
                 raise Refusal(409, "gcp_policy_changed", "The offer's policy changed.")
             answer["placement"] = {"provider": "gcp", "offer": copy.deepcopy(offer), "custody_check": None}
         else:
+            if body.get("tee_type") == "automatic" and len(self.offers["pool"]["tee_types"]) > 1:
+                raise Refusal(422, "pool_tee_ambiguous", "More than one bare-metal pool is offered. Choose one by "
+                              "its TEE: tee_type sev-snp or tdx.")
             answer["trust"] = {"mode": "bare-metal-receipt-statement"}
         self.reviews[review_id] = {"body": copy.deepcopy(body), "answer": answer, "launched": False}
         return 200, answer

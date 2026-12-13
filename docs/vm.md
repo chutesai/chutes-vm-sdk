@@ -31,6 +31,11 @@ verified it and released the disk keys; until then the VM does not boot your OS.
 
 `unlock` and `connect` take `--backup-dir DIR` to write the key backups the unlock needs into that
 directory (new files, one passphrase) instead of refusing until you make them.
+
+Every passphrase these commands ask for can come from `--passphrase-file FILE` (`-` reads standard
+input) or `--passphrase-fd N` instead; `delete` (of a VM, an image or a volume) asks before it
+acts, and `--yes` answers. Without a terminal and without the flag, a command stops with exit 2.
+[agents.md](agents.md) describes `--json`, the exit codes and the rest of the contract for scripts.
 `chutes vm ssh-unlock` (hidden from the help) runs the same check of the boot stage for the Chutes
 SSH gateway, for a VM reviewed with "Unlock over SSH"; it involves none of your keys.
 

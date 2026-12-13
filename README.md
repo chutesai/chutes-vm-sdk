@@ -1,7 +1,7 @@
 # chutes-vm-sdk
 
 `chutes` is the Python package and command for vms.chutes.ai: sign in, save trust files, and verify
-and connect to your confidential containers and VMs. Built into the
+and connect to your confidential containers and VMs. The command is also installed as `vms`. Built into the
 [runtime bundle](#runtime-bundle), it is also the runtime inside every Container-kind image Chutes
 runs (imported by digest, built from a Dockerfile or uploaded with `chutes image upload`); chute
 images ([docs/chutes.md](docs/chutes.md)) run it from their own Python.
@@ -40,12 +40,30 @@ chutes ssh --profile vms --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
 chutes connect --iface chutes0 --down
 ```
 
-`auth login` prints a short code and the site's approval page; approve the code there while
-signed in to vms.chutes.ai. Run `trust save` when you review a deployment on the site, before you
+`chutes doctor` checks this computer first: Python, the platform, the verifier, the tunnel tools,
+the CLI session and whether the site answers. `auth login` prints a short code and the site's
+approval page; approve the code there while signed in to vms.chutes.ai. Run `trust save` when you review a deployment on the site, before you
 deploy it (the review shows its id): it checks what the site shows against the keys built into the
 client and writes the trust file `~/.chutes/trust/<job id>.json` once. `connect` verifies the
 machine against that file and brings up a WireGuard tunnel to the job; `ssh` does the same and
 opens a shell; `connect --down` removes the tunnel.
+
+### Scripts and agents
+
+Every command takes `--json`: standard output then carries one JSON result document, and a
+failure's error object (`code`, `message`, `retryable`, `http_status`, `exit_code`) is the last
+line of standard error. Exit codes name the kind of failure (3 not signed in, 5 not found, 10
+verification failed, 11 rate limited, 12 platform error, and more). No prompt waits when a flag
+gives its answer: `--yes` (or `CHUTES_VMS_YES=1`), `--passphrase-file`, `--phrase-file`,
+`--phrase-out`; without a terminal and without the flag, a command exits 2 at once. A rate-limited
+read is sent again after the site's `Retry-After`. [docs/agents.md](docs/agents.md) describes the
+contract, every code and the retries.
+
+```sh
+chutes doctor --json
+chutes volume list --json | jq -r '.items[].id'
+chutes volume delete VOLUME_ID --yes --json
+```
 
 [docs/chutes.md](docs/chutes.md) covers defining chutes (images, cords, node selectors) with this
 package.
@@ -118,9 +136,9 @@ bytes depend on zlib as [Runtime bundle](#runtime-bundle) describes.
 
 | Path | Contents |
 |---|---|
-| `chutes/` | The package: the CLI (`cli.py`), chute and image definitions (`chute/`, `image/`), commands and runtime (`entrypoint/`), the endpoint client (`endpoint/`) |
+| `chutes/` | The package: the CLI (`cli.py`, its contract for scripts in `cli_contract.py`), chute and image definitions (`chute/`, `image/`), commands and runtime (`entrypoint/`), the endpoint client (`endpoint/`) |
 | `chutes/entrypoint/runtime_bundle_pins.json` | The runtime bundle layer pin the client checks |
-| `docs/` | Guides: chutes, endpoints, owner VMs, release receipts |
+| `docs/` | Guides: scripts and agents, chutes, endpoints, owner VMs, release receipts |
 | `examples/` | Example chutes |
 | `runtime-bundle/` | The runtime bundle recipe and its lock |
 | `scripts/` | The reproducible wheel build and the no-skip check of the test run |

@@ -108,7 +108,8 @@ Without `--json` the exit codes are the same and the message goes to standard er
 command did not start it exits 125, whatever the reason; the error object's `code` names it and
 `details.exit_code` holds the code above it would have had (10 for a failed verification, 3 for a
 missing key, 6 for a stopped container). 126 and 127 come from the container's shell (not
-executable, not found).
+executable or a `--workdir` it cannot enter, not found). With `--timeout` it exits 124 once the
+command has run that long (`"timed_out": true`).
 
 ## Error codes
 
@@ -255,7 +256,10 @@ did not before:
   and so does `--fresh`. Sessions are kept in `~/.chutes/sessions` (`CHUTES_SESSION_DIR`), files
   mode 0600 in directories mode 0700.
 - `exec` runs the arguments as given (no shell; use `sh -c '...'`), with standard input closed
-  unless `-i`, and `-t` for a terminal. `cp` copies as `docker cp` does (into an existing
+  unless `-i`, and `-t` for a terminal. `--workdir DIR` and `--env NAME=VALUE` (repeated) run it
+  through `sh` in the container. `--timeout` (seconds, or `90s`, `10m`, `1h`) stops ssh once the
+  command has run that long: the exit is 124, `--json` keeps the output so far, and the command may
+  still run in the container. `cp` copies as `docker cp` does (into an existing
   directory, else under the name given; never merging into an existing directory on this
   computer, and taking only the entry asked for); `DST` `-` writes the tar to standard output. It
   needs `sh` and `tar` in the container. `logs` reads the container's output from the log files

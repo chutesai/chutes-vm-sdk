@@ -14,8 +14,9 @@ session through (the container must have been launched with Easy connect).
 
 Exit codes: ``vms exec`` exits with the remote command's status. When the command did not start it
 exits 125, whatever the reason (verification, the tunnel, the key, the container's state); the
-error object (``--json``) names the reason and its usual exit code in ``details.exit_code``. The
-others use the command line's codes (``cli_contract``).
+error object (``--json``) names the reason and its usual exit code in ``details.exit_code``. With
+``--timeout`` it exits 124 once the command has run that long (``timed_out``). The others use the
+command line's codes (``cli_contract``).
 """
 
 from __future__ import annotations
@@ -43,6 +44,11 @@ from chutes.entrypoint.container_unlock import container_app
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile, with_connection_profile
 
 EXIT_NOT_STARTED = 125
+# `vms exec --timeout`: the command ran that long (as timeout(1) exits).
+EXIT_TIMED_OUT = 124
+# How long the output of a command ended by --timeout is still read once ssh is stopped.
+DRAIN_SECONDS = 5
+ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 GATEWAY = "ssh.chutes.ai"
 GATEWAY_USER = "gw"
 # Chutes' SSH gateway's host key, as vms.chutes.ai names it (Easy connect, GET /api/compute/easy-connect).
@@ -99,6 +105,14 @@ emit() {
 }
 if [ "$tail_lines" = all ]; then emit; else emit | tail -n "$tail_lines"; fi
 if [ "$follow" = 1 ]; then exec tail -c "+$((size + 1))" -F "$cur" 2>/dev/null; fi
+"""
+# Exec with --workdir or --env: the NAME=VALUE words before `--` exported, in directory $1 when it
+# is not empty, then the command after `--`, run as given.
+EXEC_SCRIPT = r"""d=$1; shift
+while [ "$#" -gt 0 ] && [ "$1" != -- ]; do export "$1" || exit 126; shift; done
+[ "$#" -gt 0 ] && shift
+if [ -n "$d" ]; then cd -- "$d" || exit 126; fi
+exec "$@"
 """
 
 
@@ -492,31 +506,66 @@ def gateway_argv(profile: str, container_id: str, remote: Optional[str], *, iden
 # --- running a remote command -------------------------------------------------------------------------
 
 
-def _capture(process, limit: int = MAX_CAPTURE) -> tuple:
-    """Read a process's standard output and error to their ends (each kept up to ``limit`` bytes)."""
+def _capture(process, limit: int = MAX_CAPTURE, timeout: Optional[float] = None) -> tuple:
+    """Read a process's standard output and error to their ends (each kept up to ``limit`` bytes):
+    ``((stdout, cut), (stderr, cut), timed_out)``. With ``timeout`` the process is killed once it
+    has run that long, and what it wrote by then is kept."""
     import threading
 
-    store = {}
+    names = ("stdout", "stderr")
+    kept = {name: [] for name in names}
+    totals = dict.fromkeys(names, 0)
 
     def drain(name, stream):
-        kept, total = [], 0
+        read = getattr(stream, "read1", stream.read)
         while True:
-            chunk = stream.read(CHUNK)
+            chunk = read(CHUNK)
             if not chunk:
                 break
-            if total < limit:
-                kept.append(chunk[: limit - total])
-            total += len(chunk)
-        store[name] = (b"".join(kept), total > limit)
+            if totals[name] < limit:
+                kept[name].append(chunk[: limit - totals[name]])
+            totals[name] += len(chunk)
 
     threads = [threading.Thread(target=drain, args=(name, getattr(process, name)), daemon=True)
-               for name in ("stdout", "stderr")]
+               for name in names]
     for thread in threads:
         thread.start()
+    timed_out = False
+    if timeout is None:
+        process.wait()
+    else:
+        try:
+            process.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            timed_out = True
+            with contextlib.suppress(OSError):
+                process.kill()
+            process.wait()
     for thread in threads:
-        thread.join()
-    process.wait()
-    return store["stdout"], store["stderr"]
+        # Once ssh is gone its pipes close; a pipe something else still holds is read no longer.
+        thread.join(None if not timed_out else DRAIN_SECONDS)
+    return (
+        *((b"".join(kept[name]), totals[name] > limit) for name in names),
+        timed_out,
+    )
+
+
+def _exec_remote(command: List[str], workdir: Optional[str], env: Optional[List[str]]) -> str:
+    """The remote command line of ``vms exec``: the arguments as given, or with ``--workdir`` or
+    ``--env`` through ``sh`` in the container (:data:`EXEC_SCRIPT`)."""
+    if workdir is None and not env:
+        return shlex.join(command)
+    if workdir is not None and (not workdir or "\0" in workdir):
+        raise cli_contract.InputError("--workdir names a directory in the container.")
+    assignments = []
+    for item in env or ():
+        name, separator, value = item.partition("=")
+        if not separator or ENV_NAME.fullmatch(name) is None or "\0" in value:
+            raise cli_contract.InputError(
+                "--env takes NAME=VALUE: a name of letters, digits and _ (not starting with a digit)."
+            )
+        assignments.append(f"{name}={value}")
+    return _remote(EXEC_SCRIPT, workdir or "", *assignments, "--", *command)
 
 
 def _not_started(exc: BaseException) -> cli_contract.CliError:
@@ -540,11 +589,23 @@ def exec_command(
     identity: Optional[str] = typer.Option(None, "--identity", help=IDENTITY_HELP),
     fresh: bool = typer.Option(False, "--fresh", help=FRESH_HELP),
     details: bool = typer.Option(False, "--details", help="Show the verification's checks when it runs."),
+    workdir: Optional[str] = typer.Option(
+        None, "--workdir", "-w", help="Run it in this directory in the container (needs sh there)."
+    ),
+    env: Optional[List[str]] = typer.Option(
+        None, "--env", "-e", metavar="NAME=VALUE",
+        help="Set an environment variable for it (repeat; needs sh in the container).",
+    ),
+    timeout: Optional[str] = typer.Option(
+        None, "--timeout",
+        help="Stop waiting after this long (seconds, or 90s, 10m, 1h): ssh is stopped, the exit is 124 and "
+        "the command may still run in the container.",
+    ),
 ):
     """Run a command in a running container and exit with its status (alias: vms exec). Its
-    output passes through unchanged; with --json the result holds exit_code, stdout, stderr and
-    duration_ms. The arguments run as given (no shell: use sh -c '...' for one). Exit 125: the
-    command did not start (the error says why)."""
+    output passes through unchanged; with --json the result holds exit_code, stdout, stderr,
+    duration_ms and timed_out. The arguments run as given (no shell: use sh -c '...' for one).
+    Exit 125: the command did not start (the error says why); 124: --timeout ended the wait."""
     json_mode = cli_contract.json_mode()
     try:
         if via not in ("client", "gateway"):
@@ -553,8 +614,9 @@ def exec_command(
             raise cli_contract.InputError("--json captures the output: it does not take -t or -i.")
         if not command:
             raise cli_contract.InputError("Name the command: vms exec ID -- COMMAND [ARG]...")
+        seconds = None if timeout is None else vms_containers.duration(timeout)
         site = required_profile(profile)
-        remote = shlex.join(command)
+        remote = _exec_remote(command, workdir, env)
         stack = contextlib.ExitStack()
         with stack:
             if via == "gateway":
@@ -567,15 +629,28 @@ def exec_command(
                 argv = vms_tunnel.ssh_argv(target.session, target.paths, remote, tty=tty, stdin=interactive)
                 summary = {**target.summary, "via": "client"}
             started = time.monotonic()
+            timed_out = False
             if json_mode:
                 process = vms_tunnel.popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
-                (out, out_cut), (err, err_cut) = _capture(process)
+                (out, out_cut), (err, err_cut), timed_out = _capture(process, timeout=seconds)
                 code = process.returncode
             else:
-                code = vms_tunnel.run(argv, **({} if interactive else {"stdin": subprocess.DEVNULL})).returncode
+                options = {} if interactive else {"stdin": subprocess.DEVNULL}
+                if seconds is not None:
+                    options["timeout"] = seconds
+                try:
+                    code = vms_tunnel.run(argv, **options).returncode
+                except subprocess.TimeoutExpired:
+                    timed_out = True
                 out = err = None
             duration = int((time.monotonic() - started) * 1000)
-            if code == 255 and (target is None or _tunnel_lost(target)):
+            if timed_out:
+                code = EXIT_TIMED_OUT
+                _echo(
+                    f"vms exec: the command ran for {seconds}s: ssh was stopped (exit {EXIT_TIMED_OUT}); "
+                    "it may still run in the container."
+                )
+            elif code == 255 and (target is None or _tunnel_lost(target)):
                 if target is not None:
                     _drop(target)
                 raise vms_tunnel.unavailable(
@@ -594,6 +669,7 @@ def exec_command(
     result = {
         "exit_code": code,
         "duration_ms": duration,
+        "timed_out": timed_out,
         "container": container_id,
         **summary,
     }

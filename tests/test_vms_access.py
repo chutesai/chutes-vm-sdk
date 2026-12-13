@@ -163,8 +163,90 @@ def test_exec_json_result(world, monkeypatch):
     assert document["kind"] == "exec" and document["id"] == CONTAINER and document["ok"] is False
     assert document["exit_code"] == 3 and document["stdout"] == "out\n" and document["stderr"] == "err\n"
     assert document["verified"] is True and document["session"] == "new" and document["via"] == "client"
-    assert isinstance(document["duration_ms"], int)
+    assert isinstance(document["duration_ms"], int) and document["timed_out"] is False
     assert seen[0]["stdin"] is vms_access.subprocess.DEVNULL
+
+
+def test_exec_workdir_and_env_run_the_command_through_sh(world):
+    outcome = _invoke("exec", "-w", "/srv/app", "-e", "A=1 2", "--env", "B=x=y", CONTAINER, "--", "ls", "-la")
+    assert outcome.exit_code == 0, outcome.output
+    argv, _ = world.ran[0]
+    assert shlex.split(argv[-1]) == [
+        "sh", "-c", vms_access.EXEC_SCRIPT, "vms", "/srv/app", "A=1 2", "B=x=y", "--", "ls", "-la",
+    ]
+    assert _invoke("exec", "-e", "C=3", CONTAINER, "--", "env").exit_code == 0
+    assert shlex.split(world.ran[1][0][-1])[4:] == ["", "C=3", "--", "env"]
+
+
+@pytest.mark.parametrize("option", [["-e", "1A=x"], ["-e", "A-B=x"], ["-e", "NOVALUE"], ["-w", ""],
+                                    ["--timeout", "soon"], ["--timeout", "0"]])
+def test_exec_refuses_a_bad_option_before_anything_runs(world, option):
+    outcome = _invoke("exec", "--json", *option, CONTAINER, "--", "true")
+    assert outcome.exit_code == 125, outcome.output
+    assert _error(outcome)["details"]["exit_code"] == cli_contract.EXIT_USAGE
+    assert world.ran == [] and world.established == []
+
+
+def test_the_exec_script_runs_in_the_directory_with_the_variables(tmp_path):
+    import subprocess
+
+    (tmp_path / "work").mkdir()
+
+    def run(directory, *words):
+        return subprocess.run(["sh", "-c", vms_access.EXEC_SCRIPT, "vms", directory, *words], cwd=tmp_path,
+                              capture_output=True, text=True, check=False)
+
+    ran = run(str(tmp_path / "work"), "A=two words", "B=x=y", "--", "sh", "-c", 'pwd; printf "%s|%s" "$A" "$B"')
+    assert ran.returncode == 0, ran.stderr
+    assert ran.stdout == f"{tmp_path / 'work'}\ntwo words|x=y"
+    assert run("", "--", "sh", "-c", "pwd").stdout.strip() == str(tmp_path)
+    assert run(str(tmp_path / "missing"), "--", "true").returncode == 126
+    assert run("", "--", "no-such-command-here").returncode == 127
+    assert run("", "--", "sh", "-c", "exit 7").returncode == 7
+
+
+class _Hanging:
+    """ssh that runs until it is killed, having written some output."""
+
+    def __init__(self):
+        self.stdout, self.stderr = io.BytesIO(b"partial"), io.BytesIO(b"")
+        self.returncode, self.killed, self.waits = None, False, []
+
+    def wait(self, timeout=None):
+        self.waits.append(timeout)
+        if not self.killed and timeout is not None:
+            raise vms_access.subprocess.TimeoutExpired("ssh", timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed, self.returncode = True, -9
+
+
+def test_exec_timeout_with_json_keeps_the_output_so_far(world, monkeypatch):
+    process = _Hanging()
+    monkeypatch.setattr(vms_tunnel, "popen", lambda argv, **kwargs: process)
+    outcome = _invoke("exec", "--json", "--timeout", "90s", CONTAINER, "--", "sleep", "1000")
+    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT, outcome.output
+    document = json.loads(outcome.stdout)
+    assert document["timed_out"] is True and document["exit_code"] == 124 and document["ok"] is False
+    assert document["stdout"] == "partial" and process.killed and process.waits[0] == 90
+    assert "may still run in the container" in outcome.stderr
+
+
+def test_exec_timeout_without_json(world, monkeypatch):
+    seen = []
+
+    def run(argv, **kwargs):
+        seen.append(kwargs)
+        if "timeout" in kwargs:
+            raise vms_access.subprocess.TimeoutExpired(argv, kwargs["timeout"])
+        return SimpleNamespace(returncode=0)
+
+    monkeypatch.setattr(vms_tunnel, "run", run)
+    outcome = _invoke("exec", "--timeout", "2m", CONTAINER, "--", "sleep", "1000")
+    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT and seen[0]["timeout"] == 120
+    assert "may still run in the container" in outcome.stderr
+    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0 and "timeout" not in seen[1]
 
 
 def test_exec_interactive_passes_standard_input(world):

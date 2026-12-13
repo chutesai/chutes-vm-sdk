@@ -96,6 +96,9 @@ When the `vms` MCP server is connected (`claude mcp add vms -- vms mcp`, or
 `codex mcp add vms -- vms mcp`), its tools (`offers`, `container_create`, `container_list`,
 `container_verify`, `container_delete`, ...) answer the same JSON as `--json`. Tools that stop or
 delete take `confirm: true`: set it only for what you made in this task, or once the user agrees.
+In a running container, `container_exec` runs a command (`argv`, no shell; it answers `exit_code`,
+`stdout`, `stderr`), `container_logs` reads its output and `container_cp` copies files to or from
+it (absolute paths), as `vms exec`, `vms logs` and `vms cp` do.
 
 ## More
 

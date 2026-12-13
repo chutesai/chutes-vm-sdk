@@ -10,6 +10,9 @@ server: the key and the checks stay on this computer.
 
 - Tools that stop or delete something take ``confirm``: without ``confirm: true`` nothing is sent and
   the answer is ``confirmation_required`` (exit 2).
+- ``container_exec``, ``container_logs`` and ``container_cp`` reach a running container over the
+  session the client verified (``vms_access``). Their time and output are bounded, and
+  ``container_cp`` takes absolute paths only and refuses this client's own files.
 - Every tool carries MCP annotations (read-only, destructive, idempotent, open world), which the
   agent's client uses for its approval prompts.
 - Key scopes and budgets are the site's: its refusal is the answer (``key_scope_missing``,
@@ -51,7 +54,10 @@ the user); 7 the balance is too low (ask the user to add credits); 8 a wait time
 resource still exists; 9 no capacity for that choice; 10 verification failed: stop and report, \
 never retry; 12 a platform error: retry with the same idempotency_key. Pass idempotency_key on \
 creates and a ttl, and delete what you create when you are done. Tools that stop or delete take \
-confirm: set it to true only after the user agrees. The docs tool reads the documentation offline.\
+confirm: set it to true only after the user agrees. container_exec, container_logs and \
+container_cp reach a running container over a session verified here; container_exec answers the \
+command's own exit_code (124 when its timeout ended it). The docs tool reads the documentation \
+offline.\
 """
 
 # MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
@@ -61,7 +67,21 @@ KINDS = {
     "create": {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": False, "open_world_hint": True},
     "change": {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": True},
     "destroy": {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
+    # A command in a container (it may change anything there) and a copy (it replaces what is there).
+    "run": {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": False, "open_world_hint": True},
+    "copy": {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
 }
+
+# container_exec and container_logs: their bounds.
+MAX_EXEC_SECONDS = 3600
+DEFAULT_OUTPUT_BYTES = 32 * 1024
+MAX_OUTPUT_BYTES = 1024 * 1024
+# The client's own directories (keys, sessions, trust files) and ~/.ssh: container_cp copies
+# nothing out of or into them. The variables move them.
+PRIVATE_DIRECTORY_VARIABLES = (
+    "CHUTES_PROFILE_DIR", "CHUTES_TRUST_DIR", "CHUTES_SESSION_DIR", "CHUTES_OWNER_VM_DIR",
+    "CHUTES_ENDPOINTS_DIR", "CHUTES_SEALED_SECRETS_DIR",
+)
 
 # Secrets no answer may carry: vms API keys, endpoint keys, CLI session tokens, Chutes API keys,
 # and PEM private keys.
@@ -123,6 +143,80 @@ def answer_document(command: str, function, /, *args, **kwargs) -> tuple:
     secrets redacted."""
     code, document = cli_contract.capture(command, function, *args, **kwargs)
     return code, redact(document)
+
+
+def cut(document: dict, field: str, flag: str, limit: int, *, keep_end: bool = False) -> dict:
+    """``document`` with its text ``field`` cut to ``limit`` bytes of UTF-8 (its start, or its end
+    with ``keep_end``), and ``flag`` true when it was cut."""
+    text = document.get(field)
+    if isinstance(text, str):
+        data = text.encode("utf-8")
+        if len(data) > limit:
+            kept = data[-limit:] if keep_end else data[:limit]
+            document[field] = kept.decode("utf-8", "ignore")
+            document[flag] = True
+    return document
+
+
+def private_directories() -> list:
+    """The directories :func:`copy_sides` refuses, resolved: ``~/.chutes``, ``~/.ssh`` and those the
+    client's variables name."""
+    home = Path.home()
+    folders = [home / ".chutes", home / ".ssh"]
+    folders += [Path(os.environ[name]).expanduser() for name in PRIVATE_DIRECTORY_VARIABLES if os.environ.get(name)]
+    return [Path(os.path.realpath(folder)) for folder in folders]
+
+
+def _inside(path: Path, folder: Path) -> bool:
+    return path == folder or folder in path.parents
+
+
+def _refused_path(path, why: str):
+    return cli_contract.CliError(
+        "path_refused", f"{cli_contract._inert(path)}: {why}", exit_code=cli_contract.EXIT_USAGE,
+        hint="Name another path; vms cp copies any path you choose.",
+    )
+
+
+def copy_sides(container_id: str, direction: str, local_path: str, container_path: str, overwrite: bool) -> tuple:
+    """``(SRC, DST)`` of ``vms cp`` for container_cp, refusing what would land somewhere else than
+    named: both paths absolute (``~`` is the home directory here) and without ``..`` or control
+    characters, local_path not a symbolic link, nothing out of or into :func:`private_directories`,
+    and a download replaces an existing local path only with ``overwrite``."""
+    identifier = entry("vms_containers").canonical(container_id)
+    if identifier is None:
+        raise cli_contract.InputError("id is a container id (container_list names them).")
+    for name, value in (("local_path", local_path), ("container_path", container_path)):
+        if not value or any(ord(char) < 32 or ord(char) == 127 for char in value):
+            raise cli_contract.InputError(f"{name} is a path without control characters.")
+        if ".." in value.replace("\\", "/").split("/"):
+            raise cli_contract.InputError(f"{name} may not contain '..': name the path itself.")
+    if not container_path.startswith("/"):
+        raise cli_contract.InputError("container_path is an absolute path in the container (it starts with /).")
+    local = Path(local_path).expanduser()
+    if not local.is_absolute():
+        raise cli_contract.InputError("local_path is an absolute path on this computer (or starts with ~).")
+    if local.is_symlink():
+        raise _refused_path(local, "a symbolic link; name the file or directory it points to.")
+    private = private_directories()
+    remote = f"{identifier}:{container_path}"
+    if direction == "upload":
+        real = Path(os.path.realpath(local))
+        if any(_inside(real, folder) or _inside(folder, real) for folder in private):
+            raise _refused_path(local, "this client's own files and ~/.ssh are not copied.")
+        return str(local), remote
+    top = container_path.rstrip("/").rsplit("/", 1)[-1]
+    if top in ("", "."):
+        raise cli_contract.InputError("container_path names a file or directory, not /.")
+    final = local / top if local.is_dir() else local
+    if any(_inside(Path(os.path.realpath(final)), folder) for folder in private):
+        raise _refused_path(final, "nothing is written into this client's own files or ~/.ssh.")
+    if os.path.lexists(final) and not overwrite:
+        raise cli_contract.CliError(
+            "destination_exists", f"{cli_contract._inert(final)} exists on this computer.",
+            exit_code=cli_contract.EXIT_CONFLICT, hint="Set overwrite to true to replace a file there.",
+        )
+    return remote, str(local)
 
 
 def _unconfirmed(what: str):
@@ -215,10 +309,12 @@ def build_server(profile: Optional[str] = None):
 
         return register
 
-    def answer(command: str, function, /, *args, **kwargs):
-        code, document = answer_document(command, function, *args, **kwargs)
+    def reply(code: int, document: dict):
         text = json.dumps(document, ensure_ascii=False, separators=(",", ":"), default=cli_contract._jsonable)
         return CallToolResult(content=[TextContent(type="text", text=text)], is_error=code != cli_contract.EXIT_OK)
+
+    def answer(command: str, function, /, *args, **kwargs):
+        return reply(*answer_document(command, function, *args, **kwargs))
 
     def site() -> str:
         return entry("website_auth").required_profile(profile)
@@ -364,6 +460,89 @@ def build_server(profile: Optional[str] = None):
             "rm", call_command, entry("vms_containers").rm, container_ids=ids, profile=profile, label=labels, yes=True,
             timeout=timeout, idempotency_key=idempotency_key,
         )
+
+    # --- in a running container -------------------------------------------------------------
+
+    @tool(
+        "container_exec", "run",
+        "Run a command in a running container (vms exec --json) over a session verified on this computer. argv "
+        "runs as given, without a shell (use [\"sh\", \"-c\", \"...\"] for one), with standard input closed. "
+        "Answers exit_code (the command's status: ok is false unless it is 0), stdout and stderr (the start of "
+        "each, at most max_output_bytes; stdout_truncated or stderr_truncated when cut) and timed_out. When "
+        "timeout passes it answers exit 124 and the command may still run in the container. Exit 125: it did not "
+        "start (error.details.exit_code says why: 10 a failed verification, 6 not running).",
+    )
+    def container_exec(
+        id: ContainerId,  # noqa: A002
+        argv: Annotated[List[str], Field(description='The command and its arguments, e.g. ["uname", "-a"].')],
+        cwd: Annotated[Optional[str], Field(description="The directory to run it in, in the container (needs sh there).")] = None,
+        env: Annotated[
+            Optional[Dict[str, str]],
+            Field(description="Environment variables for it, NAME: value (needs sh in the container). Not for secrets: the values are part of this conversation."),
+        ] = None,
+        timeout: Annotated[str, Field(description="Stop waiting after this long: seconds, or 90s, 10m, 1h (at most 1h).")] = "5m",
+        max_output_bytes: Annotated[
+            int, Field(ge=1024, le=MAX_OUTPUT_BYTES, description="At most this many bytes of stdout and of stderr each.")
+        ] = DEFAULT_OUTPUT_BYTES,
+    ):
+        def run():
+            access = entry("vms_access")
+            try:
+                seconds = entry("vms_containers").duration(timeout)
+                if seconds > MAX_EXEC_SECONDS:
+                    raise cli_contract.InputError("timeout is at most 1h.")
+            except cli_contract.InputError as exc:
+                raise access._not_started(exc) from None
+            return call_command(
+                access.exec_command, container_id=id, command=list(argv), profile=profile, workdir=cwd,
+                env=[f"{name}={value}" for name, value in env.items()] if env else None, timeout=str(seconds),
+            )
+
+        code, document = answer_document("exec", run)
+        cut(document, "stdout", "stdout_truncated", max_output_bytes)
+        return reply(code, cut(document, "stderr", "stderr_truncated", max_output_bytes))
+
+    @tool(
+        "container_logs", "read",
+        "A running container's output as its machine keeps it (vms logs --json), read once over a session "
+        "verified on this computer: its last tail lines, at most max_bytes bytes (the end; truncated when cut).",
+    )
+    def container_logs(
+        id: ContainerId,  # noqa: A002
+        tail: Annotated[int, Field(ge=1, le=10000, description="The last N lines.")] = 200,
+        max_bytes: Annotated[
+            int, Field(ge=1024, le=MAX_OUTPUT_BYTES, description="At most this many bytes, the last ones.")
+        ] = DEFAULT_OUTPUT_BYTES,
+    ):
+        code, document = answer_document(
+            "logs", call_command, entry("vms_access").logs_command, container_id=id, profile=profile, tail=tail,
+        )
+        return reply(code, cut(document, "text", "truncated", max_bytes, keep_end=True))
+
+    @tool(
+        "container_cp", "copy",
+        "Copy a file or directory between this computer and a running container (vms cp --json) over a session "
+        "verified on this computer, as docker cp does: into an existing directory it lands inside it, else it "
+        "takes the name given. upload: local_path into container_path (what is there is replaced); download: "
+        "container_path to local_path (an existing local path only with overwrite). Both paths absolute, "
+        "without '..'; local_path is not a symbolic link, nor in this client's own files (~/.chutes) or ~/.ssh. "
+        "Needs sh and tar in the container.",
+    )
+    def container_cp(
+        id: ContainerId,  # noqa: A002
+        direction: Annotated[
+            Literal["upload", "download"],
+            Field(description="upload: from this computer into the container; download: from the container to this computer."),
+        ],
+        local_path: Annotated[str, Field(description="An absolute path on this computer (~ for the home directory).")],
+        container_path: Annotated[str, Field(description="An absolute path in the container.")],
+        overwrite: Annotated[bool, Field(description="download: replace what is at local_path on this computer.")] = False,
+    ):
+        def copy():
+            source, destination = copy_sides(id, direction, local_path, container_path, overwrite)
+            return call_command(entry("vms_access").cp_command, source=source, destination=destination, profile=profile)
+
+        return answer("cp", copy)
 
     # --- owner VMs ---------------------------------------------------------------------------
 

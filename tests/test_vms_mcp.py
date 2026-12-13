@@ -2,14 +2,19 @@
 prints with ``--json`` (checked against the command itself, on the same mock of ``/api/v1``),
 stops and deletes need ``confirm``, the annotations mark what each tool does, no answer carries a
 secret, and the server speaks MCP on standard input and output, also with
-``CHUTES_VMS_OUTPUT=json`` set."""
+``CHUTES_VMS_OUTPUT=json`` set. The exec, logs and cp tools run over the same tunnel fakes as
+tests/test_vms_access.py: their time and output are bounded and their paths checked."""
 
 from __future__ import annotations
 
 import asyncio
+import io
 import json
 import os
+import shlex
+import subprocess
 import sys
+import tarfile
 import uuid
 from pathlib import Path
 
@@ -17,7 +22,7 @@ import pytest
 from typer.testing import CliRunner
 
 from chutes import cli, cli_contract, vms_api
-from chutes.entrypoint import owner_trust, vms_containers, vms_mcp, vms_verify
+from chutes.entrypoint import owner_trust, vms_access, vms_containers, vms_mcp, vms_session, vms_tunnel, vms_verify
 from chutes.entrypoint import website_auth as auth
 from mcp import Client
 from vms_api_support import KEY, USER, ApiV1, Refusal, with_launch_options
@@ -26,12 +31,15 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 READ_TOOLS = {
     "whoami", "offers", "billing", "container_list", "container_get", "container_wait", "container_verify",
     "vm_list", "vm_get", "vm_wait", "volume_list", "volume_get", "image_list", "endpoint_list", "endpoint_get",
-    "endpoint_usage", "docs",
+    "endpoint_usage", "docs", "container_logs",
 }
+# Destructive without confirm: an agent runs commands in, and copies to, its own containers freely.
+ACCESS_TOOLS = {"container_exec", "container_cp"}
 DESTRUCTIVE_TOOLS = {
     "container_stop", "container_delete", "vm_stop", "vm_delete", "volume_delete", "image_delete", "endpoint_delete",
 }
 OTHER_TOOLS = {"container_create", "container_start", "vm_create", "volume_create", "image_import", "endpoint_call"}
+ALL_TOOLS = READ_TOOLS | ACCESS_TOOLS | DESTRUCTIVE_TOOLS | OTHER_TOOLS
 
 
 @pytest.fixture
@@ -111,19 +119,41 @@ def cli_document(*arguments):
     return outcome.exit_code, json.loads(outcome.stderr.splitlines()[-1])
 
 
+def cli_exec_document(*arguments):
+    """``vms exec --profile vms --json ARGUMENTS``: its document, on standard output also when the
+    remote command failed (the result with ``"ok": false``)."""
+    outcome = CliRunner().invoke(cli.app, ["exec", "--profile", "vms", "--json", *arguments])
+    lines = outcome.stdout.splitlines() or outcome.stderr.splitlines()
+    return outcome.exit_code, json.loads(lines[-1])
+
+
 def test_the_tools_their_annotations_and_confirm():
     listed = {tool.name: tool for tool in tools()}
-    assert set(listed) == READ_TOOLS | DESTRUCTIVE_TOOLS | OTHER_TOOLS
+    assert set(listed) == ALL_TOOLS
     for name, tool in listed.items():
         hints = tool.annotations
         assert tool.description, name
         assert hints.read_only_hint is (name in READ_TOOLS), name
-        assert hints.destructive_hint is (name in DESTRUCTIVE_TOOLS), name
+        assert hints.destructive_hint is (name in DESTRUCTIVE_TOOLS | ACCESS_TOOLS), name
         assert hints.open_world_hint is (name != "docs"), name
         properties = tool.input_schema["properties"]
         assert ("confirm" in properties) is (name in DESTRUCTIVE_TOOLS), name
         if "confirm" in properties:
             assert properties["confirm"]["default"] is False
+    # A command may change anything in the container; a copy again gives the same result.
+    assert listed["container_exec"].annotations.idempotent_hint is False
+    assert listed["container_cp"].annotations.idempotent_hint is True
+    assert listed["container_logs"].annotations.idempotent_hint is True
+    run = listed["container_exec"].input_schema
+    assert set(run["required"]) == {"id", "argv"} and {"cwd", "env", "timeout", "max_output_bytes"} <= set(run["properties"])
+    assert run["properties"]["timeout"]["default"] == "5m"
+    assert run["properties"]["max_output_bytes"]["maximum"] == vms_mcp.MAX_OUTPUT_BYTES
+    logs = listed["container_logs"].input_schema["properties"]
+    assert "follow" not in logs and logs["tail"]["maximum"] == 10000
+    assert logs["max_bytes"]["maximum"] == vms_mcp.MAX_OUTPUT_BYTES
+    copy = listed["container_cp"].input_schema
+    assert set(copy["required"]) == {"id", "direction", "local_path", "container_path"}
+    assert copy["properties"]["overwrite"]["default"] is False
     # No secret goes in as a value: passphrases and endpoint keys are files.
     create = listed["vm_create"].input_schema
     assert {"backup_dir", "passphrase_file"} <= set(create["required"])
@@ -243,7 +273,7 @@ def _stdio_session(tmp_path, *arguments, extra_env=None):
 def test_vms_mcp_speaks_mcp_on_standard_input_and_output(tmp_path, output):
     extra = {cli_contract.JSON_ENV: output} if output else {}
     names, info, docs, whoami = _stdio_session(tmp_path, "--profile", "vms", extra_env=extra)
-    assert names == READ_TOOLS | DESTRUCTIVE_TOOLS | OTHER_TOOLS
+    assert names == ALL_TOOLS
     assert info.name == "vms"
     page = json.loads(docs.content[0].text)
     assert docs.is_error is False and page["markdown"].startswith("---\nname: vms\n")
@@ -289,3 +319,261 @@ def test_the_server_starts_without_importing_the_commands():
 def test_vms_mcp_help_is_the_command_lines():
     outcome = CliRunner().invoke(cli.app, ["mcp", "--help"])
     assert outcome.exit_code == 0 and "Usage:" in outcome.output and "--profile" in outcome.output
+
+
+# --- exec, logs and cp ------------------------------------------------------------------------------
+
+
+class Process:
+    """ssh, faked: its output, its status and what it was sent; with ``hang`` it runs until killed."""
+
+    def __init__(self, stdout=b"", stderr=b"", code=0, hang=False):
+        self.stdout, self.stderr = io.BytesIO(stdout), io.BytesIO(stderr)
+        self.returncode, self.hang, self.killed = code, hang, False
+        self.sent = io.BytesIO()
+        self.stdin = self
+
+    def write(self, data):
+        return self.sent.write(data)
+
+    def flush(self):
+        pass
+
+    def close(self):
+        pass
+
+    def wait(self, timeout=None):
+        if self.hang and not self.killed and timeout is not None:
+            raise subprocess.TimeoutExpired("ssh", timeout)
+        return self.returncode
+
+    def kill(self):
+        self.killed, self.returncode = True, -9
+
+
+class Tunnel:
+    """The verification and ssh of ``vms exec``, ``cp`` and ``logs``, faked as tests/test_vms_access.py
+    fakes them (each has its own suite there); records what ran."""
+
+    def __init__(self, monkeypatch):
+        self.established, self.ran, self.processes = [], [], []
+        self.stdout, self.stderr, self.code, self.hang = b"", b"", 0, False
+        # Every call verifies (no cached session), so the CLI's answers and the tools' compare.
+        monkeypatch.setenv(vms_session.TTL_ENV, "0")
+        monkeypatch.setattr(vms_access, "_bound_to_trust_file", lambda *args: None)
+        monkeypatch.setattr(vms_access, "_identity_public", lambda profile, identity: "ssh-ed25519 AAAAprofile")
+        monkeypatch.setattr(vms_tunnel, "ssh_path", lambda: "/usr/bin/ssh")
+        monkeypatch.setattr(vms_tunnel, "start_master", lambda session, paths, persist: None)
+        monkeypatch.setattr(vms_tunnel, "master_alive", lambda session, paths: True)
+        monkeypatch.setattr(vms_tunnel, "stop_master", lambda session, paths: None)
+        monkeypatch.setattr(vms_access, "establish", self.establish)
+        monkeypatch.setattr(vms_tunnel, "popen", self.popen)
+
+    def establish(self, job, **kwargs):
+        self.established.append(job)
+        return {
+            "job_id": job, "server_id": "chute-1", "instance_id": "inst-1", "token_exp": None,
+            "wg": {"private_key": "a" * 43 + "=", "server_pubkey": "c" * 43 + "=", "endpoint_host": "203.0.113.10",
+                   "endpoint_port": 51820, "overlay_client_ip": "10.66.0.2", "overlay_server_ip": "10.66.0.1",
+                   "overlay_cidr": "10.66.0.0/24"},
+            "ssh": {"port": 2202, "user": "chutes", "identity": "/keys/id",
+                    "host_keys": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"]},
+            "verification": {"verified": True, "tee": "tdx", "trust": "Your trust file saved at review",
+                             "runtime_statement": True, "attested_tls_spki_sha256": "b" * 64},
+        }
+
+    def popen(self, argv, **kwargs):
+        self.ran.append((argv, kwargs))
+        process = Process(self.stdout, self.stderr, self.code, self.hang)
+        self.processes.append(process)
+        return process
+
+    def remote(self, index=-1):
+        return shlex.split(self.ran[index][0][-1])
+
+
+@pytest.fixture
+def tunnel(api, saved, monkeypatch):
+    return Tunnel(monkeypatch)
+
+
+def _running(api):
+    """A container made through the tools, running and verified, with its trust file here."""
+    api.document = with_launch_options(api.document)
+    is_error, created = call("container_create", {"image": "ubuntu-24.04"})
+    assert is_error is False and created["phase"] == "running"
+    return created["id"]
+
+
+def _steady(document):
+    """A document without what differs between two runs: the time a run took and when it verified."""
+    return {key: value for key, value in document.items() if key not in ("duration_ms", "verified_at")}
+
+
+def test_exec_answers_what_vms_exec_json_prints(api, tunnel):
+    container = _running(api)
+    tunnel.stdout, tunnel.stderr, tunnel.code = b"hello\n", b"note\n", 3
+    arguments = {"id": container, "argv": ["sh", "-c", "echo hello; exit 3"], "cwd": "/srv/app",
+                 "env": {"GREETING": "hi there", "EQ": "a=b"}, "timeout": "90s"}
+    is_error, answer = call("container_exec", arguments)
+    code, expected = cli_exec_document(
+        "-w", "/srv/app", "-e", "GREETING=hi there", "-e", "EQ=a=b", "--timeout", "90", container,
+        "--", "sh", "-c", "echo hello; exit 3",
+    )
+    assert code == 3 and (is_error, _steady(answer)) == (True, _steady(expected))
+    assert answer["ok"] is False and answer["command"] == "exec" and answer["exit_code"] == 3
+    assert answer["stdout"] == "hello\n" and answer["stderr"] == "note\n" and answer["timed_out"] is False
+    assert answer["verified"] is True and answer["via"] == "client" and answer["session"] == "new"
+    # The same remote command both ways: the arguments through sh, in the directory, with the variables.
+    assert tunnel.remote(0) == tunnel.remote(1) == [
+        "sh", "-c", vms_access.EXEC_SCRIPT, "vms", "/srv/app", "GREETING=hi there", "EQ=a=b", "--",
+        "sh", "-c", "echo hello; exit 3",
+    ]
+    assert tunnel.ran[0][1]["stdin"] is subprocess.DEVNULL and tunnel.ran[0][1]["stdout"] is subprocess.PIPE
+    tunnel.code = 0
+    is_error, answer = call("container_exec", {"id": container, "argv": ["uname", "-a"]})
+    assert is_error is False and answer["ok"] is True and answer["exit_code"] == 0
+    assert tunnel.remote() == ["uname", "-a"]
+
+
+def test_exec_stops_waiting_at_its_timeout(api, tunnel):
+    container = _running(api)
+    tunnel.stdout, tunnel.hang = b"partial output", True
+    is_error, answer = call("container_exec", {"id": container, "argv": ["sleep", "100"], "timeout": "2"})
+    assert is_error is True and answer["ok"] is False
+    assert answer["exit_code"] == vms_access.EXIT_TIMED_OUT and answer["timed_out"] is True
+    assert answer["stdout"] == "partial output" and tunnel.processes[-1].killed
+
+
+@pytest.mark.parametrize(
+    "arguments",
+    [{"timeout": "2h"}, {"timeout": "soon"}, {"env": {"1NAME": "x"}}, {"env": {"A-B": "x"}}, {"argv": []}],
+    ids=["over an hour", "not a duration", "a name starting with a digit", "a name with -", "no command"],
+)
+def test_exec_refuses_a_bad_argument_before_anything_runs(api, tunnel, arguments):
+    container = _running(api)
+    is_error, answer = call("container_exec", {"id": container, "argv": ["true"], **arguments})
+    assert is_error is True and answer["error"]["exit_code"] == vms_access.EXIT_NOT_STARTED
+    assert answer["error"]["details"]["exit_code"] == cli_contract.EXIT_USAGE
+    assert tunnel.ran == [] and tunnel.established == []
+
+
+def test_exec_output_is_cut_to_its_bound_and_carries_no_secret(api, tunnel):
+    container = _running(api)
+    tunnel.stdout = ("é" * 1000 + f" {KEY}").encode()
+    tunnel.stderr = b"e" * 5000
+    is_error, answer = call("container_exec", {"id": container, "argv": ["cat", "f"], "max_output_bytes": 1024})
+    assert is_error is False
+    assert len(answer["stderr"].encode()) == 1024 and answer["stderr_truncated"] is True
+    # The start is kept, never half a character.
+    assert answer["stdout"] == "é" * 512 and answer["stdout_truncated"] is True
+    tunnel.stdout = f"key {KEY}".encode()
+    _, answer = call("container_exec", {"id": container, "argv": ["cat", "f"]})
+    assert answer["stdout"] == "key [redacted]" and answer["stdout_truncated"] is False
+
+
+def test_logs_answer_what_vms_logs_json_prints(api, tunnel):
+    container = _running(api)
+    tunnel.stdout = b"line one\nline two\n"
+    is_error, answer = call("container_logs", {"id": container, "tail": 50})
+    code, expected = cli_document("logs", container, "--tail", "50")
+    assert code == 0 and (is_error, _steady(answer)) == (False, _steady(expected))
+    assert answer["kind"] == "container_logs" and answer["text"] == "line one\nline two\n"
+    # Read once, its last 50 lines: never --follow.
+    assert tunnel.remote(0)[3:] == tunnel.remote(1)[3:] == ["vms", vms_access.LOG_DIRECTORY, "50", "0"]
+    tunnel.stdout = b"a" * 3000 + b"THE END"
+    _, answer = call("container_logs", {"id": container, "max_bytes": 1024})
+    assert answer["text"].endswith("THE END") and len(answer["text"]) == 1024 and answer["truncated"] is True
+    assert tunnel.remote()[5] == "200"
+
+
+def test_cp_answers_what_vms_cp_json_prints(api, tunnel, tmp_path):
+    container = _running(api)
+    source = tmp_path / "work" / "project"
+    (source / "sub").mkdir(parents=True)
+    (source / "sub" / "a.txt").write_text("hello")
+    is_error, answer = call("container_cp", {"id": container, "direction": "upload", "local_path": str(source),
+                                             "container_path": "/srv/app"})
+    code, expected = cli_document("cp", str(source), f"{container}:/srv/app")
+    assert code == 0 and (is_error, _steady(answer)) == (False, _steady(expected))
+    assert answer["direction"] == "upload" and answer["bytes"] > 0
+    assert tunnel.remote(0) == tunnel.remote(1) == ["sh", "-c", vms_access.UPLOAD_SCRIPT, "vms", "/srv/app", "project"]
+    with tarfile.open(fileobj=io.BytesIO(tunnel.processes[0].sent.getvalue())) as archive:
+        assert {member.name for member in archive.getmembers()} == {"project", "project/sub", "project/sub/a.txt"}
+
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
+        info = tarfile.TarInfo("./r.txt")
+        info.size = 6
+        archive.addfile(info, io.BytesIO(b"result"))
+    tunnel.stdout = raw.getvalue()
+    target = tmp_path / "work" / "r.txt"
+    is_error, answer = call("container_cp", {"id": container, "direction": "download", "local_path": str(target),
+                                             "container_path": "/work/r.txt"})
+    assert is_error is False and target.read_text() == "result"
+    target.unlink()
+    code, expected = cli_document("cp", f"{container}:/work/r.txt", str(target))
+    assert code == 0 and _steady(answer) == _steady(expected) and answer["direction"] == "download"
+
+
+def test_cp_replaces_a_local_file_only_with_overwrite(api, tunnel, tmp_path):
+    container = _running(api)
+    raw = io.BytesIO()
+    with tarfile.open(fileobj=raw, mode="w") as archive:
+        info = tarfile.TarInfo("./r.txt")
+        info.size = 3
+        archive.addfile(info, io.BytesIO(b"new"))
+    tunnel.stdout = raw.getvalue()
+    folder = tmp_path / "work"
+    folder.mkdir()
+    (folder / "r.txt").write_text("old")
+    for local in (folder / "r.txt", folder):
+        is_error, answer = call("container_cp", {"id": container, "direction": "download", "local_path": str(local),
+                                                 "container_path": "/work/r.txt"})
+        assert is_error is True and answer["error"]["code"] == "destination_exists"
+        assert answer["error"]["exit_code"] == cli_contract.EXIT_CONFLICT
+    assert tunnel.ran == [] and (folder / "r.txt").read_text() == "old"
+    is_error, answer = call("container_cp", {"id": container, "direction": "download", "local_path": str(folder),
+                                             "container_path": "/work/r.txt", "overwrite": True})
+    assert is_error is False and (folder / "r.txt").read_text() == "new"
+
+
+def test_cp_refuses_paths_that_would_land_elsewhere(api, tunnel, tmp_path, monkeypatch):
+    container = _running(api)
+    home = tmp_path / "home"
+    (home / ".chutes" / "profiles").mkdir(parents=True)
+    (home / ".chutes" / "profiles" / "vms.api-key.json").write_text("{}")
+    (home / "project").mkdir()
+    (home / "link").symlink_to(home / "project")
+    monkeypatch.setenv("HOME", str(home))
+    profiles = tmp_path / "profiles"
+    profiles.mkdir(exist_ok=True)
+
+    def refused(direction, local_path, container_path="/srv/x", container_id=container):
+        is_error, answer = call("container_cp", {"id": container_id, "direction": direction, "local_path": local_path,
+                                                 "container_path": container_path})
+        assert is_error is True and answer["ok"] is False, (direction, local_path, container_path)
+        return answer["error"]
+
+    for direction, local_path, container_path in (
+        ("upload", "project", "/srv/x"),
+        ("upload", str(home / "project" / ".." / ".chutes"), "/srv/x"),
+        ("download", str(home / "project"), "/srv/../etc/passwd"),
+        ("upload", str(home / "project"), "srv/x"),
+        ("upload", str(home / "project") + "\n", "/srv/x"),
+    ):
+        error = refused(direction, local_path, container_path)
+        assert error["code"] == "usage_error" and error["exit_code"] == cli_contract.EXIT_USAGE
+    assert refused("upload", str(home / "project"), container_id="not-a-uuid")["exit_code"] == cli_contract.EXIT_USAGE
+    for direction, local_path, container_path in (
+        ("upload", "~/.chutes/profiles/vms.api-key.json", "/srv/x"),
+        ("upload", str(home), "/srv/x"),
+        ("upload", str(home / "link"), "/srv/x"),
+        ("download", str(home), "/data/.ssh"),
+        ("download", str(home / ".chutes" / "profiles"), "/data/vms.api-key.json"),
+        ("download", str(profiles), "/data/x"),
+        ("upload", str(tmp_path / "trust"), "/srv/x"),
+    ):
+        error = refused(direction, local_path, container_path)
+        assert error["code"] == "path_refused" and error["exit_code"] == cli_contract.EXIT_USAGE, local_path
+    assert tunnel.ran == [] and tunnel.established == []

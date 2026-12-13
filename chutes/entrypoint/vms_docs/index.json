@@ -17,14 +17,14 @@
       "title": "MCP server, skill and offline docs",
       "file": "mcp.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/mcp.md",
-      "sha256": "00d197f07edb9e035b3918f51fb7dcd617d60f1e884ecd2bb7f1142fc04ae9af"
+      "sha256": "6cee9dffcd2681745c73fcfbcc37557c4ee566621b59e4e34bda056bc5b34723"
     },
     {
       "id": "skill",
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "82ad2eef915b0e6ab686c29c9fd8bcbe116900709409a80bd8056e203a3899cf"
+      "sha256": "6de3cdc16f3e3c8e55fefb8a4341ca8f20f77d25fb9bd01c0186880df2f290a1"
     },
     {
       "id": "start",

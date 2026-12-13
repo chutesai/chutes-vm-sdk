@@ -79,6 +79,9 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 | `container_stop` | `vms stop` | destructive, needs `confirm` |
 | `container_start` | `vms start` | changes |
 | `container_delete` | `vms rm` | destructive, needs `confirm` |
+| `container_exec` | `vms exec` | runs a command (destructive) |
+| `container_logs` | `vms logs` (without `--follow`) | read |
+| `container_cp` | `vms cp` | copies (destructive) |
 | `vm_create` | `vms vm create` | creates (billed) |
 | `vm_list`, `vm_get`, `vm_wait` | `vms vm list`, `vm get`, `vm wait` | read |
 | `vm_stop` | `vms vm stop` | destructive, needs `confirm` |
@@ -107,6 +110,35 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
   private key: any such field or string is replaced by `[redacted]`.
 - **Passphrases** (`vm_create`) and endpoint keys (`endpoint_call`) are read from files named in
   the arguments, never passed as values.
+
+### Commands, logs and files in a container
+
+`container_exec`, `container_logs` and `container_cp` reach a running container as `vms exec`,
+`vms logs` and `vms cp` do: over the client's own tunnel, after the machine is verified on your
+computer against the container's trust file, with one verified session serving the calls that
+follow for up to 10 minutes ([agents.md](agents.md#exec-cp-and-logs)). They need no `confirm`: an
+agent runs commands in its own containers freely. Their annotations mark `container_exec` and
+`container_cp` destructive, for the agent's approval prompts.
+
+- **`container_exec`** runs `argv` as given, without a shell (`["sh", "-c", "..."]` for one), with
+  standard input closed. `cwd` and `env` run it through `sh` in the container, as `vms exec
+  --workdir` and `--env` do; `env` is not for secrets, since its values are part of the
+  conversation. It answers `exit_code`, `stdout`, `stderr` and `timed_out`. `ok` is false unless
+  the command exits 0.
+- **Time:** `timeout` (default 5 minutes, at most 1 hour) stops the wait: the answer is exit 124
+  with `"timed_out": true` and the output so far, and the command may still run in the container.
+  Exit 125 means it did not start; `error.details.exit_code` says why (10 for a failed
+  verification, 6 for a container that is not running).
+- **Output:** `stdout` and `stderr` keep their first `max_output_bytes` each (default 32 KiB, at
+  most 1 MiB), with `stdout_truncated` or `stderr_truncated` when cut. `container_logs` reads the
+  log once (never `--follow`): the last `tail` lines (default 200, at most 10,000), at most
+  `max_bytes` (default 32 KiB, the end kept, `truncated` when cut).
+- **Paths:** `container_cp` copies between `local_path` on this computer and `container_path` in
+  the container (`direction` `upload` or `download`), as `docker cp` does. Both paths are absolute
+  (`~` is your home directory) and contain no `..`. `local_path` is not a symbolic link, and the
+  client's own directory (`~/.chutes`) and `~/.ssh` are neither copied nor written. A download
+  never replaces an existing local file without `overwrite: true`, and never merges into an
+  existing directory. An upload replaces what is at `container_path`.
 
 ## The skill
 

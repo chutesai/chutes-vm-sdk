@@ -1,0 +1,188 @@
+{
+ "cases": [
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Hotkey": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui",
+    "X-Bittensor-Nonce": "1797120000000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0xa245434adad5a24c11a56bdb721655876b07493f07b38b879ce36bc7586ace33180422d188952bafe66a4da56fff65052da157f35fdf6391dd1c8fc4a3dd3e83",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "get_whoami_sr25519",
+   "nonce": "1797120000000000000",
+   "payload": "btauth/1\nsr25519\nGET\n/api/v1/whoami\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120000000000000\n5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "sr25519",
+   "target": "/api/v1/whoami"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Crypto": "ed25519",
+    "X-Bittensor-Hotkey": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+    "X-Bittensor-Nonce": "1797120000000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x6e2e07a8fe2133f43f94961ad6521ed76087f19aa463f091d6b4f0c6fd86df2638c6158e7b5db4eb29c3b49fada9ba80efb6fe625cf2d39a23bebc239239b10b",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "get_whoami_ed25519",
+   "nonce": "1797120000000000000",
+   "payload": "btauth/1\ned25519\nGET\n/api/v1/whoami\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120000000000000\n5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "ed25519",
+   "target": "/api/v1/whoami"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Hotkey": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui",
+    "X-Bittensor-Nonce": "1797120000123456789",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x88a22c68495b1517cb6d9198a2143636e3b8f08e6baf01835210a7bdb162f807f9f2c0761c554c81573b5a183385ebe97b3f6d254ae6e4d2795c9c4ca2337787",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "get_query_sr25519",
+   "nonce": "1797120000123456789",
+   "payload": "btauth/1\nsr25519\nGET\n/api/v1/containers?label=team%3Dml&label=env%3Dprod\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120000123456789\n5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "sr25519",
+   "target": "/api/v1/containers?label=team%3Dml&label=env%3Dprod"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Crypto": "ed25519",
+    "X-Bittensor-Hotkey": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+    "X-Bittensor-Nonce": "1797120000123456789",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x11b1bb947531dc6099de8f7e0f893d8830e7767396124068830b4f47f874350e6e63c848c0096ab827759b8657d718b06e7834cad2ccda09b5833eec9caa6f00",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "get_query_ed25519",
+   "nonce": "1797120000123456789",
+   "payload": "btauth/1\ned25519\nGET\n/api/v1/containers?label=team%3Dml&label=env%3Dprod\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120000123456789\n5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "ed25519",
+   "target": "/api/v1/containers?label=team%3Dml&label=env%3Dprod"
+  },
+  {
+   "body_hex": "7b2274656d706c617465223a22707974686f6e222c22637075223a317d",
+   "body_sha256": "a2ceb0377be15cccd93798aa0bed189d7b4f1d03c97aeb118c3e4c04c7dbd0aa",
+   "headers": {
+    "X-Bittensor-Hotkey": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui",
+    "X-Bittensor-Nonce": "1797120001000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x20988dc17d48a1a1cd12162befd034313b38de99e262a76c92e462898830f5576900525c5c4a2f2216af2e5c5c8a729cca9da3fe0357ac47adc9ba3d1de7f889",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "POST",
+   "name": "post_json_sr25519",
+   "nonce": "1797120001000000000",
+   "payload": "btauth/1\nsr25519\nPOST\n/api/v1/containers/reviews\na2ceb0377be15cccd93798aa0bed189d7b4f1d03c97aeb118c3e4c04c7dbd0aa\n1797120001000000000\n5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "sr25519",
+   "target": "/api/v1/containers/reviews"
+  },
+  {
+   "body_hex": "7b2274656d706c617465223a22707974686f6e222c22637075223a317d",
+   "body_sha256": "a2ceb0377be15cccd93798aa0bed189d7b4f1d03c97aeb118c3e4c04c7dbd0aa",
+   "headers": {
+    "X-Bittensor-Crypto": "ed25519",
+    "X-Bittensor-Hotkey": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+    "X-Bittensor-Nonce": "1797120001000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0xbd905ed972bb996749727e97c9e68c86c99c04805d2880aeb78c6e56c9fbe3c9ae04d60b0868c7f19e114e04ca6feb88a1445eb092a151a9b75d59c8b6a78405",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "POST",
+   "name": "post_json_ed25519",
+   "nonce": "1797120001000000000",
+   "payload": "btauth/1\ned25519\nPOST\n/api/v1/containers/reviews\na2ceb0377be15cccd93798aa0bed189d7b4f1d03c97aeb118c3e4c04c7dbd0aa\n1797120001000000000\n5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "ed25519",
+   "target": "/api/v1/containers/reviews"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Hotkey": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui",
+    "X-Bittensor-Nonce": "1797120002000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x1cccb13ea362178c3ec4fc0a499d607144e17cf5d72c1daa6745415de23dec171b410a5b8351128cb3603642d0539ec44f3c63706c703168afa23cfb5b195f88",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "DELETE",
+   "name": "delete_empty_sr25519",
+   "nonce": "1797120002000000000",
+   "payload": "btauth/1\nsr25519\nDELETE\n/api/v1/ssh-keys/0123456789abcdef\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120002000000000\n5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "sr25519",
+   "target": "/api/v1/ssh-keys/0123456789abcdef"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Crypto": "ed25519",
+    "X-Bittensor-Hotkey": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+    "X-Bittensor-Nonce": "1797120002000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x48b0b37467576d328dae06c10ae24b1b1537dd437a45cdbc264842d7d9d5e20988f172274c306c51581e4e56a8b8241c18495c6e03098f8f42792c747eafee02",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "DELETE",
+   "name": "delete_empty_ed25519",
+   "nonce": "1797120002000000000",
+   "payload": "btauth/1\ned25519\nDELETE\n/api/v1/ssh-keys/0123456789abcdef\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120002000000000\n5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "ed25519",
+   "target": "/api/v1/ssh-keys/0123456789abcdef"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Hotkey": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui",
+    "X-Bittensor-Nonce": "1797120003000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x8c86c5e6d9a4093283f82244d607c459ac4c4ae36a18d1d0d872166a0c59890666105bec2342bfcf09dabf8ef176271e65a6113314875f58485d5a6a78fe9e85",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "sandbox_read_sr25519",
+   "nonce": "1797120003000000000",
+   "payload": "btauth/1\nsr25519\nGET\n/api/sandbox/v1/auth/whoami\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120003000000000\n5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "sr25519",
+   "target": "/api/sandbox/v1/auth/whoami"
+  },
+  {
+   "body_hex": "",
+   "body_sha256": "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+   "headers": {
+    "X-Bittensor-Crypto": "ed25519",
+    "X-Bittensor-Hotkey": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+    "X-Bittensor-Nonce": "1797120003000000000",
+    "X-Bittensor-Receiver": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+    "X-Bittensor-Signature": "0x773bf599f34d3adce907e1b96f28bef31b3bed30fcf713bf38bd3c2f6671b583b4aac18b46249cadc0466dc5e9b1c8ec66ebe03a64103a25a69a3a984a96380b",
+    "X-Bittensor-Version": "1"
+   },
+   "method": "GET",
+   "name": "sandbox_read_ed25519",
+   "nonce": "1797120003000000000",
+   "payload": "btauth/1\ned25519\nGET\n/api/sandbox/v1/auth/whoami\ne3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855\n1797120003000000000\n5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn\n5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+   "scheme": "ed25519",
+   "target": "/api/sandbox/v1/auth/whoami"
+  }
+ ],
+ "ed25519_sender_ss58": "5GKquyUVPm9Y4d3pZ1z8LJ7NS5u8APvjfDHaj5ZrUKD7domn",
+ "generator": "bittensor 11.3.7 http_auth.sign",
+ "note": "throwaway development seeds; never a real wallet",
+ "other_receiver_ss58": "5CkUzBcnWmQ76NG7V5qQxJs3QowP438Y5NnQbnvSjySJQedT",
+ "receiver_seed": "0xb2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2b2",
+ "receiver_ss58": "5HENSz4tL4f4xoFP5g3daysV1yKnrpcVToPhmxWUP8r78RWt",
+ "schema": "chutes.btauth1-vectors.v1",
+ "sender_seed": "0xa1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1",
+ "sender_ss58": "5Cfv7fcjhtGaQEjdKEHfxgRpS97TLUqmRjeXwTtYUk8S7eui"
+}

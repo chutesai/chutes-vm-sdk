@@ -192,6 +192,24 @@ def check_session(profile: Optional[str], now=None) -> dict:
                 f"vms API key {vms_api.KEY.fullmatch(key).group(1)} from {vms_api.KEY_ENV} "
                 "(vms whoami checks it with the site)",
             )
+        from chutes import vms_gamma
+
+        # Read only what exists: doctor creates nothing (the saved config is read only if present).
+        gamma = vms_gamma.env_config(profile)
+        if gamma is None and (directory / f"{profile}.gamma.json").exists():
+            gamma = vms_gamma.read_config(profile)
+        if gamma is not None:
+            signer = vms_gamma.load_signer(gamma.wallet, gamma.hotkey, gamma.wallet_path)
+            where = (
+                f"{vms_gamma.WALLET_ENV} and {vms_gamma.HOTKEY_ENV}" if gamma.source == "environment"
+                else "the hotkey vms auth gamma saved"
+            )
+            return _check(
+                "session", "ok",
+                f"hotkey {signer.ss58} (wallet {cli_contract._inert(signer.wallet)}, hotkey "
+                f"{cli_contract._inert(signer.hotkey)}) from {where} signs requests "
+                "(vms whoami checks it with the site)",
+            )
         if (directory / f"{profile}.api-key.json").exists():
             saved = vms_api.read_key_file(profile)
             if saved is None:

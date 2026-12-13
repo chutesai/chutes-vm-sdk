@@ -25,7 +25,7 @@ from chutes import cli, cli_contract, vms_api
 from chutes.entrypoint import owner_trust, vms_access, vms_containers, vms_mcp, vms_session, vms_tunnel, vms_verify
 from chutes.entrypoint import website_auth as auth
 from mcp import Client
-from vms_api_support import KEY, USER, ApiV1, Refusal, with_launch_options
+from vms_api_support import GAMMA_HOTKEY, KEY, USER, ApiV1, Refusal, gamma_keyfile, with_launch_options
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 READ_TOOLS = {
@@ -577,3 +577,27 @@ def test_cp_refuses_paths_that_would_land_elsewhere(api, tunnel, tmp_path, monke
         error = refused(direction, local_path, container_path)
         assert error["code"] == "path_refused" and error["exit_code"] == cli_contract.EXIT_USAGE, local_path
     assert tunnel.ran == [] and tunnel.established == []
+
+
+def test_the_tools_sign_with_a_hotkey_the_same_way(api, monkeypatch, tmp_path):
+    """A hotkey named for the server (``CHUTES_VMS_GAMMA_*``) signs each tool's requests, as the
+    commands do: no ``Authorization``, each request's own nonce."""
+    from chutes import vms_gamma
+
+    gamma_keyfile(tmp_path / "wallets")
+    monkeypatch.delenv(vms_api.KEY_ENV)
+    monkeypatch.setenv(vms_gamma.WALLET_ENV, "ci-wallet")
+    monkeypatch.setenv(vms_gamma.HOTKEY_ENV, "ci-hotkey")
+    monkeypatch.setenv(vms_gamma.WALLET_PATH_ENV, str(tmp_path / "wallets"))
+    monkeypatch.setattr(vms_gamma, "_signers", {})
+    monkeypatch.setattr(vms_gamma, "_receivers", {})
+    api.gamma = {GAMMA_HOTKEY: False}
+    is_error, answer = call("whoami")
+    assert not is_error and answer["credential"] == "gamma"
+    assert answer["gamma"] == {"hotkey": GAMMA_HOTKEY, "gamma_only": False}
+    is_error, answer = call("offers")
+    assert not is_error
+    signed = [headers for _, template, _, headers in api.requests if template != "/api/v1/gamma"]
+    assert signed and all("Authorization" not in headers and headers["X-Bittensor-Hotkey"] == GAMMA_HOTKEY
+                          for headers in signed)
+    assert len({nonce for *_, nonce in api.signed}) == len(api.signed) == len(signed)

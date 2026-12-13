@@ -366,7 +366,7 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
     owner, _ = vms_api.owner_of(credential)
     _bound_to_trust_file(resource, trust_file, owner)
     expected = vms_session.binding(
-        profile=profile, owner_id=owner, key_id=credential.key_id, job_id=job_id, trust_file=trust_file,
+        profile=profile, owner_id=owner, key_id=credential.cache_id, job_id=job_id, trust_file=trust_file,
         identity_public=_identity_public(profile, identity), client_version=_client_version(),
     )
     paths = vms_session.paths(profile, job_id)

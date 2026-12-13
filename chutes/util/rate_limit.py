@@ -32,6 +32,8 @@ LIMITER_CODES = frozenset(
         "container_image_rate_limited",
         # The vms API key's per-account limiter (/api/v1), before any route acts.
         "api_key_rate_limited",
+        # The hotkey signature limiter (/api/v1), before any route acts.
+        "gamma_rate_limited",
     }
 )
 

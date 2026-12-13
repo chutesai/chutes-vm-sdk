@@ -186,13 +186,16 @@ def default_profile():
 
 def resolve_profile(profile):
     """The profile a command uses: the ``--profile`` it names (checked), else the installation's
-    default, else ``vms`` when ``CHUTES_VMS_API_KEY`` holds a key (a vms key is for that site
-    only), else None."""
+    default, else ``vms`` when ``CHUTES_VMS_API_KEY`` holds a key or ``CHUTES_VMS_GAMMA_WALLET``
+    names a hotkey (both are for that site only), else None."""
     if isinstance(profile, str):
         _profile(profile)
         return profile
     name = default_profile()
-    if name is None and os.environ.get("CHUTES_VMS_API_KEY", "").strip():
+    if name is None and (
+        os.environ.get("CHUTES_VMS_API_KEY", "").strip()
+        or os.environ.get("CHUTES_VMS_GAMMA_WALLET", "").strip()
+    ):
         return "vms"
     return name
 
@@ -297,13 +300,27 @@ class SessionMissing(ValueError):
 
 
 def _load(name):
-    """The credential of ``name``'s website calls: its vms API key (``CHUTES_VMS_API_KEY``, else
-    the key ``auth login`` saved), else the paired CLI session (``cwc_``). Either way a dict with
-    ``access_token``, ``owner_id``, ``username`` and ``expires_at`` (None for a key whose expiry
-    this computer does not know)."""
+    """The credential of ``name``'s website calls: its vms API key (``CHUTES_VMS_API_KEY``), a
+    hotkey that signs (``vms auth gamma``), the key ``auth login`` saved, else the paired CLI
+    session (``cwc_``). Either way a dict with ``access_token``, ``owner_id``, ``username`` and
+    ``expires_at`` (None for a key whose expiry this computer does not know). A hotkey's
+    ``access_token`` is ``gamma:<address>``, a stand-in its calls sign for, never a secret."""
     from chutes import vms_api
 
     key = vms_api.credential(name)
+    if key is not None and key.kind == vms_api.GAMMA:
+        owner, username = vms_api.owner_of(key)
+        return {
+            "profile": name,
+            "kind": "gamma",
+            "access_token": key.token,
+            "owner_id": owner,
+            "username": username,
+            "expires_at": None,
+            "key_id": None,
+            "hotkey": key.hotkey,
+            "source": key.source,
+        }
     if key is not None:
         owner, username = vms_api.owner_of(key)
         return {
@@ -654,6 +671,28 @@ def token_is_key(token) -> bool:
     return isinstance(token, str) and token.startswith("cvk_")
 
 
+def token_is_gamma(token) -> bool:
+    """Whether ``token`` stands for a hotkey that signs its calls (``gamma:<address>``)."""
+    from chutes import vms_api
+
+    return isinstance(token, str) and token.startswith(vms_api.GAMMA_TOKEN_PREFIX)
+
+
+def token_is_v1(token) -> bool:
+    """Whether ``token``'s calls go to ``/api/v1`` (a vms API key or a hotkey)."""
+    return token_is_key(token) or token_is_gamma(token)
+
+
+def credential_headers(profile, method, url, data, token) -> dict:
+    """The credential headers of one CLI call: ``Authorization`` for a key or a paired session,
+    the btauth/1 headers for a hotkey (over ``url`` and ``data`` exactly as sent)."""
+    if token_is_gamma(token):
+        from chutes import vms_api
+
+        return vms_api.gamma_headers(profile, method, url, data, token)
+    return {"Authorization": "Bearer " + token} if token else {}
+
+
 # The CLI operations of a paired session (``/api/compute/cli/<path>``) and of a vms API key
 # (``/api/v1/...``): Connect, the trust routes and the evidence at the top level, the brokers
 # under ``/api/v1/cli/``.
@@ -664,7 +703,7 @@ def cli_url(profile, path, token) -> str:
     """The URL of the CLI operation ``path`` for ``token``'s kind, on the profile's fixed
     origin."""
     origin = _profile(profile)["origin"]
-    if token_is_key(token):
+    if token_is_v1(token):
         return origin + "/api/v1/" + (path if path in _V1_TOP else "cli/" + path)
     return origin + "/api/compute/cli/" + path
 
@@ -676,6 +715,11 @@ _KEY_CODES = frozenset(
         "key_invalid", "key_expired", "key_revoked", "key_required", "key_scope_missing",
         "unauthenticated", "session_required", "native_only", "api_key_rate_limited",
         "method_not_allowed",
+        # A hotkey's signature (btauth/1) refused, or its account unfunded.
+        "gamma_malformed", "gamma_receiver", "gamma_stale", "gamma_signature_invalid",
+        "gamma_replayed", "gamma_protected", "gamma_credential_mixed", "gamma_not_enabled",
+        "gamma_rate_limited", "gamma_unavailable", "insufficient_balance",
+        "key_account_not_admitted",
     }
 )
 
@@ -713,28 +757,58 @@ def _request(profile, path, body, token=None):
         "Accept": "application/json",
         CAPABILITIES_HEADER: ", ".join(client_capabilities(profile)),
     }
-    if token:
-        headers["Authorization"] = "Bearer " + token
     if path in ("device", "token", "logout") and token_is_key(token):
         raise ValueError("A vms API key does not pair; use auth login without --pairing.")
+    if path in ("device", "token", "logout") and token_is_gamma(token):
+        raise ValueError("A hotkey does not pair; it signs each request (vms auth gamma).")
     # The profile origin is fixed, not a response or credential-file supplied URL.
     url = cli_url(profile, path, token)
-    with requests.Session() as session:
-        session.trust_env = False
-        with rate_limit.send(
-            lambda: session.post(
+    gamma = token_is_gamma(token)
+    if not gamma and token:
+        headers["Authorization"] = "Bearer " + token
+    # A signed call sends the body bytes it signed; every attempt is signed again.
+    data = json.dumps(body, separators=(",", ":")).encode() if gamma else None
+
+    def send(session):
+        if gamma:
+            return session.post(
                 url,
-                json=body,
-                headers=headers,
+                data=data,
+                headers={**headers, **credential_headers(profile, "POST", url, data, token)},
                 timeout=(5, 60),
                 allow_redirects=False,
                 stream=True,
-            ),
-            read=read_operation(path, body),
-            label=f"CLI {path}",
-            notice=_rate_notice,
-        ) as response:
-            if response.status_code != 200 and token_is_key(token):
+            )
+        return session.post(
+            url,
+            json=body,
+            headers=headers,
+            timeout=(5, 60),
+            allow_redirects=False,
+            stream=True,
+        )
+
+    with requests.Session() as session:
+        session.trust_env = False
+
+        def sent():
+            return rate_limit.send(
+                lambda: send(session),
+                read=read_operation(path, body),
+                label=f"CLI {path}",
+                notice=_rate_notice,
+            )
+
+        response = sent()
+        if gamma and response.status_code == 401 and _problem_code(response) == "gamma_receiver":
+            # The site's receiver changed since it was saved: once more with its current one.
+            from chutes import vms_api
+
+            if vms_api.refresh_gamma_receiver(profile, token):
+                response.close()
+                response = sent()
+        with response:
+            if response.status_code != 200 and token_is_v1(token):
                 key_error = _key_refusal(response, path)
                 if key_error is not None:
                     raise key_error
@@ -881,6 +955,14 @@ def login(
         if os.environ.get(vms_api.KEY_ENV, "").strip():
             typer.echo(
                 f"{vms_api.KEY_ENV} is set: commands use it before the key saved here.", err=True
+            )
+        from chutes import vms_gamma
+
+        if os.environ.get(vms_gamma.WALLET_ENV, "").strip() or vms_gamma.config_path(profile).exists():
+            typer.echo(
+                "A hotkey signs this site's requests (vms auth gamma): commands use it before the "
+                "key saved here.",
+                err=True,
             )
         deadline = time.monotonic() + expires_in
         while time.monotonic() < deadline:
@@ -1038,14 +1120,28 @@ def _paired_file(profile) -> bool:
 
 @auth_app.command("logout")
 def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
-    """Revoke the vms API key saved on this computer and the paired session, and remove them.
-    A key in CHUTES_VMS_API_KEY is not revoked (revoke it on the Account page)."""
-    from chutes import vms_api
+    """Revoke the vms API key saved on this computer and the paired session, and remove them,
+    and forget the hotkey vms auth gamma saved (the wallet itself is not touched). A key in
+    CHUTES_VMS_API_KEY is not revoked (revoke it on the Account page)."""
+    from chutes import vms_api, vms_gamma
 
     try:
         profile = required_profile(profile)
-        saved = vms_api.read_key_file(profile)
         revoked = []
+        gamma_saved = None
+        if vms_gamma.config_path(profile).exists():
+            try:
+                gamma_saved = vms_gamma.read_config(profile)
+            except cli_contract.CliError:
+                gamma_saved = None
+            vms_gamma.remove_config(profile)
+            hotkey = gamma_saved.ss58 if gamma_saved is not None else None
+            revoked.append({"kind": "gamma", "id": hotkey})
+            typer.echo(
+                f"Hotkey {_inert(hotkey or '?')} forgotten on this computer (its wallet is untouched)."
+            )
+        gamma_environment = bool(os.environ.get(vms_gamma.WALLET_ENV, "").strip())
+        saved = vms_api.read_key_file(profile)
         if saved is not None:
             try:
                 vms_api.request(profile, "DELETE", "/keys/current", credential=saved)
@@ -1059,9 +1155,14 @@ def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
             # An expired saved key: nothing to revoke.
             vms_api.remove_key_file(profile)
         environment = bool(os.environ.get(vms_api.KEY_ENV, "").strip())
-        if _paired_file(profile) or (saved is None and not environment):
-            # The saved key is gone by now: without a key in the environment, _load is the pairing.
-            credential = _load_pairing(profile) if environment else _load(profile)
+        if _paired_file(profile) or (
+            saved is None and not environment and gamma_saved is None and not gamma_environment
+        ):
+            # The saved key is gone by now: without a key or a hotkey in the environment, _load is
+            # the pairing.
+            credential = (
+                _load_pairing(profile) if environment or gamma_environment else _load(profile)
+            )
             _request(profile, "logout", {}, credential["access_token"])
             _profile_path(profile).unlink()
             revoked.append({"kind": "session", "id": None})
@@ -1073,7 +1174,77 @@ def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
                 "Account page.",
                 err=True,
             )
+        if gamma_environment:
+            typer.echo(
+                f"{vms_gamma.WALLET_ENV} is set: commands still sign with that hotkey; unset it.",
+                err=True,
+            )
         cli_contract.result("session", None, profile=profile, revoked=bool(revoked), credentials=revoked)
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
+
+
+GAMMA_WALLET_HELP = "The wallet (coldkey) name whose hotkey signs, as btcli names it."
+GAMMA_HOTKEY_HELP = "The hotkey name in that wallet. It must be an unencrypted sr25519 hotkey."
+GAMMA_PATH_HELP = "The wallets directory. Default: ~/.bittensor/wallets."
+
+
+@auth_app.command("gamma")
+def gamma(
+    wallet: str = typer.Option(..., "--wallet", help=GAMMA_WALLET_HELP),
+    hotkey: str = typer.Option(..., "--hotkey", help=GAMMA_HOTKEY_HELP),
+    wallet_path: Optional[str] = typer.Option(None, "--wallet-path", help=GAMMA_PATH_HELP),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+):
+    """Sign this computer's vms requests with a Bittensor hotkey (btauth/1): the hotkey acts as
+    its Chutes account, the one its gamma funded. The hotkey is checked, the site's receiver read
+    and a signed whoami made; then where the hotkey is (not the key) is saved here, mode 0600.
+    Key management stays with a signed-in browser session."""
+    from chutes import vms_api, vms_gamma
+
+    try:
+        profile = required_profile(profile)
+        if wallet_path is not None:
+            wallet_path = os.path.abspath(os.path.expanduser(wallet_path))
+        signer = vms_gamma.load_signer(wallet, hotkey, wallet_path)
+        receiver = vms_gamma.discover(profile, fresh=True)["receiver"]
+        config = vms_gamma.Config(
+            profile, signer.wallet, signer.hotkey, wallet_path, "file", ss58=signer.ss58,
+            receiver=receiver,
+        )
+        found = vms_api.Credential(
+            key="", source="file", profile=profile, kind=vms_api.GAMMA, signer=signer, gamma=config,
+        )
+        answer = vms_api.request(profile, "GET", "/whoami", credential=found)
+        answer = answer if isinstance(answer, dict) else {}
+        if answer.get("credential") != "gamma" or not isinstance(answer.get("user_id"), str):
+            raise ValueError("The website's whoami answer is not a hotkey's.")
+        gamma_view = answer.get("gamma") if isinstance(answer.get("gamma"), dict) else {}
+        if gamma_view.get("hotkey") not in (None, signer.ss58):
+            raise ValueError("The website's whoami answer names another hotkey.")
+        path = vms_gamma.write_config(profile, signer, wallet_path, receiver)
+        username = _inert(answer.get("username") or "?")
+        typer.echo(
+            f"Hotkey {signer.ss58} signs as {username} ({_inert(answer['user_id'])}); saved in {path}."
+        )
+        if os.environ.get(vms_api.KEY_ENV, "").strip():
+            typer.echo(
+                f"{vms_api.KEY_ENV} is set: commands use it before this hotkey.", err=True
+            )
+        cli_contract.result(
+            "gamma",
+            signer.ss58,
+            profile=profile,
+            credential="gamma",
+            user_id=answer["user_id"],
+            username=username,
+            hotkey=signer.ss58,
+            wallet=signer.wallet,
+            hotkey_name=signer.hotkey,
+            gamma_only=gamma_view.get("gamma_only"),
+            receiver=receiver,
+            path=path,
+        )
     except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
         cli_contract.fail(exc)
 
@@ -1087,6 +1258,26 @@ def status(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
     try:
         profile = required_profile(profile)
         key = vms_api.credential(profile)
+        if key is not None and key.kind == vms_api.GAMMA:
+            answer = vms_api.request(profile, "GET", "/whoami", credential=key)
+            answer = answer if isinstance(answer, dict) else {}
+            gamma_view = answer.get("gamma") if isinstance(answer.get("gamma"), dict) else {}
+            where = (
+                "CHUTES_VMS_GAMMA_WALLET/HOTKEY" if key.source == "environment" else key.path
+            )
+            typer.echo(
+                f"Hotkey {key.hotkey} (wallet {_inert(key.signer.wallet)}, hotkey "
+                f"{_inert(key.signer.hotkey)}; {where}) signs as "
+                f"{_inert(answer.get('username') or '?')}."
+            )
+            cli_contract.result(
+                "auth_status", key.hotkey, profile=profile, credential="gamma",
+                source=key.source, path=key.path, hotkey=key.hotkey, wallet=key.signer.wallet,
+                hotkey_name=key.signer.hotkey, username=answer.get("username"),
+                user_id=answer.get("user_id"), gamma_only=gamma_view.get("gamma_only"),
+                access=answer.get("access"),
+            )
+            return
         if key is not None:
             answer = vms_api.request(profile, "GET", "/whoami", credential=key)
             view = answer.get("key") if isinstance(answer, dict) else None

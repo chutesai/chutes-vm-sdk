@@ -5,6 +5,11 @@ A vms API key is ``cvk_<16 hex id>_<43 base64url>``. This client takes it from
 (``<profile dir>/<profile>.api-key.json``, mode 0600). The key goes only to the profile's fixed
 origin, as ``Authorization: Bearer``, and never on the command line.
 
+A Bittensor hotkey can sign the requests instead (btauth/1, ``chutes.vms_gamma``): named by
+``CHUTES_VMS_GAMMA_WALLET`` and ``CHUTES_VMS_GAMMA_HOTKEY``, or saved by ``vms auth gamma``. A key
+in ``CHUTES_VMS_API_KEY`` is used before a hotkey, and a hotkey before a saved key. A signed
+request sends its body and query exactly as signed, and every attempt is signed again.
+
 Every ``/api/v1`` refusal is ``{"error": {"code", "message", "retryable", "request_id"}}`` with the
 code also in ``X-Compute-Problem``; :class:`ApiError` carries it into the command line's error
 object (``cli_contract``) with its exit code. Creates and state changes send ``Idempotency-Key``: a
@@ -23,10 +28,11 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from typing import Optional
+from urllib.parse import urlencode
 
 import requests
 
-from chutes import cli_contract
+from chutes import cli_contract, vms_gamma
 from chutes.util import rate_limit
 
 PREFIX = "/api/v1"
@@ -42,6 +48,10 @@ IDEMPOTENCY_ENV = "CHUTES_VMS_IDEMPOTENCY_KEY"
 # A request still running under the same Idempotency-Key is asked again this many times.
 IN_PROGRESS_ATTEMPTS = 30
 _NAMESPACE = uuid.UUID("6c1d4a59-7f0e-5b8a-9d3c-2e4f6a8b0c1d")
+# A hotkey credential's stand-in for a token in the CLI brokers' calls (``website_auth``): the
+# prefix and the hotkey's address, never a secret.
+GAMMA_TOKEN_PREFIX = "gamma:"
+API_KEY, GAMMA = "api_key", "gamma"
 _sleep = time.sleep
 
 
@@ -51,7 +61,8 @@ class KeyFileError(ValueError):
 
 @dataclass
 class Credential:
-    """The vms API key a command uses, and what is known of it on this computer."""
+    """The credential a command uses (a vms API key, or a hotkey that signs), and what is known of
+    it on this computer."""
 
     key: str
     source: str  # "environment" or "file"
@@ -63,13 +74,41 @@ class Credential:
     label: Optional[str] = None
     path: Optional[str] = None
     extra: dict = field(default_factory=dict)
+    kind: str = API_KEY
+    signer: Optional[vms_gamma.Signer] = field(default=None, repr=False)
+    gamma: Optional[vms_gamma.Config] = field(default=None, repr=False)
 
     @property
-    def key_id(self) -> str:
+    def key_id(self) -> Optional[str]:
+        if self.kind != API_KEY:
+            return None
         return KEY.fullmatch(self.key).group(1)
+
+    @property
+    def hotkey(self) -> Optional[str]:
+        return self.signer.ss58 if self.signer is not None else None
+
+    @property
+    def cache_id(self) -> str:
+        """What identifies this credential on this computer (never a secret)."""
+        return self.key_id if self.kind == API_KEY else GAMMA_TOKEN_PREFIX + self.hotkey
+
+    @property
+    def token(self) -> str:
+        """The value the CLI brokers' calls carry for this credential (``website_auth._request``)."""
+        return self.key if self.kind == API_KEY else GAMMA_TOKEN_PREFIX + self.hotkey
 
     def public(self) -> dict:
         """What may be printed: never the key itself."""
+        if self.kind == GAMMA:
+            return {
+                "kind": GAMMA,
+                "hotkey": self.hotkey,
+                "wallet": self.signer.wallet,
+                "hotkey_name": self.signer.hotkey,
+                "source": self.source,
+                "path": self.path,
+            }
         return {
             "id": self.key_id,
             "source": self.source,
@@ -198,18 +237,40 @@ def remove_key_file(profile: str) -> bool:
     return True
 
 
+def gamma_credential(profile: str) -> Optional[Credential]:
+    """The hotkey commands for ``profile`` sign with (the environment's, else the one ``vms auth
+    gamma`` saved), loaded and checked; None when none is named. A hotkey that is named but can't
+    be used stops the command (exit 3)."""
+    config = vms_gamma.configured(profile)
+    if config is None:
+        return None
+    signer = vms_gamma.load_signer(config.wallet, config.hotkey, config.wallet_path)
+    if config.ss58 is not None and config.ss58 != signer.ss58:
+        raise cli_contract.CliError(
+            vms_gamma.CONFIG_INVALID,
+            f"The hotkey file {signer.path} no longer holds the hotkey vms auth gamma saved.",
+            exit_code=cli_contract.EXIT_AUTH,
+            hint="Run vms auth gamma again.",
+        )
+    return Credential(key="", source=config.source, profile=profile, kind=GAMMA, signer=signer,
+                      gamma=config, path=config.path)
+
+
 def credential(profile: str) -> Optional[Credential]:
-    """The key a command for ``profile`` uses: ``CHUTES_VMS_API_KEY``, else the saved key, else
-    None."""
+    """The credential a command for ``profile`` uses: ``CHUTES_VMS_API_KEY``, else a hotkey (the
+    environment's, then the saved one), else the saved key, else None."""
     value = env_key(profile)
     if value is not None:
         return Credential(key=value, source="environment", profile=profile)
+    gamma = gamma_credential(profile)
+    if gamma is not None:
+        return gamma
     return read_key_file(profile)
 
 
 NO_KEY = (
-    "No vms API key: set CHUTES_VMS_API_KEY (Account → API keys on vms.chutes.ai), or run "
-    "vms auth login."
+    "No vms API key: set CHUTES_VMS_API_KEY (Account → API keys on vms.chutes.ai), run "
+    "vms auth login, or sign with a hotkey (vms auth gamma)."
 )
 
 
@@ -232,13 +293,13 @@ def owner_of(found: Credential) -> tuple:
     per key in a process)."""
     if found.user_id:
         return found.user_id, found.username
-    if found.key_id not in _owners:
+    if found.cache_id not in _owners:
         answer = request(found.profile, "GET", "/whoami", credential=found)
         user_id = answer.get("user_id") if isinstance(answer, dict) else None
         if not isinstance(user_id, str) or not user_id:
             raise ValueError("The website's whoami answer names no account.")
-        _owners[found.key_id] = (user_id, answer.get("username"))
-    found.user_id, found.username = _owners[found.key_id]
+        _owners[found.cache_id] = (user_id, answer.get("username"))
+    found.user_id, found.username = _owners[found.cache_id]
     return found.user_id, found.username
 
 
@@ -352,6 +413,77 @@ def _notice(text) -> None:
     typer.echo(text, err=True)
 
 
+def _query(params: Optional[dict]) -> str:
+    """``params`` as the query string a signed request sends (``None`` values left out)."""
+    if not params:
+        return ""
+    return urlencode([(name, value) for name, value in params.items() if value is not None], doseq=True)
+
+
+class _Signed:
+    """A hotkey-signed request's fixed parts: the URL and body bytes exactly as sent, and the
+    receiver; ``headers()`` signs one attempt with a fresh nonce."""
+
+    def __init__(self, profile: str, found: Credential, method: str, origin: str, path: str, body,
+                 params: Optional[dict]):
+        query = _query(params)
+        # The URL as ``requests`` sends it, so the signed target is the one on the wire.
+        self.url = requests.utils.requote_uri(origin + PREFIX + path + ("?" + query if query else ""))
+        self.target = self.url[len(origin):]
+        self.data = json.dumps(body, separators=(",", ":")).encode() if body is not None else None
+        self.profile, self.found, self.method = profile, found, method
+        self.receiver = vms_gamma.receiver(profile, found.gamma)
+
+    def headers(self) -> dict:
+        return self.found.signer.headers(self.method, self.target, self.data or b"", self.receiver)
+
+    def refresh_receiver(self) -> bool:
+        """After the site refused the receiver: the site's current one (saved again when it came
+        from the saved config). True when it changed."""
+        current = vms_gamma.receiver(self.profile, self.found.gamma, fresh=True)
+        if current == self.receiver:
+            return False
+        self.receiver = current
+        config = self.found.gamma
+        if config.source == "file":
+            vms_gamma.write_config(self.profile, self.found.signer, config.wallet_path, current)
+        config.receiver = current
+        return True
+
+
+def gamma_headers(profile: str, method: str, url: str, data: Optional[bytes], token: str) -> dict:
+    """The btauth/1 headers of one CLI broker call (``website_auth``) of the hotkey named by
+    ``token`` (``gamma:<address>``), for ``url`` and ``data`` exactly as sent."""
+    from chutes.entrypoint import website_auth
+
+    found = credential(profile)
+    if found is None or found.kind != GAMMA or found.token != token:
+        raise cli_contract.CliError(
+            "not_signed_in", "The hotkey this command was started with is no longer configured.",
+            exit_code=cli_contract.EXIT_AUTH, hint="Run vms auth gamma again.",
+        )
+    origin = website_auth._profile(profile)["origin"]
+    if not url.startswith(origin + "/"):
+        raise ValueError("A signed request goes only to the profile's own origin.")
+    return found.signer.headers(
+        method, url[len(origin):], data or b"", vms_gamma.receiver(profile, found.gamma)
+    )
+
+
+def refresh_gamma_receiver(profile: str, token: str) -> bool:
+    """``_Signed.refresh_receiver`` for a CLI broker call: True when the site's receiver changed."""
+    found = credential(profile)
+    if found is None or found.kind != GAMMA or found.token != token:
+        return False
+    previous = vms_gamma.receiver(profile, found.gamma)
+    current = vms_gamma.receiver(profile, found.gamma, fresh=True)
+    if current == previous:
+        return False
+    if found.gamma.source == "file":
+        vms_gamma.write_config(profile, found.signer, found.gamma.wallet_path, current)
+    return True
+
+
 def request(
     profile: str,
     method: str,
@@ -367,7 +499,9 @@ def request(
     """One ``/api/v1`` request to ``profile``'s fixed origin; the answer's JSON, or
     :class:`ApiError`. A 429 is sent again as ``rate_limit`` allows (always for a read or a
     request with an Idempotency-Key, whose replay is safe), and a 409 ``idempotency_in_progress``
-    after its ``Retry-After``, within the same waiting budget."""
+    after its ``Retry-After``, within the same waiting budget. A hotkey-signed request signs
+    every attempt again, and is sent once more with the site's current receiver if the site
+    refused the one it named (``gamma_receiver``)."""
     from chutes.entrypoint import website_auth
 
     origin = website_auth._profile(profile)["origin"]
@@ -376,24 +510,38 @@ def request(
         "User-Agent": _user_agent(),
         website_auth.CAPABILITIES_HEADER: ", ".join(website_auth.client_capabilities(profile)),
     }
+    signed = None
     if authenticated:
         found = credential or require(profile)
-        headers["Authorization"] = "Bearer " + found.key
+        if found.kind == GAMMA:
+            signed = _Signed(profile, found, method, origin, path, body, params)
+        else:
+            headers["Authorization"] = "Bearer " + found.key
     if body is not None:
         headers["Content-Type"] = "application/json"
     if idempotency is not None:
         headers["Idempotency-Key"] = idempotency
     read = method in ("GET", "HEAD") if read is None else read
     url = origin + PREFIX + path
+
+    def send(session):
+        if signed is None:
+            return session.request(
+                method, url, json=body, params=params, headers=headers, timeout=(5, 120),
+                allow_redirects=False, stream=True,
+            )
+        return session.request(
+            method, signed.url, data=signed.data, headers={**headers, **signed.headers()},
+            timeout=(5, 120), allow_redirects=False, stream=True,
+        )
+
     budget, waited = rate_limit.max_wait(), 0.0
+    receiver_refreshed = False
     for attempt in range(IN_PROGRESS_ATTEMPTS):
         with requests.Session() as session:
             session.trust_env = False
             with rate_limit.send(
-                lambda: session.request(
-                    method, url, json=body, params=params, headers=headers, timeout=(5, 120),
-                    allow_redirects=False, stream=True,
-                ),
+                lambda: send(session),
                 read=read or idempotency is not None,
                 label=f"{method} {PREFIX}{path}",
                 notice=_notice,
@@ -403,6 +551,11 @@ def request(
                 if 200 <= status < 300:
                     return answer
                 error = error_from(status, response.headers, answer, method=method, path=path)
+        if error.code == "gamma_receiver" and signed is not None and not receiver_refreshed:
+            receiver_refreshed = True
+            if signed.refresh_receiver():
+                continue
+            raise error
         if error.code != "idempotency_in_progress" or idempotency is None:
             raise error
         wait = float(max(error.retry_after or 2, 1))

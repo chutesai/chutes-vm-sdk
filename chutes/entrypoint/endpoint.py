@@ -152,29 +152,45 @@ def cli_request(profile, operation, body):
         raise ValueError("Unsupported endpoint operation.")
     auth._profile(profile)
     credential = auth._load(profile)
+    token = credential["access_token"]
     headers = {
         "Content-Type": "application/json",
         "Accept": "application/json",
-        "Authorization": "Bearer " + credential["access_token"],
         auth.CAPABILITIES_HEADER: ", ".join(auth.client_capabilities(profile)),
     }
     from chutes.util import rate_limit
 
-    # A vms API key's calls go to /api/v1/cli/endpoints/<operation>, a paired session's to
-    # /api/compute/cli/endpoints/<operation>; the origin is the profile's either way.
-    url = auth.cli_url(profile, "endpoints/" + operation, credential["access_token"])
-    with requests.Session() as session:
-        session.trust_env = False
-        with rate_limit.send(
-            lambda: session.request(
+    # A vms API key's (or a hotkey's) calls go to /api/v1/cli/endpoints/<operation>, a paired
+    # session's to /api/compute/cli/endpoints/<operation>; the origin is the profile's either way.
+    url = auth.cli_url(profile, "endpoints/" + operation, token)
+    # A hotkey signs the body bytes it sends, and every attempt again.
+    data = json.dumps(body, separators=(",", ":")).encode() if auth.token_is_gamma(token) else None
+
+    def send(session):
+        if data is not None:
+            return session.request(
                 "POST",
                 url,
-                json=body,
-                headers=headers,
+                data=data,
+                headers={**headers, **auth.credential_headers(profile, "POST", url, data, token)},
                 timeout=(5, 60),
                 allow_redirects=False,
                 stream=True,
-            ),
+            )
+        return session.request(
+            "POST",
+            url,
+            json=body,
+            headers={**headers, **auth.credential_headers(profile, "POST", url, None, token)},
+            timeout=(5, 60),
+            allow_redirects=False,
+            stream=True,
+        )
+
+    with requests.Session() as session:
+        session.trust_env = False
+        with rate_limit.send(
+            lambda: send(session),
             read=operation in READ_OPERATIONS,
             label=f"endpoints/{operation}",
             notice=lambda text: typer.echo(text, err=True),

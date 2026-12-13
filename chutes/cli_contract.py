@@ -125,6 +125,23 @@ _CODE_EXITS = {
     "native_only": EXIT_FORBIDDEN,
     "forbidden": EXIT_FORBIDDEN,
     "key_budget_exceeded": EXIT_FORBIDDEN,
+    "key_account_not_admitted": EXIT_FORBIDDEN,
+    # A hotkey's signature (btauth/1): refused, or this client can't use the hotkey.
+    "gamma_malformed": EXIT_AUTH,
+    "gamma_receiver": EXIT_AUTH,
+    "gamma_stale": EXIT_AUTH,
+    "gamma_signature_invalid": EXIT_AUTH,
+    "gamma_replayed": EXIT_AUTH,
+    "gamma_protected": EXIT_AUTH,
+    "gamma_credential_mixed": EXIT_AUTH,
+    "gamma_not_enabled": EXIT_AUTH,
+    "gamma_hotkey_unsupported": EXIT_AUTH,
+    "gamma_wallet_not_found": EXIT_AUTH,
+    "gamma_config_invalid": EXIT_AUTH,
+    "gamma_rate_limited": EXIT_RATE_LIMITED,
+    "gamma_unavailable": EXIT_PLATFORM,
+    "gamma_discovery_invalid": EXIT_PLATFORM,
+    "insufficient_balance": EXIT_FUNDS,
     "option_unsupported": EXIT_USAGE,
     "idempotency_key_reused": EXIT_CONFLICT,
     "idempotency_in_progress": EXIT_CONFLICT,
@@ -168,6 +185,18 @@ _CODE_HINTS = {
     "idempotency_unresolved": "Check the resource first; send a new idempotency key if it is still needed.",
     "wait_timeout": "The resource still exists: wait again (vms wait ID) or remove it (vms rm ID --yes).",
     "key_budget_exceeded": "This key's budget is spent: ask the account's owner to raise it on the Account page.",
+    "insufficient_balance": "Fund the hotkey's Chutes account with gamma (see "
+    "https://api.chutes.ai/gamma/services.json), then run the command again.",
+    "gamma_stale": "Check this computer's clock, then run the command again.",
+    "gamma_protected": "This hotkey has a hashed account on chain: sign with its hashed scheme "
+    "(this client signs sr25519 only).",
+    "gamma_receiver": "Run vms auth gamma again to read the site's receiver.",
+    "gamma_credential_mixed": "Send a signed request without Authorization or cookies.",
+    "gamma_not_enabled": "This site does not take hotkey signatures: use vms auth login.",
+    "gamma_hotkey_unsupported": "Name an unencrypted sr25519 hotkey "
+    "(vms auth gamma --wallet NAME --hotkey NAME).",
+    "gamma_wallet_not_found": "Check the wallet and hotkey names (btcli wallet list) and --wallet-path.",
+    "gamma_config_invalid": "Run vms auth gamma again.",
 }
 _CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 

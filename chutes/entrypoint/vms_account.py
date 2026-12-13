@@ -302,7 +302,8 @@ def offers(
 
 
 def whoami(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
-    """The account behind the key: user, key scopes and expiry, access, balance and this client."""
+    """The account behind the key (or the hotkey that signs): user, key scopes and expiry, access,
+    balance and this client."""
     from chutes.entrypoint.website_auth import client_capabilities
 
     try:
@@ -314,12 +315,16 @@ def whoami(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
     key = answer.get("key") if isinstance(answer.get("key"), dict) else None
     balance = answer.get("balance") if isinstance(answer.get("balance"), dict) else {}
     access = answer.get("access") if isinstance(answer.get("access"), dict) else {}
+    # A hotkey's request (btauth/1): the hotkey that signed, instead of a key.
+    gamma = answer.get("gamma") if isinstance(answer.get("gamma"), dict) else None
     typer.echo(f"User: {_inert(answer.get('username'))} ({_inert(answer.get('user_id'))})")
     if key:
         typer.echo(
             f"Key: {_inert(key.get('id'))} ({', '.join(_inert(s) for s in key.get('scopes') or [])}), "
             f"expires {_inert(key.get('expires_at'))}"
         )
+    if gamma:
+        typer.echo(f"Hotkey: {_inert(gamma.get('hotkey'))} (signs each request)")
     typer.echo("Access: " + ", ".join(f"{item}={'yes' if value else 'no'}" for item, value in access.items()))
     if isinstance(balance.get("available_usd"), (int, float)):
         typer.echo(f"Available: ${balance['available_usd']:.2f}")
@@ -330,6 +335,7 @@ def whoami(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
         username=answer.get("username"),
         credential=answer.get("credential"),
         key=key,
+        gamma=gamma,
         access=access,
         balance=balance,
         client={"version": client_version(), "capabilities": list(client_capabilities(name))},

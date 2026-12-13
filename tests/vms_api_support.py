@@ -3,11 +3,16 @@
 an operation of the document, carry the credential its security names and, for a JSON body, the
 schema's required fields and no others; refusals use the document's ``Error`` schema with the code
 also in ``X-Compute-Problem``. The answers are the site's handlers' shapes, from small in-memory
-state a test arranges."""
+state a test arranges.
+
+A hotkey's request (btauth/1) is checked as the site checks one: the receiver, the signature over
+the method, the target and the body exactly as received, and a single-use nonce; ``gamma`` names
+the hotkey this mock admits (its address -> whether its account is gamma-only)."""
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import uuid
@@ -26,6 +31,31 @@ OTHER_KEY = "cvk_fedcba9876543210_" + "B" * 43
 POLICY = "4e4dd2b63be921672dd0b512b77bf359d0721b5ffa4565882f142f21fc33bf09"
 TDX_POLICY = "4812f0567e4373eebc968dd0a7f1650cf895fd17374f8f7903c6e86a7b5a4f6f"
 IMAGE_ID = "cf97175f-48c3-5b0d-bcd0-7f2f964661ea"
+# Throwaway development seeds (the golden vectors' own): no wallet, no funds.
+VECTORS = json.loads((Path(__file__).parent / "fixtures" / "btauth1-vectors.json").read_text())
+GAMMA_SEED = VECTORS["sender_seed"]
+GAMMA_HOTKEY = VECTORS["sender_ss58"]
+RECEIVER = VECTORS["receiver_ss58"]
+OTHER_RECEIVER = VECTORS["other_receiver_ss58"]
+GAMMA_HEADERS = ("X-Bittensor-Version", "X-Bittensor-Hotkey", "X-Bittensor-Receiver",
+                 "X-Bittensor-Nonce", "X-Bittensor-Signature")
+
+
+def gamma_keyfile(directory, wallet="ci-wallet", hotkey="ci-hotkey", *, seed=GAMMA_SEED, address=GAMMA_HOTKEY,
+                  **extra):
+    """A btcli-shaped hotkey file from the throwaway seed under the wallets ``directory`` (``extra``
+    adds fields; a None value leaves its field out)."""
+    path = directory / wallet / "hotkeys" / hotkey
+    path.parent.mkdir(parents=True, exist_ok=True)
+    document = {"accountId": "0x00", "publicKey": "0x00", "secretSeed": seed, "ss58Address": address, **extra}
+    path.write_text(json.dumps({k: v for k, v in document.items() if v is not None}))
+    return path
+
+
+def btauth_payload(method, target, body, nonce, hotkey, receiver):
+    """The btauth/1 payload, written out here independently of the client's own."""
+    return "\n".join(["btauth/1", "sr25519", method.upper(), target, hashlib.sha256(body).hexdigest(),
+                      str(nonce), hotkey, receiver]).encode()
 GCP_TERMINAL = {"retired", "cancelled", "refused"}
 
 
@@ -246,8 +276,14 @@ class ApiV1:
     Refusal)`` answered before the handler (``path_template`` as the document names it, or None
     for any)."""
 
-    def __init__(self, user=USER, keys=(KEY,)):
+    def __init__(self, user=USER, keys=(KEY,), gamma=None):
         self.user, self.keys = user, set(keys)
+        # Hotkeys this site admits (address -> gamma_only), its receiver, the nonces it has seen
+        # and each signed request as received (method, target, body bytes, nonce).
+        self.gamma = dict(gamma or {})
+        self.receiver = RECEIVER
+        self.nonces = set()
+        self.signed = []
         self.scopes = {KEY: ["compute"]}
         self.requests = []  # (method, path template, body, headers)
         self.params = []
@@ -283,11 +319,11 @@ class ApiV1:
             def __exit__(self, *args):
                 return False
 
-            def request(self, method, url, json=None, params=None, headers=None, **kwargs):
-                return api.handle(method, url, json, params or {}, headers or {})
+            def request(self, method, url, json=None, params=None, headers=None, data=None, **kwargs):
+                return api.handle(method, url, json, params or {}, headers or {}, data)
 
-            def post(self, url, json=None, headers=None, **kwargs):
-                return api.handle("POST", url, json, {}, headers or {})
+            def post(self, url, json=None, headers=None, data=None, **kwargs):
+                return api.handle("POST", url, json, {}, headers or {}, data)
 
             def get(self, url, **kwargs):
                 return api.handle("GET", url, None, {}, kwargs.get("headers") or {})
@@ -298,16 +334,30 @@ class ApiV1:
         monkeypatch.setattr(requests, "Session", self.session())
         return self
 
-    def handle(self, method, url, body, params, headers):
+    def handle(self, method, url, body, params, headers, data=None):
         parts = urlsplit(url)
         assert f"{parts.scheme}://{parts.netloc}" == ORIGIN, url
         path = parts.path
+        if data is not None:
+            assert body is None, "a request sends its body once"
+            raw = bytes(data)
+            body = json.loads(raw) if raw else None
+        else:
+            raw = json.dumps(body).encode() if body is not None else b""
         params = {**dict(parse_qsl(parts.query)), **{k: v for k, v in params.items() if v is not None}}
         self.params.append(dict(params))
         assert path.startswith("/api/v1/"), f"not the public API: {url}"
         if method == "GET" and path == "/api/v1/openapi.json":
             assert "Authorization" not in headers, "the document is public"
             return Response(200, self.document)
+        if method == "GET" and path == "/api/v1/gamma":
+            assert "Authorization" not in headers and "X-Bittensor-Signature" not in headers
+            self.requests.append((method, "/api/v1/gamma", None, dict(headers)))
+            return Response(200, {"kind": "gamma", "protocol": "btauth/1", "receiver": self.receiver,
+                                  "max_age_seconds": 10, "allowed_skew_seconds": 2,
+                                  "schemes": ["sr25519", "ed25519", "hashed", "hashed-ed25519"],
+                                  "services": "https://api.chutes.ai/gamma/services.json",
+                                  "balance": "https://api.chutes.ai/gamma/balance"})
         found = [
             (template, pattern.match(path), names, operation)
             for verb, template, pattern, names, operation in OPERATIONS
@@ -320,7 +370,10 @@ class ApiV1:
         self.requests.append((method, template, copy.deepcopy(body), dict(headers)))
         request_id = f"v1-{len(self.requests):04d}"
         try:
-            self._authorize(operation, headers)
+            if "X-Bittensor-Signature" in headers:
+                self._verify_gamma(operation, method, url, raw, headers)
+            else:
+                self._authorize(operation, headers)
             check_body(self.document["paths"][template][method.lower()], body, self.document)
             idem = headers.get("Idempotency-Key")
             if idem is not None:
@@ -353,6 +406,35 @@ class ApiV1:
             return Response(exc.status, {"error": error},
                             {"X-Compute-Problem": exc.code, "X-Request-Id": request_id, **exc.headers})
 
+    def _verify_gamma(self, operation, method, url, raw, headers):
+        """A hotkey's request, as the site checks it (btauth/1)."""
+        from bittensor_wallet import Keypair
+
+        assert "Cookie" not in headers and "Origin" not in headers, "a native request sends no browser headers"
+        if "Authorization" in headers:
+            raise Refusal(401, "gamma_credential_mixed", "A signed request carries no other credential.")
+        security = operation.get("security") or []
+        if not security or security == [{"session": []}]:
+            raise AssertionError(f"{operation['operationId']} takes no hotkey")
+        if any(headers.get(name) is None for name in GAMMA_HEADERS) or headers["X-Bittensor-Version"] != "1":
+            raise Refusal(401, "gamma_malformed", "Malformed btauth/1 request.")
+        assert headers.get("X-Bittensor-Crypto") in (None, "sr25519")
+        hotkey, receiver = headers["X-Bittensor-Hotkey"], headers["X-Bittensor-Receiver"]
+        if receiver != self.receiver:
+            raise Refusal(401, "gamma_receiver", "btauth/1 receiver must be this site's.")
+        nonce = int(headers["X-Bittensor-Nonce"])
+        target = url[len(ORIGIN):]
+        payload = btauth_payload(method, target, raw, nonce, hotkey, receiver)
+        signature = bytes.fromhex(headers["X-Bittensor-Signature"].removeprefix("0x"))
+        if not Keypair(ss58_address=hotkey).verify(payload, signature):
+            raise Refusal(401, "gamma_signature_invalid", "Invalid btauth/1 signature.")
+        if (hotkey, nonce) in self.nonces:
+            raise Refusal(401, "gamma_replayed", "Replayed btauth/1 request.")
+        self.nonces.add((hotkey, nonce))
+        self.signed.append((method, target, raw, nonce))
+        if hotkey not in self.gamma:
+            raise Refusal(402, "insufficient_balance", "Spend gamma at a Chutes service hotkey first.")
+
     def _authorize(self, operation, headers):
         assert "Cookie" not in headers and "Origin" not in headers, "a native request sends no browser headers"
         security = operation.get("security") or []
@@ -378,6 +460,13 @@ class ApiV1:
     # -- account -----------------------------------------------------------------------------
 
     def op_whoami(self, args, params, body, headers):
+        if "X-Bittensor-Hotkey" in headers:
+            hotkey = headers["X-Bittensor-Hotkey"]
+            return 200, {"kind": "whoami", "id": self.user, "user_id": self.user, "username": USERNAME,
+                         "credential": "gamma", "key": None,
+                         "gamma": {"hotkey": hotkey, "gamma_only": self.gamma[hotkey]},
+                         "access": {"compute": True, "sandboxes": True, "staff": False},
+                         "balance": {"available_usd": self.balance, "launch_minimum_usd": None}}
         token = headers["Authorization"].removeprefix("Bearer ")
         return 200, {"kind": "whoami", "id": self.user, "user_id": self.user, "username": USERNAME,
                      "credential": "api_key",

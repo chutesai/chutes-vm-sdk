@@ -33,37 +33,59 @@ commands need `--profile vms` (the bundle's client uses `vms` by default). Verif
 ## Use
 
 ```sh
-chutes auth login --profile vms
-chutes trust save --profile vms --review REVIEW_ID
-chutes connect --profile vms --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
-chutes ssh --profile vms --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
-chutes connect --iface chutes0 --down
+export CHUTES_VMS_API_KEY=cvk_...         # Account → API keys on vms.chutes.ai, or: vms auth login
+vms whoami
+vms run ubuntu-24.04 --json               # review, trust save, launch, wait and verify
+vms ps
+vms ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms rm CONTAINER_ID --yes
 ```
 
-`chutes doctor` checks this computer first: Python, the platform, the verifier, the tunnel tools,
-the CLI session and whether the site answers. `auth login` prints a short code and the site's
-approval page; approve the code there while signed in to vms.chutes.ai. Run `trust save` when you review a deployment on the site, before you
-deploy it (the review shows its id): it checks what the site shows against the keys built into the
-client and writes the trust file `~/.chutes/trust/<job id>.json` once. `connect` verifies the
-machine against that file and brings up a WireGuard tunnel to the job; `ssh` does the same and
-opens a shell; `connect --down` removes the tunnel.
+A vms API key is scoped (compute, connect, read, sandbox) and expires (1 to 90 days). The client
+takes it from `CHUTES_VMS_API_KEY`, else from the file `vms auth login` saves
+(`~/.chutes/profiles/vms.api-key.json`, mode 0600); `auth login` prints a short code and the site's
+approval page, and you approve it there while signed in. The key goes only to vms.chutes.ai, as a
+bearer credential to its public API (`/api/v1`), and is never printed.
+
+`vms run IMAGE|OS` does in one command what the site's Deploy page and `trust save` do together:
+it reviews the configuration, saves the review's trust file (checked against the keys built into
+the client, written once to `~/.chutes/trust/<job id>.json`), launches, waits until the container
+runs and verifies it once (the machine's hardware evidence, its base image and the signed runtime
+statement). It never asks: it accepts the reviewed price and base-image policy and names both in
+its result; `--policy-sha256` pins a Traditional Cloud offer's policy. By default it runs on the
+cheapest offer (a bare-metal host at its smallest size); `--where`, `--tee`, `--region` and
+`--offer` choose another (`vms offers` lists them). `ps`, `get`, `wait`, `stop`, `start`, `rm`
+and `verify` manage containers; `vm create` makes an owner VM and unlocks it, with its key
+backups written to `--backup-dir`; `volume`, `endpoint`, `image`, `ssh-key` and `billing` cover
+the rest. `ssh` and `connect` verify the machine against the trust file before every session.
+
+`vms doctor` checks this computer first: Python, the platform, the verifier, the tunnel tools,
+the key or CLI session and whether the site answers. A connection-only pairing
+(`auth login --pairing`) still works for `trust save`, `connect` and `ssh`.
 
 ### Scripts and agents
 
 Every command takes `--json`: standard output then carries one JSON result document, and a
-failure's error object (`code`, `message`, `retryable`, `http_status`, `exit_code`) is the last
-line of standard error. Exit codes name the kind of failure (3 not signed in, 5 not found, 10
-verification failed, 11 rate limited, 12 platform error, and more). No prompt waits when a flag
-gives its answer: `--yes` (or `CHUTES_VMS_YES=1`), `--passphrase-file`, `--phrase-file`,
-`--phrase-out`; without a terminal and without the flag, a command exits 2 at once. A rate-limited
-read is sent again after the site's `Retry-After`. [docs/agents.md](docs/agents.md) describes the
-contract, every code and the retries.
+failure's error object (`code`, `message`, `retryable`, `http_status`, `exit_code`, `request_id`,
+`details`) is the last line of standard error. Exit codes name the kind of failure (3 no usable
+key, 4 not permitted, 5 not found, 6 conflict, 7 funds, 8 wait timed out, 9 no capacity, 10
+verification failed, 11 rate limited, 12 platform error). No prompt waits when a flag gives its
+answer: `--yes` (or `CHUTES_VMS_YES=1`), `--passphrase-file`, `--phrase-file`, `--phrase-out`;
+without a terminal and without the flag, a command exits 2 at once. Creates and changes take
+`--idempotency-key` (a new one is made otherwise and named in the result), so a retry with the same
+key returns the first result. [docs/agents.md](docs/agents.md) describes the contract, every code
+and the retries.
 
 ```sh
-chutes doctor --json
-chutes volume list --json | jq -r '.items[].id'
-chutes volume delete VOLUME_ID --yes --json
+vms doctor --json
+vms run alpine-3.24 --idempotency-key "$RUN_ID" --json | jq -r .id
+vms ps --json | jq -r '.items[].id'
+vms rm "$ID" --yes --json
 ```
+
+`scripts/live_smoke.py` runs the commands against vms.chutes.ai with a key from a file
+(`CHUTES_VMS_LIVE_SMOKE=1 python3 scripts/live_smoke.py --key-file PATH`): it creates, verifies and
+removes the cheapest container.
 
 [docs/chutes.md](docs/chutes.md) covers defining chutes (images, cords, node selectors) with this
 package.

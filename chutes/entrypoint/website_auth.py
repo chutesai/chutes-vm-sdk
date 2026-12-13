@@ -1128,13 +1128,13 @@ def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
     try:
         profile = required_profile(profile)
         revoked = []
-        gamma_saved = None
+        gamma_saved, gamma_removed = None, False
         if vms_gamma.config_path(profile).exists():
             try:
                 gamma_saved = vms_gamma.read_config(profile)
             except cli_contract.CliError:
                 gamma_saved = None
-            vms_gamma.remove_config(profile)
+            gamma_removed = vms_gamma.remove_config(profile)
             hotkey = gamma_saved.ss58 if gamma_saved is not None else None
             revoked.append({"kind": "gamma", "id": hotkey})
             typer.echo(
@@ -1156,7 +1156,7 @@ def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
             vms_api.remove_key_file(profile)
         environment = bool(os.environ.get(vms_api.KEY_ENV, "").strip())
         if _paired_file(profile) or (
-            saved is None and not environment and gamma_saved is None and not gamma_environment
+            saved is None and not environment and not gamma_removed and not gamma_environment
         ):
             # The saved key is gone by now: without a key or a hotkey in the environment, _load is
             # the pairing.

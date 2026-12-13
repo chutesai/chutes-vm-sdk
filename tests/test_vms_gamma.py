@@ -412,3 +412,11 @@ def test_doctor_names_the_hotkey_and_creates_nothing(wallets, monkeypatch, tmp_p
     use_env(monkeypatch, wallets, hotkey="missing")
     monkeypatch.setattr(vms_gamma, "_signers", {})
     assert doctor.check_session("vms")["status"] == "fail"
+
+
+def test_logout_forgets_a_broken_saved_hotkey_too(api, wallets):
+    path = vms_gamma.config_path("vms")
+    path.write_text("not a config")
+    os.chmod(path, 0o600)
+    result = document(run("auth", "logout", "--profile", "vms", "--json"))
+    assert result["credentials"] == [{"kind": "gamma", "id": None}] and not path.exists()

@@ -1,4 +1,5 @@
-# The test suite on CPython 3.12 (ubuntu-24.04's python3). The runtime bundle build (make
+# The test suite on CPython 3.12 (ubuntu-24.04's python3), and vms-tunnel's Go tests with the
+# pinned Go toolchain (make tunnel-test). The runtime bundle build (make
 # runtime-bundle) downloads the pinned inputs and is not part of CI. actions/checkout is pinned by
 # commit: 11bd7190... is the tag v4.2.2
 # (git ls-remote https://github.com/actions/checkout refs/tags/v4.2.2).
@@ -15,3 +16,10 @@ jobs:
           persist-credentials: false
       - run: python3 --version
       - run: make test PYTHON=python3
+  tunnel:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683  # v4.2.2
+        with:
+          persist-credentials: false
+      - run: make tunnel-test

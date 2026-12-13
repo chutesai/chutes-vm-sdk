@@ -9,6 +9,7 @@
 # make runtime-pin     the layer pin of the built bundle, as chutes/entrypoint/runtime_bundle_pins.json
 #                      holds it
 # make lock            re-resolve requirements-test.txt from requirements-test.in (needs uv)
+# make tunnel-test     go vet and go test of vms-tunnel (tunnel/), with the pinned Go toolchain
 PYTHON ?= python3.12
 VENV ?= .venv
 OUT ?= out
@@ -16,9 +17,12 @@ BUILDER ?= buildah
 PYTEST_ARGS ?=
 COSIGN_URL = https://github.com/sigstore/cosign/releases/download/v2.5.3/cosign-linux-amd64
 COSIGN_SHA256 = 783b5d6c74105401c63946c68d9b2a4e1aab3c8abce043e06b8510b02b623ec9
+GO_URL = https://go.dev/dl/go1.27.5.linux-amd64.tar.gz
+GO_SHA256 = 174b28eaedab04ef98bf14ee72d24122d14f66fcde618c76028b61d9f88fff91
+GO_ENV = env GOTOOLCHAIN=local GOFLAGS=-mod=readonly GOTELEMETRY=off CGO_ENABLED=0
 BUILD_ENV = env -i PATH=/usr/bin:/bin HOME=$(abspath $(OUT))/home LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1
 
-.PHONY: test venv wheel runtime-wheel runtime-bundle runtime-pin lock clean
+.PHONY: test venv wheel runtime-wheel runtime-bundle runtime-pin lock tunnel-test clean
 
 test: venv $(OUT)/tools/cosign
 	mkdir -p $(OUT)
@@ -45,6 +49,18 @@ $(OUT)/tools/cosign:
 	echo "$(COSIGN_SHA256)  $@.partial" | sha256sum --check --quiet
 	chmod 0755 $@.partial
 	mv $@.partial $@
+
+tunnel-test: $(OUT)/tools/go/bin/go
+	cd tunnel && $(GO_ENV) $(abspath $(OUT))/tools/go/bin/go vet ./...
+	cd tunnel && $(GO_ENV) $(abspath $(OUT))/tools/go/bin/go test -count=1 ./...
+
+$(OUT)/tools/go/bin/go:
+	mkdir -p $(OUT)/tools
+	curl -fsSL -o $(OUT)/tools/go.tar.gz.partial $(GO_URL)
+	echo "$(GO_SHA256)  $(OUT)/tools/go.tar.gz.partial" | sha256sum --check --quiet
+	rm -rf $(OUT)/tools/go
+	tar -xzf $(OUT)/tools/go.tar.gz.partial -C $(OUT)/tools
+	rm $(OUT)/tools/go.tar.gz.partial
 
 $(OUT)/build-venv/.installed: scripts/build-requirements.txt
 	rm -rf $(OUT)/build-venv

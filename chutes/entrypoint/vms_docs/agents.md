@@ -31,6 +31,24 @@ Commands authenticate with a vms API key (`cvk_…`), scoped and expiring:
 
 The key goes only to vms.chutes.ai's public API (`/api/v1`) as `Authorization: Bearer`.
 
+### A Bittensor hotkey instead of a key (gamma)
+
+A hotkey whose Chutes account is funded with gamma (https://api.chutes.ai/gamma/services.json)
+signs every request (btauth/1) and acts as that account, with every scope above:
+
+- `vms auth gamma --wallet WALLET --hotkey HOTKEY [--wallet-path DIR]` checks the hotkey file
+  (unencrypted sr25519; the default directory is `~/.bittensor/wallets`), reads the site's receiver
+  (`GET /api/v1/gamma`) and makes a signed `whoami`. Then it saves where the hotkey is (never the
+  key) in `~/.chutes/profiles/vms.gamma.json` (mode 0600). `vms auth logout` forgets it; the
+  wallet is never touched.
+- `CHUTES_VMS_GAMMA_WALLET`, `CHUTES_VMS_GAMMA_HOTKEY` and `CHUTES_VMS_GAMMA_WALLET_PATH` name a
+  hotkey for one run. Order: `CHUTES_VMS_API_KEY`, then a hotkey (environment, then saved), then
+  the saved key.
+- Each request carries `X-Bittensor-Version`, `-Hotkey`, `-Receiver`, `-Nonce` and `-Signature`
+  over its method, path and query, and body exactly as sent; every attempt is signed again.
+- A hotkey cannot make, list or revoke vms API keys (a signed-in browser session does that), and
+  its sandbox runs cannot bill Chutes models.
+
 ## Output
 
 Add `--json` to any command, before or after its arguments, or set `CHUTES_VMS_OUTPUT=json`.
@@ -116,6 +134,10 @@ command has run that long (`"timed_out": true`).
 The website's codes pass through as they are: the vms API's error code (`error.code`, also
 `X-Compute-Problem`), such as `key_invalid`, `key_expired`, `key_revoked` (3), `key_scope_missing`
 (4), `chutes_balance_required` (7), `idempotency_key_reused` (6), `capacity_unavailable` (9).
+A hotkey's refusals: `gamma_signature_invalid`, `gamma_stale`, `gamma_replayed`,
+`gamma_receiver`, `gamma_protected`, `gamma_malformed`, `gamma_credential_mixed`,
+`gamma_not_enabled` (3), `gamma_rate_limited` (11), `gamma_unavailable` (12) and
+`insufficient_balance` (7: no gamma behind the hotkey).
 This client adds:
 
 | Code | Exit | When |
@@ -134,6 +156,7 @@ This client adds:
 | `network_error`, `site_unreachable`, `broker_unavailable`, `stage0_unreachable` | 12 | No answer from the website, an owner VM's boot stage or the machine |
 | `not_waiting` | 6 | The deployment is not waiting for an image or volume key |
 | `pairing_expired`, `login_expired` | 8 | `auth login` was not approved in time |
+| `gamma_wallet_not_found`, `gamma_hotkey_unsupported`, `gamma_config_invalid` | 3 | The hotkey file is missing, encrypted or not sr25519, or the saved hotkey config is not usable |
 | `access_denied` | 4 | The device login was denied in the browser |
 | `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
 | `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |

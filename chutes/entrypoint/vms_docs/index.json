@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "56d313172cf02c7283f8e5fedb7d06cc89ffa52dcde1342c93e1d08ecb45b8ce"
+      "sha256": "be098a535fd3f8e8099b5b54678791800b88b831cbb0556361b27c53c45b7cb3"
     },
     {
       "id": "mcp",
@@ -24,7 +24,7 @@
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "6de3cdc16f3e3c8e55fefb8a4341ca8f20f77d25fb9bd01c0186880df2f290a1"
+      "sha256": "ab6a550a0f8db5ec51a56f4e5aa2a30fb2cf6c7049d7a21063c189de2ba5939e"
     },
     {
       "id": "start",

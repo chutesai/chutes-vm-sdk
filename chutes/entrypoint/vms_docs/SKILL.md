@@ -16,7 +16,7 @@ Chutes balance until it is deleted.
    later, macOS on Apple silicon; no sudo).
 2. The key is `CHUTES_VMS_API_KEY` in the environment, or the key `vms auth login` saved (a person
    approves its code in a signed-in browser). Never print the key, write it to a file or put it on
-   a command line.
+   a command line. A Bittensor hotkey can sign instead (see "Sign with a hotkey" below).
 3. Run `vms whoami --json`: the key's scopes and expiry, the account's access and its balance.
 
 ## Rules
@@ -89,6 +89,24 @@ read from the file). Run the VM commands on the computer that created it.
 vms billing --json          # the balance and what launches need
 vms billing usage --json    # this month's metered usage
 ```
+
+## Sign with a hotkey (gamma)
+
+A Bittensor hotkey whose Chutes account is funded with gamma (see
+https://api.chutes.ai/gamma/services.json) can sign every request instead of a key:
+
+```sh
+vms auth gamma --wallet WALLET --hotkey HOTKEY --json   # checks it, then a signed whoami
+vms whoami --json                                         # "credential": "gamma"
+```
+
+- Or set `CHUTES_VMS_GAMMA_WALLET` and `CHUTES_VMS_GAMMA_HOTKEY` (and
+  `CHUTES_VMS_GAMMA_WALLET_PATH`, default `~/.bittensor/wallets`) for one run.
+  `CHUTES_VMS_API_KEY`, when set, is used before the hotkey.
+- The hotkey file must be an unencrypted sr25519 hotkey. Only where it is gets saved, never the
+  key; never print or copy the wallet's files.
+- The hotkey acts as its Chutes account. Making or revoking vms API keys still needs a signed-in
+  browser session. An account with no gamma behind it is exit 7 (`insufficient_balance`).
 
 ## MCP
 

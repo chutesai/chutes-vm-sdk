@@ -40,6 +40,9 @@ setup(
             "runtime_bundle_pins.json",
             # The BIP-39 English word list owner_phrase reads (its sha256 is pinned in the code).
             "bip39_english.txt",
+            # vms docs: the docs pages and the skill, with their index.
+            "vms_docs/*.md",
+            "vms_docs/index.json",
         ],
     },
     install_requires=[
@@ -78,6 +81,8 @@ setup(
     ],
     extras_require={
         "dev": ["black", "flake8", "wheel", "pytest", "pytest-asyncio"],
+        # vms mcp: the official MCP Python SDK (the client's archives and bundle install it).
+        "mcp": ["mcp==2.3.0"],
     },
     classifiers=[
         "Development Status :: 3 - Alpha",

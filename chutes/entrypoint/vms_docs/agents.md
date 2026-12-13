@@ -1,0 +1,271 @@
+# Scripts and agents
+
+The `vms` command (also installed as `chutes`) has one contract for scripts and AI agents:
+`--json` on every command, exit codes that say what kind of failure happened, one error object,
+and no prompt when a flag gives the answer. Verification stays on: `run`, `verify`, `connect`,
+`ssh`, `container unlock` and `endpoint call` check the machine on every run, with or without
+`--json`.
+
+## The key
+
+Commands authenticate with a vms API key (`cvk_…`), scoped and expiring:
+
+| Scope | Grants |
+|---|---|
+| `compute` | create and manage containers, VMs, volumes, endpoints, images and SSH keys (includes `connect` and `read`) |
+| `connect` | verify and connect only |
+| `read` | lists, offers, usage and billing |
+| `sandbox` | the sandbox API |
+
+- **From the environment:** `CHUTES_VMS_API_KEY=cvk_…` (Account → API keys on vms.chutes.ai). It
+  is used before any saved key, and it names the vms site, so `--profile` is not needed.
+- **Device login:** `vms auth login [--scope compute] [--expires-days 30] [--label NAME]` prints a
+  code and the approval page; approve it in a signed-in browser. Without a terminal (or with
+  `--json`) the code is one JSON object on standard error, `{"verification_uri", "user_code",
+  "expires_in"}`, while the command waits. The key is saved in `~/.chutes/profiles/vms.api-key.json`
+  (mode 0600) and printed nowhere; the result names its id, scopes and expiry.
+- `vms auth status` names the key in use; `vms auth logout` revokes the saved key and removes it
+  (a key in the environment is not revoked).
+- `vms auth login --pairing` makes the earlier connection-only session instead; `trust save`,
+  `connect` and `ssh` still take it.
+
+The key goes only to vms.chutes.ai's public API (`/api/v1`) as `Authorization: Bearer`.
+
+## Output
+
+Add `--json` to any command, before or after its arguments, or set `CHUTES_VMS_OUTPUT=json`.
+Then:
+
+- standard output carries exactly one JSON document, written when the command ends;
+- everything printed for people goes to standard error;
+- a failure prints nothing on standard output, and its error object is the last line of standard
+  error.
+
+### The result object
+
+```json
+{"schema": "chutes.cli.v1", "ok": true, "command": "volume get", "kind": "volume",
+ "id": "5f1c2d3e-4b5a-4c6d-8e7f-901234567890", "name": "data-1", "state": "available",
+ "size_gb": 20, "zone": "us-central1-a", "custody": "owner", "attached": null,
+ "created_at": "2026-10-21T22:00:00Z"}
+```
+
+Every result has `schema`, `ok`, `command`, `kind` and `id` (`null` when the result names no single
+resource). A list puts its entries in `items`, each with its own `kind` and `id`:
+
+```json
+{"schema": "chutes.cli.v1", "ok": true, "command": "volume list", "kind": "volume_list",
+ "id": null, "items": [{"kind": "volume", "id": "5f1c…", "name": "data-1", "state": "available"}],
+ "enabled": true, "reason": null}
+```
+
+A command that runs something remote reports its exit status in the result, and the process exits
+with that status: `ssh --command` and `vm connect -- COMMAND` give `exit_code`, `stdout` and
+`stderr`. `doctor` reports `passed` and its checks. Such a result with a non-zero status has
+`"ok": false` and `exit_code`.
+
+### The error object
+
+```json
+{"schema": "chutes.cli.v1", "ok": false, "command": "volume get",
+ "error": {"code": "volume_not_found", "message": "…", "retryable": false, "http_status": 404,
+           "exit_code": 5, "retry_after": null, "hint": null, "request_id": "v1-…", "details": null}}
+```
+
+| Field | Meaning |
+|---|---|
+| `code` | The website's machine code (`X-Compute-Problem`) when it gave one, else this client's (below) |
+| `message` | The text a person sees |
+| `retryable` | `true` when running the same command again later can succeed |
+| `http_status` | The website's HTTP status, or `null` for a local failure |
+| `exit_code` | The process exit code |
+| `retry_after` | Seconds the website asked to wait (a rate limit), or `null` |
+| `hint` | What to do next, or `null` |
+| `request_id` | The site's request id (`X-Request-Id`), or `null` |
+| `details` | What the failure names besides its text, or `null`: `resource` (the last state of what a wait gave up on), `idempotency_key` (the key to retry with), `validation` (the API's field errors) |
+
+## Exit codes
+
+| Code | Meaning | What to do |
+|---|---|---|
+| 0 | Success | |
+| 1 | Other error | Read `error.code` |
+| 2 | Usage: a bad flag or value, or input a prompt would ask for is missing without a terminal | Fix the command (add `--yes`, a file) |
+| 3 | No usable key: missing, invalid, expired or revoked (or the CLI session ended) | Set `CHUTES_VMS_API_KEY` or run `vms auth login` |
+| 4 | Not permitted for this account | Ask the account's owner |
+| 5 | Not found | |
+| 6 | Conflict: the resource is in another state, or changed | Read its state, then decide |
+| 7 | The balance is below what the action needs | Add credits |
+| 8 | A wait timed out; the resource still exists | Wait again, or delete it |
+| 9 | No capacity or offer for this choice | Choose another region or machine |
+| 10 | Verification failed | Stop; do not retry blindly |
+| 11 | Rate limited, after the client's own retries | Wait, then run it again |
+| 12 | Platform or network error | Run it again; it is safe to retry |
+
+Without `--json` the exit codes are the same and the message goes to standard error.
+
+## Error codes
+
+The website's codes pass through as they are: the vms API's error code (`error.code`, also
+`X-Compute-Problem`), such as `key_invalid`, `key_expired`, `key_revoked` (3), `key_scope_missing`
+(4), `chutes_balance_required` (7), `idempotency_key_reused` (6), `capacity_unavailable` (9).
+This client adds:
+
+| Code | Exit | When |
+|---|---|---|
+| `not_signed_in` | 3 | No CLI session on this computer, or it ended |
+| `usage_error` | 2 | A bad flag or value, an unknown profile |
+| `confirmation_required` | 2 | A destructive command without `--yes` and without a terminal |
+| `input_required` | 2 | A passphrase or phrase without its flag and without a terminal |
+| `input_invalid` | 2 | A passphrase or phrase file that is empty, too large or not UTF-8 |
+| `file_not_found` | 2 | A file named on the command line does not exist |
+| `declined` | 1 | You answered no at a prompt |
+| `verification_failed` | 10 | The machine, its runtime statement or the endpoint did not verify |
+| `verifier_unavailable` | 1 | chutes-attest is missing or too old (`chutes doctor` says which) |
+| `verifier_unsupported` | 1 | The installed verifier cannot read what this machine states |
+| `connection_refused` | 1 | Connect or ssh stopped before reaching the machine |
+| `network_error`, `site_unreachable`, `broker_unavailable`, `stage0_unreachable` | 12 | No answer from the website, an owner VM's boot stage or the machine |
+| `not_waiting` | 6 | The deployment is not waiting for an image or volume key |
+| `pairing_expired`, `login_expired` | 8 | `auth login` was not approved in time |
+| `access_denied` | 4 | The device login was denied in the browser |
+| `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
+| `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |
+| `policy_mismatch` | 6 | The saved trust file names another policy than the one chosen; nothing was launched |
+| `not_restartable` | 6 | `start` of a container whose machine was deleted at Stop |
+| `http_<status>` | by status | A website refusal without a code |
+| `internal_error` | 1 | An unexpected failure in this client |
+
+## No prompts
+
+A command given its input never asks:
+
+- **Confirmations.** Every command that deletes, revokes or approves takes `--yes`;
+  `CHUTES_VMS_YES=1` answers yes for all of them. On a terminal without `--yes` they ask. Without a
+  terminal and without `--yes` they exit 2 (`confirmation_required`) before anything is sent.
+  Commands with `--yes`: `vm delete`, `vm revoke`, `vm image delete`, `vm volume delete`,
+  `vm volume forget`, `vm unlock` and `vm connect` (`--accept-reinitialise`,
+  `--accept-reinitialise-volume`),
+  `vm boot-update`, `volume delete`, `volume approve`, `image delete`, `container unlock`,
+  `trust save` (a reviewed volume's approval), `endpoint keys revoke`, `endpoint vm delete`,
+  `endpoint vm image delete`. `vm delete` of an owner VM whose host is unreachable also asks
+  whether to forget its keys on this computer: `--forget-keys` or `--keep-keys` answers; without a
+  terminal it keeps them.
+- **Passphrases** (key backups and keyrings): `--passphrase-file FILE` (`-` reads standard
+  input) or `--passphrase-fd N`, on `vm key-backup`, `vm key-restore`, `vm volume key-backup`,
+  `vm volume key-restore`, `vm volume delete --new-backup`, and `vm unlock`/`vm connect` with
+  `--backup-dir`. One trailing newline is not part of the passphrase.
+- **Phrases you already have:** `--phrase-file FILE` or `--phrase-fd N` on `volume key add` and
+  `volume approval-key add`.
+- **New phrases:** `--phrase-out FILE` on `volume key init`, `volume approval-key init` and
+  `volume create --key chutes` writes the new phrase to a new file (mode 0600) instead of showing
+  it and asking for three of its words.
+
+Without a terminal and without the flag, a command that needs a passphrase or phrase exits 2
+(`input_required`) and names the flag. Secrets never go on the command line.
+
+No command asks whether to create something: `trust save` accepts what the review shows, and its
+result names the policy (`policy_sha256`), offer and base image it pinned.
+
+## Create, wait and verify
+
+`vms run IMAGE|OS` (`vms container create`) reviews the configuration, saves the review's trust
+file, launches, waits until the container runs and verifies it once, in one command:
+
+```sh
+vms run alpine-3.24 --json
+```
+
+```json
+{"schema": "chutes.cli.v1", "ok": true, "command": "run", "kind": "container",
+ "id": "0d2b8f8b-…", "name": "alpine-3-24-…", "runtime": "job", "where": "bare-metal", "tee": "tdx",
+ "job_id": "0d2b8f8b-…", "review_id": "3be83998-…", "operation_id": "3be83998-…",
+ "idempotency_key": "…", "price": {"account": {…}, "hourly_usd": 0.0436, "currency": "USD"},
+ "policy": {"accepted": true, "offer_id": null, "policy_sha256": null,
+            "trust_mode": "bare-metal-receipt-statement", "base_image": {…}},
+ "trust_file": "~/.chutes/trust/0d2b8f8b-….json", "phase": "running", "verified": true,
+ "verification": {"verified": true, "tee": "tdx", "runtime_statement": true, "checks": […]}}
+```
+
+- **Where:** the cheapest offer now (a bare-metal host, 2 vCPU and 2 GiB); `--where cloud|bare-metal`,
+  `--tee tdx|snp`, `--region`, `--offer ID` (from `vms offers`), `--vcpus`, `--memory`.
+- **What:** an OS card (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a
+  public image (imported first, or reused), or an image id; `--command`, `--port`, `--egress`,
+  `--root`, `--volume ID[:PATH]` (Traditional Cloud), `--endpoint owner|isolated` with
+  `--endpoint-port` and `--route`.
+- **No prompts:** it accepts the reviewed price and base-image policy and names both in the result
+  (`price`, `policy`); `--policy-sha256` launches only on a Traditional Cloud offer with that exact
+  policy, and a saved trust file naming another policy stops before the launch (exit 6).
+- **Wait:** `--wait` (default) up to `--timeout` (default 10m); `--no-wait` returns after the launch.
+  A timeout exits 8 and the container still exists.
+- **Verify:** always. A container that does not verify exits 10 and is left for you to inspect or
+  remove; it is never retried. `vms verify ID` checks it again; `vms wait ID --for verified` waits
+  and verifies.
+- **Idempotency:** `--idempotency-key K` (or `CHUTES_VMS_IDEMPOTENCY_KEY`); without one a new key is
+  made and named in the result and in a failure's `details`. The same command with the same key
+  returns the same container; another command with it is exit 6 (`idempotency_key_reused`).
+
+`vms ps [--all]`, `vms get ID`, `vms wait ID --for running|verified|stopped|deleted`, `vms stop ID
+[--wait]`, `vms start ID` and `vms rm ID… --yes` (stop, then delete its definition) manage
+containers. `vms vm create --backup-dir DIR --passphrase-file FILE` reviews an owner VM, saves its
+trust file (its keys are made on this computer), writes and verifies the key backup into `DIR`,
+launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too).
+`vms volume create` uses a Chutes-managed key by default (`--key owner` to hold it yourself).
+
+## Rate limits
+
+When the website answers HTTP 429, the client waits and sends the request again:
+
+- a read (a list, a get, a status, the runtime statement for a check) is always sent again;
+- a request with an `Idempotency-Key` (its replay is safe);
+- any other request only when the website says it did nothing: `X-Compute-Submitted: false`, or
+  one of its own rate-limit codes (`account_rate_limited`, `address_rate_limited`,
+  `owner_vm_rate_limited`, `container_image_rate_limited`, `api_key_rate_limited`), which it
+  answers before acting.
+
+A create sent again while the first request with the same key still runs
+(`idempotency_in_progress`) is asked again after its `Retry-After`, within the same budget.
+
+It waits for the answer's `Retry-After`, or 2, 4, 8, 16 seconds without one, sends at most 5
+times, and waits no more than 300 seconds in all (`CHUTES_VMS_RETRY_WAIT` sets the budget; `0`
+turns retries off). A wait that would pass the budget is not started. The command then exits 11
+with the website's code and its `retry_after`. Each wait prints one line on standard error.
+
+## Check the computer first
+
+`chutes doctor` checks, without changing anything: the client and Python version, the platform,
+the verifier (chutes-attest), the tunnel tools (`wg`, `wg-quick`, `wireguard-go`, `ip`, `ssh`,
+`sudo`), the site this client uses, the CLI session on this computer (present and not expired;
+nothing is sent with it) and whether the site answers (`GET /api/health`). Each check is `ok`,
+`warn` or `fail`, with what to do. It exits 1 when a check fails.
+
+## Examples
+
+```sh
+vms doctor --json
+vms whoami --json
+vms offers --kind container --json | jq -r '.items[0].id'
+ID=$(vms run alpine-3.24 --idempotency-key "$RUN_ID" --json | jq -r .id)
+vms verify "$ID" --json
+vms rm "$ID" --yes --json
+chutes volume list --json | jq -r '.items[].id'
+chutes trust save --review "$REVIEW_ID" --json | jq -r .path
+chutes ssh --job "$JOB_ID" --trust-file ~/.chutes/trust/"$JOB_ID".json --command 'uname -a' --json
+chutes vm key-backup "$VM_ID" --out vm-keys.bak --passphrase-file pass.txt --json
+printf '%s' "$PASSPHRASE" | chutes vm key-restore vm-keys.bak --passphrase-file - --json
+chutes volume delete "$VOLUME_ID" --yes --json
+```
+
+A script reads the exit code first: 0 for the result on standard output, otherwise the last line
+of standard error.
+
+## MCP server, skill and offline docs
+
+- `vms mcp` serves these commands to a coding agent as MCP tools, on standard input and output:
+  `claude mcp add vms -- vms mcp`, or `codex mcp add vms -- vms mcp`. Each tool answers the
+  document its command prints with `--json`, with the same exit codes in `error.exit_code`. Tools
+  that stop or delete send nothing without `confirm: true`.
+- `vms skill install` writes the vms skill (`SKILL.md`) into `~/.claude/skills/vms` and
+  `~/.agents/skills/vms`; `vms skill uninstall` removes it.
+- `vms docs --list` and `vms docs TOPIC` print the documentation as Markdown, without a network.
+
+[mcp.md](mcp.md) describes the tools and their setup.

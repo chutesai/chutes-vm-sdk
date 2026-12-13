@@ -20,6 +20,9 @@ PACKAGE_DATA = (
     "vms-validator-ca.pem",
     "runtime_bundle_pins.json",
     "bip39_english.txt",
+    "vms_docs/index.json",
+    "vms_docs/SKILL.md",
+    "vms_docs/agents.md",
 )
 
 
@@ -80,6 +83,8 @@ def test_the_wheel_carries_the_package_data_byte_for_byte(tmp_path):
         metadata = archive.read(f"chutes-{VERSION}.dist-info/METADATA").decode()
         names = archive.namelist()
     assert "License-Expression: LicenseRef-PolyForm-Shield-1.0.0" in metadata
+    # vms mcp's MCP Python SDK, pinned, as the "mcp" extra (the guest runtime does not install it).
+    assert 'Requires-Dist: mcp==2.3.0; extra == "mcp"' in metadata
     assert f"chutes-{VERSION}.dist-info/licenses/LICENSE" in names
     assert f"chutes-{VERSION}.dist-info/licenses/NOTICE" in names
 

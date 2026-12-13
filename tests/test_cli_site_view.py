@@ -10,6 +10,7 @@ from chutes import cli
 from chutes.entrypoint import website_auth as auth
 
 SITE_COMMANDS = {
+    "mcp", "skill", "docs",
     "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container", "doctor",
     "whoami", "offers", "billing", "run", "ps", "get", "wait", "stop", "start", "rm", "verify",
     "ssh-key",

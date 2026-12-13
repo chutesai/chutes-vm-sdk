@@ -1,8 +1,17 @@
 #!/usr/bin/env python
 
 import copy
+import sys
 
-import typer
+from chutes.entrypoint import vms_mcp
+
+# vms mcp starts without importing the rest of the command tree: a coding agent asks for the tools
+# about a second after it starts the server, about as long as that import takes.
+_MCP_START = vms_mcp.fast_start(sys.argv)
+if _MCP_START is not None:
+    sys.exit(vms_mcp.run_fast(_MCP_START))
+
+import typer  # noqa: E402
 from typer.core import TyperGroup
 from chutes import cli_contract
 from chutes.entrypoint.api_key import create_api_key
@@ -32,6 +41,7 @@ from chutes.entrypoint.volume import volume_app
 from chutes.entrypoint.container_image import image_app
 from chutes.entrypoint.doctor import doctor
 from chutes.entrypoint import vms_account, vms_containers, vms_resources, vms_vms
+from chutes.entrypoint import vms_docs, vms_skill
 from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
 
 # The commands a site's program client lists. Where the installation's site marker makes the site
@@ -39,6 +49,7 @@ from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
 # still work); without the marker everything is listed.
 SITE_COMMANDS = {
     "vms": (
+        "mcp", "skill", "docs",
         "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container",
         "doctor", "whoami", "offers", "billing", "run", "ps", "get", "wait", "stop", "start", "rm",
         "verify", "ssh-key",
@@ -190,6 +201,12 @@ vm_app.command("get")(vms_vms.get)
 vm_app.command("wait")(vms_vms.wait)
 vm_app.command("rm", help="Delete an owner VM (vm delete).")(vm_module.delete)
 vms_resources.register(app, endpoint_app, image_app)
+# For coding agents: the MCP server (stdio), the skill (SKILL.md) and the docs, offline.
+app.command(name="mcp", help="Serve the vms tools to a coding agent over MCP on standard input and output.")(
+    vms_mcp.serve
+)
+app.add_typer(vms_skill.skill_app, name="skill")
+app.command(name="docs", help="Print the documentation as Markdown, from this client (no network).")(vms_docs.docs)
 
 # Chutes
 app.add_typer(chutes_app, name="chutes")

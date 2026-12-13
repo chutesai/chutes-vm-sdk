@@ -257,3 +257,15 @@ chutes volume delete "$VOLUME_ID" --yes --json
 
 A script reads the exit code first: 0 for the result on standard output, otherwise the last line
 of standard error.
+
+## MCP server, skill and offline docs
+
+- `vms mcp` serves these commands to a coding agent as MCP tools, on standard input and output:
+  `claude mcp add vms -- vms mcp`, or `codex mcp add vms -- vms mcp`. Each tool answers the
+  document its command prints with `--json`, with the same exit codes in `error.exit_code`. Tools
+  that stop or delete send nothing without `confirm: true`.
+- `vms skill install` writes the vms skill (`SKILL.md`) into `~/.claude/skills/vms` and
+  `~/.agents/skills/vms`; `vms skill uninstall` removes it.
+- `vms docs --list` and `vms docs TOPIC` print the documentation as Markdown, without a network.
+
+[mcp.md](mcp.md) describes the tools and their setup.

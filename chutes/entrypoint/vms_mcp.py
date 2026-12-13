@@ -1,0 +1,606 @@
+"""``vms mcp``: the vms tools for coding agents over the Model Context Protocol, on standard input
+and output, on this computer.
+
+Each tool runs the code of the command it names, in this process, with this computer's vms API key
+(``CHUTES_VMS_API_KEY``, else the key ``vms auth login`` saved) and trust files, and answers the
+document that command prints with ``--json`` (``cli_contract``): ``{"schema": "chutes.cli.v1",
+"ok": true, "command": ..., "kind": ..., "id": ..., ...}``, or ``"ok": false`` with the error object
+and its ``exit_code``. Verification runs here, as it does for the command. There is no hosted
+server: the key and the checks stay on this computer.
+
+- Tools that stop or delete something take ``confirm``: without ``confirm: true`` nothing is sent and
+  the answer is ``confirmation_required`` (exit 2).
+- Every tool carries MCP annotations (read-only, destructive, idempotent, open world), which the
+  agent's client uses for its approval prompts.
+- Key scopes and budgets are the site's: its refusal is the answer (``key_scope_missing``,
+  ``key_budget_exceeded``: exit 4).
+- No answer carries a secret: the key goes only to the site, and every answer passes
+  :func:`redact`.
+
+The server is the official MCP Python SDK (``mcp``, pinned in the bundle; ``chutes[mcp]``), imported
+only when ``vms mcp`` runs. It starts without importing the rest of the command line
+(:func:`fast_start`, which ``chutes.cli`` checks first), and each tool imports its command's module
+when it is first called: a coding agent asks for the tools about a second after it starts the
+server (Codex 0.177 offers the model only the tools listed by then), and the whole command tree
+takes about that long to import."""
+
+import importlib
+import json
+import os
+import re
+import types
+from pathlib import Path
+from typing import Annotated, Dict, List, Literal, Optional
+
+import typer
+from pydantic import Field
+
+from chutes import cli_contract
+
+SERVER_NAME = "vms"
+MCP_REQUIREMENT = "mcp==2.3.0"
+# website_auth.PROFILE_HELP, without importing that module at startup.
+PROFILE_HELP = "The website: vms. Default: the site this client was installed for."
+
+INSTRUCTIONS = """\
+Tools for vms.chutes.ai (confidential containers and VMs), run on this computer with its vms API \
+key; the client verifies each machine here. Every answer is the vms command's --json document: \
+read "ok" first. When "ok" is false, read error.code and error.exit_code: 3 no usable key (the \
+user runs `vms auth login` or sets CHUTES_VMS_API_KEY); 4 not permitted (key scope or budget: ask \
+the user); 7 the balance is too low (ask the user to add credits); 8 a wait timed out and the \
+resource still exists; 9 no capacity for that choice; 10 verification failed: stop and report, \
+never retry; 12 a platform error: retry with the same idempotency_key. Pass idempotency_key on \
+creates and a ttl, and delete what you create when you are done. Tools that stop or delete take \
+confirm: set it to true only after the user agrees. The docs tool reads the documentation offline.\
+"""
+
+# MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
+KINDS = {
+    "read": {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": True},
+    "local": {"read_only_hint": True, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": False},
+    "create": {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": False, "open_world_hint": True},
+    "change": {"read_only_hint": False, "destructive_hint": False, "idempotent_hint": True, "open_world_hint": True},
+    "destroy": {"read_only_hint": False, "destructive_hint": True, "idempotent_hint": True, "open_world_hint": True},
+}
+
+# Secrets no answer may carry: vms API keys, endpoint keys, CLI session tokens, Chutes API keys,
+# and PEM private keys.
+SECRET = re.compile(
+    r"\b(?:cvk|cek|cwc|cpk)_[A-Za-z0-9._-]{16,}"
+    r"|-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----.*?(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\Z)",
+    re.DOTALL,
+)
+SECRET_FIELDS = frozenset({
+    "api_key", "access_token", "refresh_token", "authorization", "password", "passphrase",
+    "phrase", "recovery_phrase", "mnemonic", "private_key", "secret", "client_secret",
+})
+REDACTED = "[redacted]"
+
+
+def redact(value):
+    """``value`` with every secret replaced by ``[redacted]``: a string field named like a secret,
+    and anything shaped like a key or token anywhere."""
+    if isinstance(value, dict):
+        return {
+            key: REDACTED if str(key).lower() in SECRET_FIELDS and isinstance(item, str) and item
+            else redact(item)
+            for key, item in value.items()
+        }
+    if isinstance(value, (list, tuple)):
+        return [redact(item) for item in value]
+    if isinstance(value, str):
+        return SECRET.sub(REDACTED, value)
+    return value
+
+
+def call_command(function, /, **given):
+    """Call a command's function with ``given`` and every other parameter at its command-line
+    default (a typer option's own default)."""
+    import inspect
+
+    from typer.models import ParameterInfo
+
+    arguments = {}
+    parameters = inspect.signature(function).parameters
+    unknown = set(given) - set(parameters)
+    if unknown:
+        raise TypeError(f"{function.__name__} takes no {sorted(unknown)}")
+    for name, parameter in parameters.items():
+        if name in given:
+            arguments[name] = given[name]
+            continue
+        default = parameter.default
+        if isinstance(default, ParameterInfo):
+            default = default.default
+        if default is inspect.Parameter.empty or default is Ellipsis:
+            raise TypeError(f"{function.__name__} needs {name}")
+        arguments[name] = default
+    return function(**arguments)
+
+
+def answer_document(command: str, function, /, *args, **kwargs) -> tuple:
+    """``(exit code, document)``: what ``vms COMMAND --json`` answers for ``function``, with
+    secrets redacted."""
+    code, document = cli_contract.capture(command, function, *args, **kwargs)
+    return code, redact(document)
+
+
+def _unconfirmed(what: str):
+    raise cli_contract.CliError(
+        "confirmation_required",
+        f"{what}: nothing was sent. Ask the user, then call again with confirm: true.",
+        exit_code=cli_contract.EXIT_USAGE,
+        hint="Set confirm to true only after the user agrees.",
+    )
+
+
+def _labels(values: Optional[Dict[str, str]]) -> Optional[list]:
+    return [f"{key}={value}" for key, value in values.items()] if values else None
+
+
+def _path(value: Optional[str]) -> Optional[Path]:
+    return Path(value).expanduser() if value else None
+
+
+# A billing callback's context: no subcommand, no parent options.
+_NO_SUBCOMMAND = types.SimpleNamespace(invoked_subcommand=None, obj=None)
+
+# Argument types the tools share.
+ContainerId = Annotated[str, Field(description="A container id (container_list names them).")]
+Timeout = Annotated[str, Field(description="How long to wait: seconds, or 90s, 10m, 1h.")]
+IdempotencyKey = Annotated[
+    Optional[str],
+    Field(description="Send the same key to retry safely: a replay returns the first result."),
+]
+Confirm = Annotated[bool, Field(description="true only after the user agreed to this.")]
+LabelFilter = Annotated[
+    Optional[List[str]], Field(description="Only those with these labels: k=v or k (all must match).")
+]
+Labels = Annotated[Optional[Dict[str, str]], Field(description="Labels k: v on what this makes (at most 16).")]
+Ttl = Annotated[
+    Optional[str],
+    Field(description="Stop and delete it after this long: 60s to 90d, e.g. 90m, 2h (the site enforces it)."),
+]
+Where = Annotated[
+    Optional[Literal["bare-metal", "cloud"]],
+    Field(description="bare-metal or cloud (Traditional Cloud); default: the cheapest offered now."),
+]
+Tee = Annotated[Optional[Literal["tdx", "snp"]], Field(description="tdx or snp; default: any.")]
+Region = Annotated[Optional[str], Field(description="A Traditional Cloud region, e.g. us-central1.")]
+Month = Annotated[
+    Optional[Annotated[str, Field(pattern=r"^\d{4}-\d{2}$")]], Field(description="YYYY-MM (default: this month).")
+]
+
+
+def entry(name: str):
+    """``chutes.entrypoint.<name>``, imported on first use."""
+    return importlib.import_module(f"chutes.entrypoint.{name}")
+
+
+def _client_version() -> str:
+    try:
+        from importlib.metadata import version
+
+        return version("chutes")
+    except Exception:  # noqa: BLE001 - not installed as a distribution (a source tree)
+        return "unknown"
+
+
+def build_server(profile: Optional[str] = None):
+    """The MCP server with every vms tool, for ``profile`` (default: the installation's site)."""
+    try:
+        from mcp.server.mcpserver import MCPServer
+        from mcp_types import CallToolResult, TextContent, ToolAnnotations
+    except ImportError:
+        raise cli_contract.CliError(
+            "mcp_unavailable",
+            f"vms mcp needs the MCP Python SDK ({MCP_REQUIREMENT}), which this installation lacks. "
+            "Install the client with https://vms.chutes.ai/install.sh, or pip install 'chutes[mcp]'.",
+        ) from None
+    server = MCPServer(
+        name=SERVER_NAME,
+        title="vms.chutes.ai",
+        version=_client_version(),
+        instructions=INSTRUCTIONS,
+        log_level="WARNING",
+    )
+
+    def tool(name: str, kind: str, description: str):
+        def register(function):
+            server.add_tool(
+                function, name=name, description=description,
+                annotations=ToolAnnotations(**KINDS[kind]), structured_output=False,
+            )
+            return function
+
+        return register
+
+    def answer(command: str, function, /, *args, **kwargs):
+        code, document = answer_document(command, function, *args, **kwargs)
+        text = json.dumps(document, ensure_ascii=False, separators=(",", ":"), default=cli_contract._jsonable)
+        return CallToolResult(content=[TextContent(type="text", text=text)], is_error=code != cli_contract.EXIT_OK)
+
+    def site() -> str:
+        return entry("website_auth").required_profile(profile)
+
+    # --- the account ----------------------------------------------------------------------
+
+    @tool("whoami", "read", "The account behind the vms API key: user, key scopes and expiry, access, balance, client.")
+    def whoami():
+        return answer("whoami", call_command, entry("vms_account").whoami, profile=profile)
+
+    @tool("offers", "read", "What can run now and its list price per hour, cheapest first.")
+    def offers(
+        kind: Annotated[Literal["container", "vm", "gpu"], Field(description="container, vm or gpu.")] = "container",
+        where: Where = None,
+        tee: Tee = None,
+        region: Region = None,
+    ):
+        return answer(
+            "offers", call_command, entry("vms_account").offers, profile=profile, kind=kind, where=where, tee=tee,
+            region=region,
+        )
+
+    @tool("billing", "read", "The balance and launch funds (balance), metered usage for a month (usage), or the rate card (pricing).")
+    def billing(
+        view: Annotated[Literal["balance", "usage", "pricing"], Field(description="balance, usage or pricing.")] = "balance",
+        month: Month = None,
+    ):
+        if view == "usage":
+            return answer("billing usage", call_command, entry("vms_account").usage, ctx=_NO_SUBCOMMAND, profile=profile, month=month)
+        if view == "pricing":
+            return answer("billing pricing", call_command, entry("vms_account").pricing, ctx=_NO_SUBCOMMAND, profile=profile)
+        return answer("billing", call_command, entry("vms_account").billing, ctx=_NO_SUBCOMMAND, profile=profile)
+
+    # --- containers -------------------------------------------------------------------------
+
+    @tool(
+        "container_create", "create",
+        "Run a confidential container (vms run): review, save its trust file, launch, wait until it runs and "
+        "verify it, in one call. It accepts the reviewed price and base-image policy and names both. Billed "
+        "from launch until deleted: pass ttl and idempotency_key. A container that does not verify answers exit "
+        "10 and is left for inspection.",
+    )
+    def container_create(
+        image: Annotated[str, Field(description="An OS (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a public image by digest, or an image id.")],
+        where: Where = None,
+        tee: Tee = None,
+        region: Region = None,
+        offer: Annotated[Optional[str], Field(description="An offer id from offers.")] = None,
+        name: Annotated[Optional[str], Field(description="Its name: 1-47 lowercase letters, digits and hyphens.")] = None,
+        vcpus: Annotated[int, Field(ge=1, le=64, description="Bare metal: vCPUs.")] = 2,
+        memory_gib: Annotated[float, Field(ge=0.5, le=1024, description="Bare metal: memory in GiB.")] = 2,
+        disk_gib: Annotated[int, Field(ge=1, le=1024, description="Scratch disk in GiB.")] = 10,
+        command: Annotated[Optional[str], Field(description="Your image's command (split like a shell).")] = None,
+        ports: Annotated[Optional[List[int]], Field(description="Application ports to open.")] = None,
+        egress: Annotated[bool, Field(description="Allow outbound internet access.")] = False,
+        root: Annotated[bool, Field(description="Root inside the container (default: locked down).")] = False,
+        volume_id: Annotated[Optional[str], Field(description="Traditional Cloud: VOLUME_ID[:PATH] (default path /data).")] = None,
+        endpoint_mode: Annotated[Optional[Literal["owner", "isolated"]], Field(description="Serve it as an endpoint.")] = None,
+        endpoint_port: Annotated[Optional[int], Field(description="The endpoint's port in the container.")] = None,
+        routes: Annotated[Optional[List[str]], Field(description="Endpoint routes: PATH or PATH:stream.")] = None,
+        callers: Annotated[Optional[List[str]], Field(description="An isolated endpoint's callers (Chutes user ids).")] = None,
+        policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact base-image policy.")] = None,
+        ttl: Ttl = None,
+        labels: Labels = None,
+        wait: Annotated[bool, Field(description="Wait until it runs and is verified.")] = True,
+        timeout: Timeout = "10m",
+        idempotency_key: IdempotencyKey = None,
+    ):
+        return answer(
+            "run", call_command, entry("vms_containers").create, image=image, profile=profile, name=name, where=where,
+            tee=tee, region=region, offer=offer, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
+            port=ports, egress=egress, root=root, volume=volume_id, endpoint=endpoint_mode,
+            endpoint_port=endpoint_port, route=routes, caller=callers, policy_sha256=policy_sha256, ttl=ttl,
+            label=_labels(labels), wait=wait, timeout=timeout, idempotency_key=idempotency_key,
+        )
+
+    @tool("container_list", "read", "Your containers, newest first: running and starting ones, or every one with all.")
+    def container_list(
+        all: Annotated[bool, Field(description="Also stopped and failed ones.")] = False,  # noqa: A002
+        labels: LabelFilter = None,
+    ):
+        return answer("ps", call_command, entry("vms_containers").list_containers, profile=profile, all_=all, label=labels)
+
+    @tool("container_get", "read", "One container: its state, job, offer, labels and trust file on this computer.")
+    def container_get(id: ContainerId):  # noqa: A002
+        return answer("get", call_command, entry("vms_containers").get_container, container_id=id, profile=profile)
+
+    @tool(
+        "container_wait", "read",
+        "Wait until a container is running (or verified, stopped, deleted). A timeout answers exit 8; the container still exists.",
+    )
+    def container_wait(
+        id: ContainerId,  # noqa: A002
+        until: Annotated[Literal["running", "verified", "stopped", "deleted"], Field(description="The state to wait for.")] = "running",
+        timeout: Timeout = "10m",
+    ):
+        return answer(
+            "wait", call_command, entry("vms_containers").wait_container, container_id=id, profile=profile, for_=until,
+            timeout=timeout,
+        )
+
+    @tool("container_verify", "read", "Verify a running container again now, against the trust file saved when it was made. Exit 10 if it does not verify.")
+    def container_verify(
+        id: ContainerId,  # noqa: A002
+        details: Annotated[bool, Field(description="Every check and measurement.")] = False,
+    ):
+        return answer("verify", call_command, entry("vms_containers").verify, container_id=id, profile=profile, details=details)
+
+    @tool("container_stop", "destroy", "Stop a container: its machine and scratch disk are deleted (volumes stay). Needs confirm.")
+    def container_stop(
+        id: ContainerId,  # noqa: A002
+        confirm: Confirm = False,
+        wait: Annotated[bool, Field(description="Wait until it has stopped.")] = False,
+        timeout: Timeout = "10m",
+        idempotency_key: IdempotencyKey = None,
+    ):
+        if not confirm:
+            return answer("stop", _unconfirmed, f"Stopping container {id}")
+        return answer(
+            "stop", call_command, entry("vms_containers").stop, container_id=id, profile=profile, wait=wait, timeout=timeout,
+            idempotency_key=idempotency_key,
+        )
+
+    @tool("container_start", "change", "Start a stopped container again, where the site offers it (a container whose machine was deleted at stop answers exit 6).")
+    def container_start(id: ContainerId, idempotency_key: IdempotencyKey = None):  # noqa: A002
+        return answer("start", call_command, entry("vms_containers").start, container_id=id, profile=profile, idempotency_key=idempotency_key)
+
+    @tool(
+        "container_delete", "destroy",
+        "Remove containers (vms rm): stop each, then delete its definition, so nothing bills. Name ids, or labels to "
+        "remove every match. Volumes stay. Needs confirm.",
+    )
+    def container_delete(
+        ids: Annotated[Optional[List[str]], Field(description="Container ids.")] = None,
+        labels: LabelFilter = None,
+        confirm: Confirm = False,
+        timeout: Timeout = "10m",
+        idempotency_key: IdempotencyKey = None,
+    ):
+        if not confirm:
+            return answer("rm", _unconfirmed, "Removing containers")
+        return answer(
+            "rm", call_command, entry("vms_containers").rm, container_ids=ids, profile=profile, label=labels, yes=True,
+            timeout=timeout, idempotency_key=idempotency_key,
+        )
+
+    # --- owner VMs ---------------------------------------------------------------------------
+
+    @tool(
+        "vm_create", "create",
+        "Create an owner VM and unlock it: review, save its trust file (its keys are made on this computer), write "
+        "the key backup into backup_dir, launch, wait and unlock. The backup passphrase is read from a file. Billed "
+        "until deleted: pass ttl and idempotency_key.",
+    )
+    def vm_create(
+        backup_dir: Annotated[str, Field(description="An existing directory for the key backups.")],
+        passphrase_file: Annotated[str, Field(description="A file holding the backups' passphrase.")],
+        name: Annotated[Optional[str], Field(description="Its name: 3-64 lowercase letters, digits and hyphens.")] = None,
+        where: Where = None,
+        tee: Tee = None,
+        size: Annotated[Optional[str], Field(description="A size id from offers with kind vm.")] = None,
+        os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
+        image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
+        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=512)]], Field(description="The OS disk in GiB (20-512).")] = None,
+        ssh_public_key: Annotated[Optional[str], Field(description="Root's SSH public key file (default: this computer's profile key).")] = None,
+        policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
+        ttl: Ttl = None,
+        labels: Labels = None,
+        wait: Annotated[bool, Field(description="Wait until the VM waits for its unlock.")] = True,
+        unlock: Annotated[bool, Field(description="Unlock it once it waits.")] = True,
+        timeout: Timeout = "30m",
+        idempotency_key: IdempotencyKey = None,
+    ):
+        return answer(
+            "vm create", call_command, entry("vms_vms").create, profile=profile, name=name, where=where, tee=tee, size=size,
+            os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
+            backup_dir=_path(backup_dir), passphrase_file=_path(passphrase_file), policy_sha256=policy_sha256,
+            ttl=ttl, label=_labels(labels), wait=wait, unlock=unlock, timeout=timeout,
+            idempotency_key=idempotency_key,
+        )
+
+    @tool("vm_list", "read", "Your owner VMs.")
+    def vm_list(labels: LabelFilter = None):
+        return answer("vm list", call_command, entry("vms_vms").list_vms, profile=profile, labels=labels)
+
+    @tool("vm_get", "read", "One owner VM.")
+    def vm_get(id: Annotated[str, Field(description="A VM id.")]):  # noqa: A002
+        return answer("vm get", call_command, entry("vms_vms").get, vm_id=id, profile=profile)
+
+    @tool("vm_wait", "read", "Wait until a VM is running (or waiting for its unlock, stopped, deleted). A timeout answers exit 8.")
+    def vm_wait(
+        id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
+        until: Annotated[Literal["running", "locked", "stopped", "deleted"], Field(description="The state to wait for.")] = "running",
+        timeout: Timeout = "30m",
+    ):
+        return answer("vm wait", call_command, entry("vms_vms").wait, vm_id=id, profile=profile, for_=until, timeout=timeout)
+
+    @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. Needs confirm.")
+    def vm_stop(id: Annotated[str, Field(description="A VM id.")], confirm: Confirm = False):  # noqa: A002
+        if not confirm:
+            return answer("vm stop", _unconfirmed, f"Stopping VM {id}")
+        return answer("vm stop", lambda: call_command(entry("vm").stop, vm_id=id, profile=site()))
+
+    @tool("vm_delete", "destroy", "Delete a stopped owner VM made on this computer (vm_stop first): its OS volume is erased, for good. Needs confirm.")
+    def vm_delete(
+        id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
+        confirm: Confirm = False,
+        forget_keys: Annotated[bool, Field(description="If its host is unreachable: forget its keys on this computer now (default: keep them).")] = False,
+    ):
+        if not confirm:
+            return answer("vm delete", _unconfirmed, f"Deleting VM {id}")
+        return answer(
+            "vm delete", lambda: call_command(entry("vm").delete, vm_id=id, profile=site(), yes=True, forget_keys=forget_keys)
+        )
+
+    # --- volumes ------------------------------------------------------------------------------
+
+    @tool("volume_list", "read", "Your container volumes (Traditional Cloud persistent disks).")
+    def volume_list():
+        return answer("volume list", call_command, entry("volume").list_volumes, profile=profile)
+
+    @tool("volume_get", "read", "One container volume.")
+    def volume_get(id: Annotated[str, Field(description="A volume id.")]):  # noqa: A002
+        return answer("volume get", call_command, entry("volume").get, volume_id=id, profile=profile)
+
+    @tool(
+        "volume_create", "create",
+        "Create a container volume in a Traditional Cloud zone. key chutes (the default where this client pins the "
+        "site's key service): a Chutes-managed key released only to images you approve; owner: only you hold it. "
+        "A first chutes volume on this computer writes its approval phrase to phrase_out. Billed until deleted.",
+    )
+    def volume_create(
+        name: Annotated[str, Field(description="3-63 lowercase letters, digits and hyphens, starting with a letter.")],
+        size_gib: Annotated[int, Field(description="Size in GiB.")],
+        zone: Annotated[str, Field(description="The Google Cloud zone of the offer you will deploy on, e.g. us-central1-a.")],
+        key: Annotated[Optional[Literal["chutes", "owner"]], Field(description="Who holds its key.")] = None,
+        phrase_out: Annotated[Optional[str], Field(description="A new file (mode 0600) for a new approval phrase.")] = None,
+    ):
+        return answer(
+            "volume create", call_command, entry("volume").create, profile=profile, name=name, size=size_gib, zone=zone,
+            key=key, phrase_out=phrase_out,
+        )
+
+    @tool("volume_delete", "destroy", "Delete a container volume that is not attached: its key and its disk are erased, for good. Needs confirm.")
+    def volume_delete(id: Annotated[str, Field(description="A volume id.")], confirm: Confirm = False):  # noqa: A002
+        if not confirm:
+            return answer("volume delete", _unconfirmed, f"Deleting volume {id}")
+        return answer("volume delete", call_command, entry("volume").delete, volume_id=id, profile=profile, yes=True)
+
+    # --- images -------------------------------------------------------------------------------
+
+    @tool("image_list", "read", "Your container images: public imports (imports) or encrypted uploads (encrypted).")
+    def image_list(
+        source: Annotated[Literal["imports", "encrypted"], Field(description="imports or encrypted.")] = "imports",
+    ):
+        if source == "encrypted":
+            return answer("image list", call_command, entry("container_image").list_command, profile=profile)
+        return answer("image imports", call_command, entry("vms_resources").image_imports, profile=profile)
+
+    @tool("image_import", "change", "Import a public container image (Docker Hub, GHCR, Quay, public ECR, registry.k8s.io) for your containers; an earlier import of the same reference is reused.")
+    def image_import(
+        reference: Annotated[str, Field(description="A public image reference with a tag or digest.")],
+        wait: Annotated[bool, Field(description="Wait until it is ready.")] = True,
+        timeout: Timeout = "10m",
+        idempotency_key: IdempotencyKey = None,
+    ):
+        return answer(
+            "image import", call_command, entry("vms_resources").image_import, reference=reference, profile=profile, wait=wait,
+            timeout=timeout, idempotency_key=idempotency_key,
+        )
+
+    @tool("image_delete", "destroy", "Delete an image (a public import or an encrypted upload); refused while a container uses it. Needs confirm.")
+    def image_delete(id: Annotated[str, Field(description="An image or import id.")], confirm: Confirm = False):  # noqa: A002
+        if not confirm:
+            return answer("image rm", _unconfirmed, f"Deleting image {id}")
+        return answer("image rm", call_command, entry("vms_resources").image_rm, identifier=id, profile=profile, yes=True)
+
+    # --- endpoints ----------------------------------------------------------------------------
+
+    @tool("endpoint_list", "read", "Your endpoints.")
+    def endpoint_list():
+        return answer("endpoint list", call_command, entry("vms_resources").endpoint_list, profile=profile)
+
+    @tool("endpoint_get", "read", "One endpoint.")
+    def endpoint_get(id: Annotated[str, Field(description="An endpoint id.")]):  # noqa: A002
+        return answer("endpoint get", call_command, entry("vms_resources").endpoint_get, endpoint_id=id, profile=profile)
+
+    @tool("endpoint_usage", "read", "An endpoint's metered usage for a month.")
+    def endpoint_usage(id: Annotated[str, Field(description="An endpoint id.")], month: Month = None):  # noqa: A002
+        return answer("endpoint usage", call_command, entry("vms_resources").endpoint_usage, endpoint_id=id, profile=profile, month=month)
+
+    @tool(
+        "endpoint_call", "create",
+        "Call an endpoint route with a JSON object. End-to-end encrypted by default: the instance is verified against "
+        "the endpoint's trust file on this computer first. The endpoint key is read from key_file (or CHUTES_ENDPOINT_KEY).",
+    )
+    def endpoint_call(
+        id: Annotated[str, Field(description="An endpoint id.")],  # noqa: A002
+        path: Annotated[str, Field(description="A declared route path, e.g. /v1/generate.")],
+        data: Annotated[Dict[str, object], Field(description="The JSON object to send.")],
+        key_file: Annotated[Optional[str], Field(description="A file (mode 0600) holding the endpoint key.")] = None,
+        trust_file: Annotated[Optional[str], Field(description="The endpoint trust file (default ~/.chutes/endpoints/<id>.json).")] = None,
+        plain: Annotated[bool, Field(description="Owner mode only: the plaintext relay (no end-to-end encryption).")] = False,
+    ):
+        return answer(
+            "endpoint call", call_command, entry("endpoint").call, endpoint=id, path=path, data=json.dumps(data), plain=plain,
+            key_file=_path(key_file), trust_file=_path(trust_file), profile=profile,
+        )
+
+    @tool("endpoint_delete", "destroy", "Delete an endpoint (its container definition and keys go with it; stop its container first). Needs confirm.")
+    def endpoint_delete(id: Annotated[str, Field(description="An endpoint id.")], confirm: Confirm = False):  # noqa: A002
+        if not confirm:
+            return answer("endpoint rm", _unconfirmed, f"Deleting endpoint {id}")
+        return answer("endpoint rm", call_command, entry("vms_resources").endpoint_rm, endpoint_id=id, profile=profile, yes=True)
+
+    # --- docs -----------------------------------------------------------------------------------
+
+    @tool("docs", "local", "The documentation as Markdown, from this client: without topic, the topics; with one, its page.")
+    def docs(topic: Annotated[Optional[str], Field(description="A topic id (without one: the list).")] = None):
+        return answer("docs", call_command, entry("vms_docs").docs, topic=topic)
+
+    return server
+
+
+def serve(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
+    """Serve the vms tools to a coding agent over MCP (Model Context Protocol) on standard input
+    and output: claude mcp add vms -- vms mcp, or codex mcp add vms -- vms mcp. Each tool runs on
+    this computer with its vms API key and trust files and answers what the command's --json
+    prints. Tools that stop or delete need confirm: true."""
+    # Standard output is the protocol's, even with --json or CHUTES_VMS_OUTPUT=json.
+    cli_contract.protocol_stdout()
+    try:
+        if profile is not None:
+            from chutes.entrypoint.website_auth import required_profile
+
+            required_profile(profile)
+        server = build_server(profile)
+    except (ValueError, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
+    _run(server)
+
+
+def _run(server) -> None:
+    if cli_contract.interactive():
+        typer.echo(
+            "vms mcp answers MCP on standard input and output; a coding agent starts it "
+            "(claude mcp add vms -- vms mcp). Ctrl-D ends it.",
+            err=True,
+        )
+    try:
+        server.run("stdio")
+    except KeyboardInterrupt:
+        pass
+
+
+# The names the command runs under: the launchers' (vms, chutes) and python -m chutes.cli's.
+COMMAND_NAMES = frozenset({"vms", "chutes", "cli.py"})
+
+
+def fast_start(argv: list) -> Optional[dict]:
+    """``{"profile": ...}`` when ``argv`` (the process's, with the command's name first) is a plain
+    ``vms mcp`` or ``vms mcp --profile NAME``, which then starts without the rest of the command
+    line; None for anything else (help, --json, another command), which the command line runs."""
+    if len(argv) < 2 or os.path.basename(argv[0]) not in COMMAND_NAMES or argv[1] != "mcp":
+        return None
+    rest = argv[2:]
+    if not rest:
+        return {"profile": None}
+    if len(rest) == 2 and rest[0] == "--profile" and re.fullmatch(r"[a-z][a-z0-9-]{0,31}", rest[1]):
+        return {"profile": rest[1]}
+    if len(rest) == 1 and re.fullmatch(r"--profile=[a-z][a-z0-9-]{0,31}", rest[0]):
+        return {"profile": rest[0].split("=", 1)[1]}
+    return None
+
+
+def run_fast(start: dict) -> int:
+    """Serve as :func:`serve` does, for :func:`fast_start`'s ``start``; the exit code. A profile is
+    checked when a tool first uses it."""
+    try:
+        server = build_server(start["profile"])
+    except cli_contract.CliError as exc:
+        typer.echo(cli_contract._inert(exc.message), err=True)
+        return exc.exit_code
+    _run(server)
+    return cli_contract.EXIT_OK

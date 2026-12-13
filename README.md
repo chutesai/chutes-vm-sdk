@@ -88,6 +88,15 @@ vms rm "$ID" --yes --json
 (`CHUTES_VMS_LIVE_SMOKE=1 python3 scripts/live_smoke.py --key-file PATH`): it creates, verifies and
 removes the cheapest container.
 
+### Coding agents
+
+`vms mcp` serves the client's tools to a coding agent over MCP on standard input and output
+(`claude mcp add vms -- vms mcp`, `codex mcp add vms -- vms mcp`): each tool runs here, with this
+computer's key and trust files, and answers what the command's `--json` prints; tools that stop or
+delete need `confirm: true`. `vms skill install` writes the vms skill (`SKILL.md`) for Claude Code
+and Codex, and `vms docs` prints the documentation offline. [docs/mcp.md](docs/mcp.md) describes
+all three.
+
 [docs/chutes.md](docs/chutes.md) covers defining chutes (images, cords, node selectors) with this
 package.
 

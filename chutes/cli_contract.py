@@ -313,6 +313,13 @@ def _finish(session: _Session, code: int) -> None:
         os.dup2(session.saved_fd, 1)
         os.close(session.saved_fd)
         session.saved_fd = None
+    succeeded, document = _document(session, code)
+    _write(sys.stdout if succeeded else sys.stderr, document)
+
+
+def _document(session: _Session, code: int) -> tuple:
+    """``(on standard output, document)``: the command's result document, or its error object
+    (written on standard error)."""
     if session.result is not None and (code == EXIT_OK or session.error is None):
         document = {"schema": SCHEMA, "ok": code == EXIT_OK, "command": session.command}
         # The envelope's own fields are never overwritten by a result's.
@@ -321,23 +328,18 @@ def _finish(session: _Session, code: int) -> None:
         )
         if code != EXIT_OK:
             document["exit_code"] = code
-        _write(sys.stdout, document)
-        return
+        return True, document
     if code == EXIT_OK:
-        _write(
-            sys.stdout,
-            {"schema": SCHEMA, "ok": True, "command": session.command,
-             "kind": session.command.replace(" ", "_") or "chutes", "id": None},
-        )
-        return
+        return True, {"schema": SCHEMA, "ok": True, "command": session.command,
+                      "kind": session.command.replace(" ", "_") or "chutes", "id": None}
     error = session.error or CliError(
         "command_failed",
         _inert(session.last_text) if session.last_text else f"the command exited with status {code}",
         exit_code=code,
     )
     error.exit_code = code
-    _write(sys.stderr, {"schema": SCHEMA, "ok": False, "command": session.command,
-                        "error": error.document()})
+    return False, {"schema": SCHEMA, "ok": False, "command": session.command,
+                   "error": error.document()}
 
 
 def _write(stream, document) -> None:
@@ -404,6 +406,72 @@ def run(invoke, args, standalone_mode: bool, group=None):
     if standalone_mode:
         sys.exit(code)
     return code
+
+
+def capture(command: str, function, /, *args, **kwargs) -> tuple:
+    """Run ``function(*args, **kwargs)`` in this process as the command ``command`` with
+    ``--json``: ``(exit code, document)``, the document being what ``--json`` prints (the result,
+    or the error object). Standard output and its descriptor are left as they are: what the command
+    prints for people goes wherever ``sys.stdout`` goes. ``vms mcp`` answers each tool call so."""
+    session = _Session(json=True, command=command, stdout=sys.stdout)
+    token = _session.set(session)
+    code = EXIT_OK
+    try:
+        returned = function(*args, **kwargs)
+        code = returned if type(returned) is int else EXIT_OK
+    except CliExit as exc:
+        code = exc.exit_code
+        session.error = session.error or exc.error
+    except typer.Exit as exc:
+        code = exc.exit_code
+    except _ClickException as exc:
+        code = exc.exit_code
+        session.error = CliError(
+            "usage_error" if code == EXIT_USAGE else "error", _inert(exc.format_message()),
+            exit_code=code,
+        )
+    except typer.Abort:
+        code = EXIT_ERROR
+        session.error = CliError("aborted", "aborted", exit_code=code)
+    except CliError as exc:
+        code = exc.exit_code
+        session.error = exc
+    except Exception as exc:  # noqa: BLE001 - every failure is one error object
+        session.error = classify(exc) if _expected(exc) else CliError(
+            "internal_error", _inert(str(exc) or type(exc).__name__)
+        )
+        code = session.error.exit_code
+    finally:
+        _session.reset(token)
+    return code, _document(session, code)[1]
+
+
+def _expected(exc: BaseException) -> bool:
+    """Whether ``exc`` is a failure the commands report by kind (a refusal, a local file, the
+    network) rather than a fault of this client."""
+    if isinstance(exc, (ValueError, OSError)):
+        return True
+    try:
+        import requests
+
+        return isinstance(exc, requests.RequestException)
+    except ImportError:  # pragma: no cover - requests is a dependency
+        return False
+
+
+def protocol_stdout() -> None:
+    """For a command whose standard output carries a protocol (``vms mcp``): with ``--json`` (or
+    ``CHUTES_VMS_OUTPUT=json``) standard output is the process's own again, and no document is
+    written when the command ends."""
+    session = _session.get()
+    if session is None or not session.json:
+        return
+    sys.stdout = session.stdout
+    if session.saved_fd is not None:
+        os.dup2(session.saved_fd, 1)
+        os.close(session.saved_fd)
+        session.saved_fd = None
+    session.json = False
 
 
 def _show_abort() -> None:

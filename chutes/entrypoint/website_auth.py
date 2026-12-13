@@ -21,7 +21,7 @@ import socket
 import stat
 import tempfile
 import time
-from typing import Optional
+from typing import List, Optional
 import webbrowser
 
 import requests
@@ -34,7 +34,11 @@ from chutes import cli_contract
 from chutes.entrypoint import owner_trust, volume_broker
 from chutes.util import rate_limit
 
-auth_app = typer.Typer(no_args_is_help=True, help="Pair a connection-only website session.")
+auth_app = typer.Typer(
+    no_args_is_help=True,
+    help="Sign in: a vms API key by device login (or CHUTES_VMS_API_KEY), or a connection-only "
+    "pairing.",
+)
 # The built-in website profiles. Each has its own catalog publisher key, and a site's signed
 # catalog names its own origin and profile.
 SITES = {"vms": "https://vms.chutes.ai"}
@@ -178,11 +182,15 @@ def default_profile():
 
 def resolve_profile(profile):
     """The profile a command uses: the ``--profile`` it names (checked), else the installation's
-    default, else None."""
+    default, else ``vms`` when ``CHUTES_VMS_API_KEY`` holds a key (a vms key is for that site
+    only), else None."""
     if isinstance(profile, str):
         _profile(profile)
         return profile
-    return default_profile()
+    name = default_profile()
+    if name is None and os.environ.get("CHUTES_VMS_API_KEY", "").strip():
+        return "vms"
+    return name
 
 
 def required_profile(profile):
@@ -285,12 +293,37 @@ class SessionMissing(ValueError):
 
 
 def _load(name):
+    """The credential of ``name``'s website calls: its vms API key (``CHUTES_VMS_API_KEY``, else
+    the key ``auth login`` saved), else the paired CLI session (``cwc_``). Either way a dict with
+    ``access_token``, ``owner_id``, ``username`` and ``expires_at`` (None for a key whose expiry
+    this computer does not know)."""
+    from chutes import vms_api
+
+    key = vms_api.credential(name)
+    if key is not None:
+        owner, username = vms_api.owner_of(key)
+        return {
+            "profile": name,
+            "kind": "api_key",
+            "access_token": key.key,
+            "owner_id": owner,
+            "username": username,
+            "expires_at": key.expires_at,
+            "key_id": key.key_id,
+            "source": key.source,
+        }
+    return _load_pairing(name)
+
+
+def _load_pairing(name):
+    """The paired CLI session (``cwc_``) of ``name`` saved on this computer."""
     path = _profile_path(name)
     try:
         fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
     except FileNotFoundError:
         raise SessionMissing(
-            f"The CLI session ended or was never started. Run chutes auth login{profile_flag(name)}."
+            "No vms API key (CHUTES_VMS_API_KEY), and the CLI session ended or was never started. "
+            f"Run chutes auth login{profile_flag(name)}."
         ) from None
     with os.fdopen(fd, "rb") as stream:
         info = os.fstat(stream.fileno())
@@ -612,6 +645,58 @@ def _rate_notice(text):
     typer.echo(text, err=True)
 
 
+def token_is_key(token) -> bool:
+    """Whether ``token`` is a vms API key (``cvk_``), whose calls go to ``/api/v1``."""
+    return isinstance(token, str) and token.startswith("cvk_")
+
+
+# The CLI operations of a paired session (``/api/compute/cli/<path>``) and of a vms API key
+# (``/api/v1/...``): Connect, the trust routes and the evidence at the top level, the brokers
+# under ``/api/v1/cli/``.
+_V1_TOP = ("connect", "evidence", "trust", "trust-saved")
+
+
+def cli_url(profile, path, token) -> str:
+    """The URL of the CLI operation ``path`` for ``token``'s kind, on the profile's fixed
+    origin."""
+    origin = _profile(profile)["origin"]
+    if token_is_key(token):
+        return origin + "/api/v1/" + (path if path in _V1_TOP else "cli/" + path)
+    return origin + "/api/compute/cli/" + path
+
+
+# The refusals of the key itself or the API's boundary, answered in the API's words (the vms
+# API's error schema) rather than an operation's fixed text.
+_KEY_CODES = frozenset(
+    {
+        "key_invalid", "key_expired", "key_revoked", "key_required", "key_scope_missing",
+        "unauthenticated", "session_required", "native_only", "api_key_rate_limited",
+        "method_not_allowed",
+    }
+)
+
+
+def _key_refusal(response, path):
+    """A vms API refusal of the key or the API's boundary (``_KEY_CODES``), with the API's
+    message and request id; else None (the operation's own refusal and fixed text)."""
+    from chutes import vms_api
+
+    if _problem_code(response) not in _KEY_CODES:
+        return None
+    try:
+        raw = bytearray()
+        for chunk in response.iter_content(8192):
+            raw.extend(chunk)
+            if len(raw) > 8192:
+                break
+        body = json.loads(raw)
+    except Exception:  # noqa: BLE001 - the code and status are enough
+        body = None
+    return vms_api.error_from(
+        response.status_code, response.headers, body, method="POST", path="/" + path
+    )
+
+
 def _request(profile, path, body, token=None):
     if path not in {
         "device", "token", "connect", "logout", "evidence", OWNER_VM_PATH,
@@ -626,8 +711,10 @@ def _request(profile, path, body, token=None):
     }
     if token:
         headers["Authorization"] = "Bearer " + token
+    if path in ("device", "token", "logout") and token_is_key(token):
+        raise ValueError("A vms API key does not pair; use auth login without --pairing.")
     # The profile origin is fixed, not a response or credential-file supplied URL.
-    url = _profile(profile)["origin"] + "/api/compute/cli/" + path
+    url = cli_url(profile, path, token)
     with requests.Session() as session:
         session.trust_env = False
         with rate_limit.send(
@@ -643,6 +730,10 @@ def _request(profile, path, body, token=None):
             label=f"CLI {path}",
             notice=_rate_notice,
         ) as response:
+            if response.status_code != 200 and token_is_key(token):
+                key_error = _key_refusal(response, path)
+                if key_error is not None:
+                    raise key_error
             if response.status_code != 200:
                 code = (
                     _problem_code(response)
@@ -677,21 +768,188 @@ PROFILE_HELP = "The website: vms. Default: the site this client was installed fo
 NATIVE_PROFILE_HELP = PROFILE_HELP + " Without one, the Chutes API (or --host) is used."
 
 
+def _pkce():
+    verifier = secrets.token_urlsafe(48)
+    challenge = (
+        base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    )
+    return verifier, challenge
+
+
+LOGIN_SCOPES_HELP = (
+    "The key's scopes: compute (create and manage machines, volumes, endpoints, images and SSH "
+    "keys; includes connect and read), connect (verify and connect only), read (lists, usage and "
+    "billing) or sandbox. Repeat for more. Default: compute."
+)
+
+
 @auth_app.command("login")
 def login(
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
     device_name: str = typer.Option("", help="Label shown in the browser."),
-    browser: bool = typer.Option(True, "--browser/--no-browser"),
+    browser: bool = typer.Option(
+        True, "--browser/--no-browser", help="Open the approval page (only on a terminal)."
+    ),
+    scope: Optional[List[str]] = typer.Option(None, "--scope", help=LOGIN_SCOPES_HELP),
+    expires_days: int = typer.Option(
+        30, "--expires-days", min=1, max=90, help="The key's lifetime in days (1 to 90)."
+    ),
+    label: Optional[str] = typer.Option(
+        None, "--label", help="The key's label on the Account page (default: the device name)."
+    ),
+    chutes_models: bool = typer.Option(
+        False,
+        "--chutes-models",
+        help="With --scope sandbox: hosted runs and agent sandboxes may use Chutes models, billed "
+        "to your balance.",
+    ),
+    budget: Optional[float] = typer.Option(
+        None,
+        "--budget",
+        min=0.01,
+        max=100000,
+        help="A spending limit in USD for what this key creates (the approval page may lower it).",
+    ),
+    pairing: bool = typer.Option(
+        False,
+        "--pairing",
+        help="Pair a connection-only session (ends with the approving browser session) instead of "
+        "making a vms API key.",
+    ),
 ):
-    """Approve this CLI in your browser; no site credential is copied to the CLI."""
+    """Make a vms API key for this computer: approve the code in your signed-in browser (device
+    login). The key is saved here (mode 0600) and shown nowhere. Without a terminal, the code and
+    page are printed as one JSON object on standard error while the command waits."""
+    if pairing:
+        return _pair(profile, device_name, browser)
+    from chutes import vms_api
+
     try:
         profile = required_profile(profile)
-        verifier = secrets.token_urlsafe(48)
-        challenge = (
-            base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest())
-            .rstrip(b"=")
-            .decode()
+        scopes = sorted(set(scope or ["compute"]))
+        unknown = [name for name in scopes if name not in vms_api.SCOPES]
+        if unknown:
+            raise cli_contract.InputError(
+                "--scope takes " + ", ".join(vms_api.SCOPES) + "; not " + ", ".join(unknown) + "."
+            )
+        if chutes_models and "sandbox" not in scopes:
+            raise cli_contract.InputError("--chutes-models goes with --scope sandbox.")
+        verifier, challenge = _pkce()
+        name = (device_name or socket.gethostname() or "vms CLI")[:80]
+        body = {
+            "code_challenge": challenge,
+            "device_name": "".join(c for c in name if c.isprintable()) or "vms CLI",
+            "scopes": scopes,
+            "lifetime_days": expires_days,
+            "chutes_models": chutes_models,
+        }
+        if label:
+            body["label"] = label
+        if budget is not None:
+            vms_api.require_feature(profile, "key_budget", "--budget")
+            body["budget_usd"] = round(budget, 2)
+        device = vms_api.request(
+            profile, "POST", "/auth/device", body=body, authenticated=False
         )
+        if not isinstance(device, dict):
+            raise ValueError("Invalid device login answer.")
+        code = device.get("user_code", "")
+        page = _profile(profile)["origin"] + "/account/api-keys/approve/"
+        if not re.fullmatch(r"[A-Z2-9]{4}-[A-Z2-9]{4}", str(code)) or device.get(
+            "verification_uri"
+        ) != page or not re.fullmatch(r"[A-Za-z0-9_-]{43}", str(device.get("device_code", ""))):
+            raise ValueError("Invalid device login answer.")
+        expires_in = min(600, max(1, int(device.get("expires_in") or 600)))
+        interval = min(60, max(5, int(device.get("interval") or 5)))
+        if cli_contract.json_mode() or not cli_contract.interactive():
+            # One object an unattended caller can read and hand to a person.
+            typer.echo(
+                json.dumps(
+                    {"verification_uri": page, "user_code": code, "expires_in": expires_in},
+                    separators=(",", ":"),
+                ),
+                err=True,
+            )
+        else:
+            typer.echo(f"Open {page} (signed in), check the code and approve it: {code}")
+            if browser is True:
+                webbrowser.open(page)
+        if os.environ.get(vms_api.KEY_ENV, "").strip():
+            typer.echo(
+                f"{vms_api.KEY_ENV} is set: commands use it before the key saved here.", err=True
+            )
+        deadline = time.monotonic() + expires_in
+        while time.monotonic() < deadline:
+            time.sleep(interval)
+            try:
+                answer = vms_api.request(
+                    profile,
+                    "POST",
+                    "/auth/device/token",
+                    body={"device_code": device["device_code"], "code_verifier": verifier},
+                    authenticated=False,
+                    read=True,
+                )
+            except vms_api.ApiError as exc:
+                if exc.code == "authorization_pending":
+                    continue
+                if exc.code == "slow_down":
+                    interval = min(60, interval + 5)
+                    continue
+                if exc.code == "access_denied":
+                    exc.exit_code, exc.retryable = cli_contract.EXIT_FORBIDDEN, False
+                    exc.message = "The device login was denied in the browser."
+                elif exc.code == "expired_token":
+                    exc.exit_code, exc.code = cli_contract.EXIT_TIMEOUT, "login_expired"
+                    exc.message = "The device login expired before it was approved. Start again."
+                raise
+            view = answer.get("key") if isinstance(answer, dict) else None
+            if (
+                not isinstance(answer, dict)
+                or answer.get("status") != "approved"
+                or not isinstance(answer.get("api_key"), str)
+                or not vms_api.KEY.fullmatch(answer["api_key"])
+                or not isinstance(view, dict)
+                or view.get("id") != vms_api.KEY.fullmatch(answer["api_key"]).group(1)
+            ):
+                raise ValueError("The website's answer holds no valid vms API key.")
+            path = vms_api.write_key_file(
+                profile, answer["api_key"], view, answer.get("user_id"), answer.get("username")
+            )
+            username = _inert(answer.get("username") or "?")
+            typer.echo(
+                f"Signed in as {username}: key {view['id']} ({', '.join(view.get('scopes') or [])}), "
+                f"expires {_inert(view.get('expires_at'))}, saved in {path}."
+            )
+            cli_contract.result(
+                "api_key",
+                view["id"],
+                profile=profile,
+                username=username,
+                user_id=answer.get("user_id"),
+                label=view.get("label"),
+                scopes=view.get("scopes"),
+                chutes_models=view.get("chutes_models"),
+                expires_at=view.get("expires_at"),
+                budget_usd=view.get("budget_usd"),
+                path=path,
+            )
+            return
+        raise cli_contract.CliError(
+            "login_expired",
+            "The device login expired before it was approved. Start again.",
+            exit_code=cli_contract.EXIT_TIMEOUT,
+        )
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
+
+
+def _pair(profile, device_name, browser):
+    """``auth login --pairing``: a connection-only session (``cwc_``) bound to the approving
+    browser session; no site credential is copied to the CLI."""
+    try:
+        profile = required_profile(profile)
+        verifier, challenge = _pkce()
         device = _request(
             profile,
             "device",
@@ -766,18 +1024,98 @@ def login(
         cli_contract.fail(exc)
 
 
+# A key that is already unusable ends with logout as one that is revoked now.
+_ENDED_KEY_CODES = frozenset({"key_revoked", "key_expired", "key_invalid"})
+
+
+def _paired_file(profile) -> bool:
+    return _profile_path(profile).exists()
+
+
 @auth_app.command("logout")
 def logout(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
-    """Revoke this CLI's website credential and remove the local profile."""
+    """Revoke the vms API key saved on this computer and the paired session, and remove them.
+    A key in CHUTES_VMS_API_KEY is not revoked (revoke it on the Account page)."""
+    from chutes import vms_api
+
     try:
         profile = required_profile(profile)
+        saved = vms_api.read_key_file(profile)
+        revoked = []
+        if saved is not None:
+            try:
+                vms_api.request(profile, "DELETE", "/keys/current", credential=saved)
+            except vms_api.ApiError as exc:
+                if exc.code not in _ENDED_KEY_CODES:
+                    raise
+            vms_api.remove_key_file(profile)
+            revoked.append({"kind": "api_key", "id": saved.key_id})
+            typer.echo(f"vms API key {saved.key_id} revoked and removed from this computer.")
+        elif vms_api.key_path(profile).exists():
+            # An expired saved key: nothing to revoke.
+            vms_api.remove_key_file(profile)
+        environment = bool(os.environ.get(vms_api.KEY_ENV, "").strip())
+        if _paired_file(profile) or (saved is None and not environment):
+            # The saved key is gone by now: without a key in the environment, _load is the pairing.
+            credential = _load_pairing(profile) if environment else _load(profile)
+            _request(profile, "logout", {}, credential["access_token"])
+            _profile_path(profile).unlink()
+            revoked.append({"kind": "session", "id": None})
+            typer.echo("CLI connection authority revoked. Guest leases already issued stay valid until "
+                       "they expire.")
+        if os.environ.get(vms_api.KEY_ENV, "").strip():
+            typer.echo(
+                f"{vms_api.KEY_ENV} is set and still works: unset it, or revoke the key on the "
+                "Account page.",
+                err=True,
+            )
+        cli_contract.result("session", None, profile=profile, revoked=bool(revoked), credentials=revoked)
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
+        cli_contract.fail(exc)
+
+
+@auth_app.command("status")
+def status(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
+    """Which credential commands use (the environment's key, the saved key or the paired
+    session) and, for a key, the website's view of it (scopes, expiry, account)."""
+    from chutes import vms_api
+
+    try:
+        profile = required_profile(profile)
+        key = vms_api.credential(profile)
+        if key is not None:
+            answer = vms_api.request(profile, "GET", "/whoami", credential=key)
+            view = answer.get("key") if isinstance(answer, dict) else None
+            view = view if isinstance(view, dict) else {}
+            fields = {
+                "credential": "api_key",
+                "source": key.source,
+                "path": key.path,
+                "username": answer.get("username"),
+                "user_id": answer.get("user_id"),
+                "scopes": view.get("scopes"),
+                "label": view.get("label"),
+                "chutes_models": view.get("chutes_models"),
+                "expires_at": view.get("expires_at"),
+                "access": answer.get("access"),
+            }
+            typer.echo(
+                f"vms API key {key.key_id} ({'CHUTES_VMS_API_KEY' if key.source == 'environment' else key.path}): "
+                f"{_inert(answer.get('username') or '?')}, scopes {', '.join(view.get('scopes') or [])}, "
+                f"expires {_inert(view.get('expires_at'))}."
+            )
+            cli_contract.result("auth_status", key.key_id, profile=profile, **fields)
+            return
         credential = _load(profile)
-        _request(profile, "logout", {}, credential["access_token"])
-        _profile_path(profile).unlink()
-        typer.echo("CLI connection authority revoked. Guest leases already issued stay valid until "
-                   "they expire.")
-        cli_contract.result("session", None, profile=profile, revoked=True)
-    except (ValueError, OSError, requests.RequestException) as exc:
+        typer.echo(
+            f"Paired CLI session of {_inert(credential.get('username') or '?')}: connection only, "
+            "until the approving browser session ends."
+        )
+        cli_contract.result(
+            "auth_status", None, profile=profile, credential="session",
+            username=_inert(credential.get("username") or ""), expires_at=credential.get("expires_at"),
+        )
+    except (ValueError, OSError, requests.RequestException, cli_contract.CliError) as exc:
         cli_contract.fail(exc)
 
 

@@ -17,7 +17,8 @@ from chutes.entrypoint.image_unlock import UnlockRefusal
 
 container_app = typer.Typer(
     no_args_is_help=True,
-    help="Container deployments: unlock the image or volume key a container waits for.",
+    help="Containers: create (vms run), list, get, wait, stop, start, rm, verify, and unlock the "
+    "image or volume key a container waits for.",
 )
 
 PROFILE_HELP = "The website: vms. Default: the site this client was installed for."

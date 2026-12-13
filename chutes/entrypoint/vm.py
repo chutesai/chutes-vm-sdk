@@ -144,7 +144,21 @@ def publish(artifact_id: str):
 
 
 @vm_app.command("list")
-def list_artifacts():
+def list_artifacts(
+    profile: Optional[str] = typer.Option(None, help="The website: vms. Default: the site this client was installed for."),
+    label: Optional[List[str]] = typer.Option(None, "--label", help="Owner VMs with this label: k=v or k (repeat)."),
+):
+    """Your owner VMs on the website (with a website profile); without one, the Chutes API's VM
+    artifacts."""
+    site = None
+    try:
+        site = resolve_profile(profile)
+    except ValueError as exc:
+        cli_contract.fail(exc, exit_code=cli_contract.EXIT_USAGE)
+    if site is not None:
+        from chutes.entrypoint import vms_vms
+
+        return vms_vms.list_vms(profile=site, labels=label)
     _print(request("GET", "/vm/artifacts"))
 
 
@@ -534,6 +548,7 @@ def _owner_vm_dispatch(function):
                 backup_dir=backup_dir if isinstance(backup_dir, (str, Path)) else None,
                 yes=arguments.get("yes") is True,
                 passphrase=(passphrase_file, passphrase_fd),
+                identity=arguments.get("identity") if isinstance(arguments.get("identity"), (str, Path)) else None,
             )
         if (arguments.get("command") or arguments.get("tunnel_only") is True
                 or arguments.get("accept_reinitialise") is True or volume_flags[0] is True
@@ -576,7 +591,9 @@ def connect(vm_id: str, manifest: Optional[Path] = typer.Option(None),
             passphrase_file: Optional[Path] = typer.Option(
                 None, "--passphrase-file", help="Owner VM, --backup-dir: " + PASSPHRASE_FILE_HELP),
             passphrase_fd: Optional[int] = typer.Option(
-                None, "--passphrase-fd", help="Owner VM, --backup-dir: " + PASSPHRASE_FD_HELP)):
+                None, "--passphrase-fd", help="Owner VM, --backup-dir: " + PASSPHRASE_FD_HELP),
+            identity: Optional[Path] = typer.Option(
+                None, "--identity", "-i", help="Owner VM: root's SSH private key (default: your ssh keys).")):
     from chutes.entrypoint import confidential as c
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     tunnel = c._establish_wg_tunnel(target["host"], target["provision_port"], target["token"],
@@ -937,7 +954,7 @@ def _guided_after_unlock(backups, outcome, options):
 
 
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,
-                   profile=None, backup_dir=None, yes=False, passphrase=(None, None)):
+                   profile=None, backup_dir=None, yes=False, passphrase=(None, None), identity=None):
     from chutes.entrypoint import owner_vm, owner_vm_state
 
     if cli_contract.json_mode() and not command and not tunnel_only:
@@ -971,6 +988,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
         # The command runs at most once: only the wait for the VM's sshd is retried.
         code = owner_vm.ssh_run(
             outcome.state, " ".join(command) if command else None,
+            **({"identity": str(identity)} if identity is not None else {}),
             notice=lambda text: typer.echo(text, err=True),
             **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
         )

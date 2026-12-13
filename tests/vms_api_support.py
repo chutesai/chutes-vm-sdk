@@ -1,0 +1,654 @@
+"""A mock of vms.chutes.ai's public API (``/api/v1``), built from its OpenAPI document
+(``fixtures/vms-api-v1-openapi.json``, the live document): every request the client sends must be
+an operation of the document, carry the credential its security names and, for a JSON body, the
+schema's required fields and no others; refusals use the document's ``Error`` schema with the code
+also in ``X-Compute-Problem``. The answers are the site's handlers' shapes, from small in-memory
+state a test arranges."""
+
+from __future__ import annotations
+
+import copy
+import json
+import re
+import uuid
+from pathlib import Path
+from urllib.parse import parse_qsl, urlsplit
+
+import requests
+
+OPENAPI = json.loads((Path(__file__).parent / "fixtures" / "vms-api-v1-openapi.json").read_text())
+ORIGIN = "https://vms.chutes.ai"
+USER = "0b6f2a0e-6f3b-4a51-9a7d-2f3c4e5d6a7b"
+USERNAME = "agent-test"
+KEY_ID = "0123456789abcdef"
+KEY = f"cvk_{KEY_ID}_" + "A" * 43
+OTHER_KEY = "cvk_fedcba9876543210_" + "B" * 43
+POLICY = "4e4dd2b63be921672dd0b512b77bf359d0721b5ffa4565882f142f21fc33bf09"
+TDX_POLICY = "4812f0567e4373eebc968dd0a7f1650cf895fd17374f8f7903c6e86a7b5a4f6f"
+IMAGE_ID = "cf97175f-48c3-5b0d-bcd0-7f2f964661ea"
+GCP_TERMINAL = {"retired", "cancelled", "refused"}
+
+
+def _operations():
+    table = []
+    for path, item in OPENAPI["paths"].items():
+        pattern = re.compile("^" + re.sub(r"\{[^/]+\}", r"([^/]+)", path) + "$")
+        names = re.findall(r"\{([^/]+)\}", path)
+        for method, operation in item.items():
+            table.append((method.upper(), path, pattern, names, operation))
+    return table
+
+
+OPERATIONS = _operations()
+
+
+def _schema(reference, document=OPENAPI):
+    if "$ref" in reference:
+        return document["components"]["schemas"][reference["$ref"].rsplit("/", 1)[1]]
+    return reference
+
+
+def check_body(operation, body, document=OPENAPI):
+    """The request body against the operation's JSON schema: required fields, and no others where
+    the schema closes it. An operation that takes no body gets none."""
+    content = (operation.get("requestBody") or {}).get("content") or {}
+    if "application/json" not in content:
+        assert body is None, f"{operation['operationId']} takes no body: {body}"
+        return
+    schema = _schema(content["application/json"]["schema"], document)
+    if schema.get("type") != "object" or "properties" not in schema:
+        return
+    assert isinstance(body, dict), f"{operation['operationId']}: the body is not a JSON object"
+    missing = set(schema.get("required") or ()) - set(body)
+    assert not missing, f"{operation['operationId']}: missing {sorted(missing)}"
+    if schema.get("additionalProperties") is False:
+        extra = set(body) - set(schema["properties"])
+        assert not extra, f"{operation['operationId']}: fields the API refuses {sorted(extra)}"
+
+
+class Response:
+    """A ``requests`` response the client reads (status, headers, streamed body)."""
+
+    def __init__(self, status, body=None, headers=None):
+        self.status_code = status
+        self.headers = requests.structures.CaseInsensitiveDict(headers or {})
+        self._raw = b"" if body is None else json.dumps(body).encode()
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        return False
+
+    def iter_content(self, size):
+        yield self._raw
+
+    def close(self):
+        pass
+
+
+class Refusal(Exception):
+    def __init__(self, status, code, message="refused", headers=None, details=None):
+        super().__init__(message)
+        self.status, self.code, self.message = status, code, message
+        self.headers, self.details = headers or {}, details
+
+
+def bm_container(job_id, name, *, state="pending", chute_id=None, tee="tdx"):
+    return {
+        "id": job_id, "name": name, "kind": "container", "runtime": "job",
+        "chute_id": chute_id or str(uuid.uuid5(uuid.UUID(job_id), "chute")), "method": "container",
+        "artifact_id": None, "image_id": IMAGE_ID, "tee_type": tee, "state": state,
+        "desired_state": "running", "vcpus": 2, "memory_mib": 2048, "scratch_gb": 10,
+        "provider": None, "created_at": "2026-12-13T08:00:00", "launch_generation": 0,
+        "failure_code": None, "server_id": None, "ssh": True,
+        "ports": [{"name": "ssh", "port": 2202, "default": False, "proto": "tcp", "target_port": None}],
+        "actions": ["stop"],
+        "definition": {"chute_id": chute_id, "state": "present", "deletable": False, "endpoint": None,
+                       "erasing": False, "pinned": False},
+    }
+
+
+def gcp_container(fleet_id, review_id, job_id, name, offer, *, state="queued"):
+    return {
+        "id": fleet_id, "runtime": "gcp", "provider": "gcp", "kind": "container", "name": name,
+        "operation_id": review_id, "state": state, "desired_state": "running", "message": None,
+        "failure_code": None, "end_reason": None, "created_at": 1797062562.0, "updated_at": 1797062562.0,
+        "tee_type": offer["tee_type"], "vcpus": offer["vcpus"], "memory_mib": offer["memory_mib"],
+        "scratch_gb": 10, "offer": copy.deepcopy(offer),
+        "job": {"id": job_id, "chute_id": str(uuid.uuid5(uuid.UUID(job_id), "chute")), "method": "container",
+                "state": "created", "status": "pending", "finished_at": None, "server_id": None,
+                "delete_state": None},
+        "machine": {"state": "creating"}, "persistence": {"mode": "scratch", "saved": False, "message": ""},
+        "connect": None, "actions": ["stop"],
+    }
+
+
+def offers():
+    """The bare-metal catalog (``/offers``), in the live shape."""
+    return {
+        "configured": True, "available": True, "reason": None,
+        "pricing": {"currency": "USD", "amount": 0, "label": "Metered per minute"},
+        "pool": {"capacity": None, "tee_types": ["sev-snp", "tdx"], "snp_families": ["genoa"],
+                 "tdx_families": [{"family": "sgp", "location": "Singapore (Asia)"}],
+                 "pending_timeout_seconds": 2700},
+        "kinds": [], "templates": [], "artifacts": [], "artifact_notices": [], "images": [],
+        "os_templates": [
+            {"id": "ubuntu-24-04", "name": "Ubuntu 24.04", "reference": "docker.io/library/ubuntu:24.04",
+             "pinned_reference": "docker.io/library/ubuntu@sha256:" + "a2" * 32, "command": ["sleep", "infinity"],
+             "destinations": {"bare_metal": {"supported": True, "ready": True, "label": "Tested"},
+                              "gcp": {"supported": True, "ready": True, "label": "Tested"}},
+             "available": True, "reason": None},
+            {"id": "debian-13", "name": "Debian 13", "reference": "docker.io/library/debian:13",
+             "pinned_reference": "docker.io/library/debian@sha256:" + "15" * 32, "command": ["sleep", "infinity"],
+             "destinations": {"bare_metal": {"supported": False, "ready": False, "label": None},
+                              "gcp": {"supported": True, "ready": True, "label": "Tested"}},
+             "available": True, "reason": None},
+        ],
+        "container_root": True, "container_root_destinations": ["gcp", "bare_metal"],
+        "owner_vm": {
+            "enabled": True, "seed": {"name": "Ubuntu 26.04", "os": "ubuntu-26.04"},
+            "os_volume_gb": {"min": 20, "max": 512, "default": 64},
+            "destinations": {
+                "bare_metal": {"available": True, "reason": None, "sizes": [
+                    {"id": "a7926ccf-36c7-4008-ad4b-c832597d5a57:4:16384",
+                     "artifact_id": "a7926ccf-36c7-4008-ad4b-c832597d5a57", "family": None, "tee_type": "tdx",
+                     "vcpus": 4, "memory_mib": 16384, "release": "s0-2604.1", "os": "ubuntu-26.04",
+                     "available": True, "reason": None, "data_volumes": False},
+                ]},
+                "gcp": {"available": False, "reason": "Closed for this test.", "sizes": []},
+            },
+        },
+    }
+
+
+def cloud_offer(offer_id="vms-gcp-snp-4-vms13", tee="sev-snp", zone="us-central1-a", machine="n2d-standard-4",
+                vcpus=4, memory=16384, policy=POLICY):
+    return {"id": offer_id, "name": "Deploy machine", "tee_type": tee, "zone": zone, "machine_type": machine,
+            "vcpus": vcpus, "memory_mib": memory, "image_version": "1.14.0+vms13", "policy_sha256": policy,
+            "boot_disk_gb": 82}
+
+
+def traditional_cloud():
+    offers_ = [
+        cloud_offer(),
+        cloud_offer("vms-gcp-tdx-4-vms13", "tdx", machine="c3-standard-4", policy=TDX_POLICY),
+        cloud_offer("vms-gcp-snp-4-vms13-euw4a", "sev-snp", zone="europe-west4-a"),
+    ]
+    return {"enabled": True, "reason": None, "blockers": [], "offers": offers_, "volume_offers": offers_[:1],
+            "pricing": {"currency": "USD", "amount": 0, "label": "Metered per minute"}}
+
+
+def pricing():
+    families = {"c3": {"vcpu_hour": 0.0380482, "memory_gib_hour": 0.0043935},
+                "n2d": {"vcpu_hour": 0.0302522, "memory_gib_hour": 0.0040546}}
+    return {
+        "currency": "USD", "region": "us-central1", "as_of": "2026-12-07", "source": "List price",
+        "hours_per_month": 730, "families": families, "disk": {"pd-balanced": {"gib_month": 0.1}},
+        "regions": [
+            {"region": "us-central1", "families": families, "disk": {"pd-balanced": {"gib_month": 0.1}}},
+            {"region": "europe-west4", "families": {"n2d": {"vcpu_hour": 0.0330282, "memory_gib_hour": 0.0044266}},
+             "disk": {"pd-balanced": {"gib_month": 0.11}}},
+        ],
+        "external_ip_hour": 0.005,
+        "bare_metal": {"factor": 0.5, "families": {"tdx": {"vcpu_hour": 0.0190241, "memory_gib_hour": 0.00219675},
+                                                   "sev-snp": {"vcpu_hour": 0.0151261, "memory_gib_hour": 0.0020273}},
+                       "disk_gib_month": 0.025},
+        "boot_disk_gb": {"container": 82, "owner_vm": 18},
+    }
+
+
+def _options(body):
+    """A launch's ``ttl_seconds`` and ``labels`` as the resource views carry them."""
+    body = body or {}
+    options = {"labels": dict(body.get("labels") or {})}
+    if body.get("ttl_seconds") is not None:
+        options["ttl"] = {"seconds": body["ttl_seconds"], "set_at": "2026-12-13T10:00:00Z",
+                          "expires_at": "2026-12-13T12:00:00Z", "phase": "scheduled"}
+    return options
+
+
+def _labelled(item, params):
+    """``?label=k=v`` / ``?label=k`` (repeatable): all must match."""
+    selectors = params.get("label") or []
+    selectors = [selectors] if isinstance(selectors, str) else selectors
+    labels = item.get("labels") or {}
+    for selector in selectors:
+        key, separator, value = selector.partition("=")
+        if key not in labels or (separator and labels[key] != value):
+            return False
+    return True
+
+
+def with_launch_options(document):
+    """The document with the optional launch fields: ``ttl_seconds`` and ``labels`` on the
+    two launch routes, ``label`` filters on the three lists and ``budget_usd`` on device login."""
+    document = copy.deepcopy(document)
+    schemas = document["components"]["schemas"]
+    schemas["LaunchOptions"] = {
+        "type": "object", "additionalProperties": False, "title": "LaunchOptions",
+        "properties": {"ttl_seconds": {"anyOf": [{"type": "integer", "minimum": 60, "maximum": 7776000}, {"type": "null"}]},
+                       "labels": {"anyOf": [{"type": "object"}, {"type": "null"}]}},
+    }
+    for path in ("/api/v1/containers/reviews/{review_id}/launch", "/api/v1/vms/reviews/{review_id}/launch"):
+        document["paths"][path]["post"]["requestBody"] = {
+            "content": {"application/json": {"schema": {"anyOf": [{"$ref": "#/components/schemas/LaunchOptions"},
+                                                                   {"type": "null"}]}}}}
+    for path in ("/api/v1/containers", "/api/v1/traditional-cloud/containers", "/api/v1/vms"):
+        document["paths"][path]["get"].setdefault("parameters", []).append(
+            {"name": "label", "in": "query", "required": False, "schema": {"type": "array", "items": {"type": "string"}}})
+    schemas["DeviceInput"]["properties"]["budget_usd"] = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+    return document
+
+
+class ApiV1:
+    """The vms API's state and handlers. ``answers`` is a queue of ``(method, path_template,
+    Refusal)`` answered before the handler (``path_template`` as the document names it, or None
+    for any)."""
+
+    def __init__(self, user=USER, keys=(KEY,)):
+        self.user, self.keys = user, set(keys)
+        self.scopes = {KEY: ["compute"]}
+        self.requests = []  # (method, path template, body, headers)
+        self.params = []
+        self.document = copy.deepcopy(OPENAPI)
+        self.answers = []
+        self.idempotency = {}  # key -> (fingerprint, status, body)
+        self.offers, self.cloud, self.pricing = offers(), traditional_cloud(), pricing()
+        self.reviews, self.containers, self.gcp = {}, {}, {}
+        self.definitions = {}
+        self.images = []
+        self.ssh_keys = []
+        self.endpoints = {}
+        self.vm_reviews, self.vms = {}, {}
+        self.reads_until_running = 1
+        self.reads = {}
+        self.definition_busy = 0
+        self.device = None
+        self.revoked = set()
+        self.broker = None  # (method, path, body, headers) -> Response for /connect, /trust..., /cli/...
+        self.balance = 19.13
+
+    # -- transport ---------------------------------------------------------------------------
+
+    def session(self):
+        api = self
+
+        class Session:
+            trust_env = True
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *args):
+                return False
+
+            def request(self, method, url, json=None, params=None, headers=None, **kwargs):
+                return api.handle(method, url, json, params or {}, headers or {})
+
+            def post(self, url, json=None, headers=None, **kwargs):
+                return api.handle("POST", url, json, {}, headers or {})
+
+            def get(self, url, **kwargs):
+                return api.handle("GET", url, None, {}, kwargs.get("headers") or {})
+
+        return Session
+
+    def install(self, monkeypatch):
+        monkeypatch.setattr(requests, "Session", self.session())
+        return self
+
+    def handle(self, method, url, body, params, headers):
+        parts = urlsplit(url)
+        assert f"{parts.scheme}://{parts.netloc}" == ORIGIN, url
+        path = parts.path
+        params = {**dict(parse_qsl(parts.query)), **{k: v for k, v in params.items() if v is not None}}
+        self.params.append(dict(params))
+        assert path.startswith("/api/v1/"), f"not the public API: {url}"
+        if method == "GET" and path == "/api/v1/openapi.json":
+            assert "Authorization" not in headers, "the document is public"
+            return Response(200, self.document)
+        found = [
+            (template, pattern.match(path), names, operation)
+            for verb, template, pattern, names, operation in OPERATIONS
+            if verb == method and pattern.match(path)
+        ]
+        assert found, f"{method} {path} is not an operation of the vms API"
+        # A literal segment wins over a parameter (/keys/current before /keys/{key_id}).
+        template, match, names, operation = sorted(found, key=lambda item: item[0].count("{"))[0]
+        arguments = dict(zip(names, match.groups()))
+        self.requests.append((method, template, copy.deepcopy(body), dict(headers)))
+        request_id = f"v1-{len(self.requests):04d}"
+        try:
+            self._authorize(operation, headers)
+            check_body(self.document["paths"][template][method.lower()], body, self.document)
+            idem = headers.get("Idempotency-Key")
+            if idem is not None:
+                assert re.fullmatch(r"[A-Za-z0-9._:-]{1,128}", idem), idem
+            for index, (verb, where, refusal) in enumerate(self.answers):
+                if verb in (None, method) and where in (None, template):
+                    del self.answers[index]
+                    raise refusal
+            if template.endswith(("/connect", "/evidence", "/trust", "/trust-saved")) or "/cli/" in template:
+                assert self.broker is not None, f"no broker for {template}"
+                return self.broker(method, path, body, headers)
+            if idem is not None and method in ("POST", "PUT", "DELETE"):
+                fingerprint = json.dumps([method, path, sorted(params.items()), body], sort_keys=True)
+                stored = self.idempotency.get(idem)
+                if stored is not None:
+                    if stored[0] != fingerprint:
+                        raise Refusal(409, "idempotency_key_reused", "This Idempotency-Key was used for a different request.")
+                    return Response(stored[1], stored[2], {"Idempotent-Replayed": "true", "X-Request-Id": request_id})
+            handler = getattr(self, "op_" + operation["operationId"].split("_api_v1_")[0])
+            status, answer = handler(arguments, params, body, headers)
+            if idem is not None and method in ("POST", "PUT", "DELETE") and 200 <= status < 300:
+                self.idempotency[idem] = (fingerprint, status, copy.deepcopy(answer))
+            return Response(status, answer, {"X-Request-Id": request_id})
+        except Refusal as exc:
+            error = {"code": exc.code, "message": exc.message, "retryable": exc.status >= 500 or exc.status == 429
+                     or exc.code in ("authorization_pending", "slow_down", "idempotency_in_progress"),
+                     "request_id": request_id}
+            if exc.details is not None:
+                error["details"] = exc.details
+            return Response(exc.status, {"error": error},
+                            {"X-Compute-Problem": exc.code, "X-Request-Id": request_id, **exc.headers})
+
+    def _authorize(self, operation, headers):
+        assert "Cookie" not in headers and "Origin" not in headers, "a native request sends no browser headers"
+        security = operation.get("security") or []
+        authorization = headers.get("Authorization")
+        if not security:
+            assert authorization is None, f"{operation['operationId']} takes no credential"
+            return
+        if security == [{"session": []}]:
+            raise AssertionError(f"{operation['operationId']} is for a browser session only")
+        if authorization is None:
+            raise Refusal(401, "unauthenticated", "Sign in to continue.")
+        token = authorization.removeprefix("Bearer ")
+        if token in self.revoked:
+            raise Refusal(401, "key_revoked", "This API key was revoked. Make a new one.")
+        if token not in self.keys:
+            raise Refusal(401, "key_invalid", "This API key is not valid.")
+        scope = operation.get("x-scope")
+        chosen = set(self.scopes.get(token, ["compute"]))
+        held = chosen | ({"connect", "read"} if "compute" in chosen else set())
+        if scope not in ("any", None) and scope not in held:
+            raise Refusal(403, "key_scope_missing", f"This API key doesn't have the {scope} scope.")
+
+    # -- account -----------------------------------------------------------------------------
+
+    def op_whoami(self, args, params, body, headers):
+        token = headers["Authorization"].removeprefix("Bearer ")
+        return 200, {"kind": "whoami", "id": self.user, "user_id": self.user, "username": USERNAME,
+                     "credential": "api_key",
+                     "key": {"id": token[4:20], "label": "test", "scopes": self.scopes.get(token, ["compute"]),
+                             "chutes_models": False, "expires_at": "2027-01-12T00:00:00Z"},
+                     "access": {"compute": True, "sandboxes": True, "staff": False},
+                     "balance": {"available_usd": self.balance, "launch_minimum_usd": None}}
+
+    def op_billing(self, args, params, body, headers):
+        return 200, {"mode": "charged", "balance": self.balance, "available": self.balance,
+                     "min_launch_balance": 5.0, "add_credits_url": "https://chutes.ai/account/billing/"}
+
+    def op_usage(self, args, params, body, headers):
+        return 200, {"month": params.get("month") or "2026-12", "items": [], "total": 0.25}
+
+    def op_pricing(self, args, params, body, headers):
+        return 200, copy.deepcopy(self.pricing)
+
+    def op_offers(self, args, params, body, headers):
+        return 200, copy.deepcopy(self.offers)
+
+    def op_offers_traditional_cloud(self, args, params, body, headers):
+        return 200, copy.deepcopy(self.cloud)
+
+    # -- containers ----------------------------------------------------------------------------
+
+    def op_container_review(self, args, params, body, headers):
+        review_id = str(uuid.uuid4())
+        config = copy.deepcopy(body)
+        config["name"] = body["name"][:47] + "-" + uuid.uuid4().hex[:16]
+        answer = {"review_id": review_id, "expires_at": 4102444800.0, "configuration": config,
+                  "pricing": {"currency": "USD", "amount": 0, "label": "Metered per minute"},
+                  "warnings": ["Launch acceptance does not prove a running or verified guest."]}
+        if body.get("provider") == "gcp":
+            offer = next(o for o in self.cloud["offers"] + self.cloud["volume_offers"] if o["id"] == body["offer_id"])
+            if body.get("accepted_policy_sha256") != offer["policy_sha256"]:
+                raise Refusal(409, "gcp_policy_changed", "The offer's policy changed.")
+            answer["placement"] = {"provider": "gcp", "offer": copy.deepcopy(offer), "custody_check": None}
+        else:
+            answer["trust"] = {"mode": "bare-metal-receipt-statement"}
+        self.reviews[review_id] = {"body": copy.deepcopy(body), "answer": answer, "launched": False}
+        return 200, answer
+
+    def op_container_launch(self, args, params, body, headers):
+        review_id = args["review_id"]
+        key = headers.get("Idempotency-Key")
+        if key is None:
+            raise Refusal(400, "idempotency_key_required", "This route needs an Idempotency-Key header.")
+        assert key == review_id, "a container launch is keyed by its review id"
+        review = self.reviews[review_id]
+        review["launched"] = True
+        job_id = str(uuid.uuid5(uuid.UUID(self.user), review_id))
+        name = review["answer"]["configuration"]["name"]
+        options = _options(body)
+        if review["body"].get("provider") == "gcp":
+            fleet = str(uuid.uuid5(uuid.UUID(review_id), "gcp-deploy:" + self.user))
+            self.gcp[fleet] = {**gcp_container(fleet, review_id, job_id, name, review["answer"]["placement"]["offer"]),
+                               **options}
+            return 200, {"operation_id": review_id, "state": "pending", "deployment": None, "message": None}
+        tee = review["body"]["tee_type"] if review["body"]["tee_type"] != "automatic" else "tdx"
+        container = {**bm_container(job_id, name, tee=tee), **options}
+        self.containers[job_id] = container
+        return 200, {"operation_id": review_id, "state": "completed", "deployment": copy.deepcopy(container),
+                     "message": None}
+
+    def _advance(self, table, identifier):
+        item = table[identifier]
+        self.reads[identifier] = self.reads.get(identifier, 0) + 1
+        if self.reads[identifier] >= self.reads_until_running and item["state"] in ("pending", "queued", "starting"):
+            item["state"] = "running"
+            if table is self.gcp:
+                item["connect"] = {"runtime": "job", "workload_id": item["job"]["id"]}
+                item["job"]["server_id"] = "gcp-1"
+            else:
+                item["server_id"] = "chute-1"
+        return item
+
+    def op_containers(self, args, params, body, headers):
+        return 200, {"items": [copy.deepcopy(item) for item in self.containers.values() if _labelled(item, params)],
+                     "unavailable": [], "unresolved": []}
+
+    def op_container(self, args, params, body, headers):
+        identifier = args["deployment_id"]
+        if identifier not in self.containers:
+            raise Refusal(404, "not_found", "This job was not found for your account.")
+        return 200, copy.deepcopy(self._advance(self.containers, identifier))
+
+    def op_container_action(self, args, params, body, headers):
+        identifier, action = args["deployment_id"], args["action"]
+        key = headers.get("Idempotency-Key")
+        if key is None:
+            raise Refusal(400, "idempotency_key_required", "This route needs an Idempotency-Key header.")
+        uuid.UUID(key)  # the site keys a lifecycle operation by a UUID
+        item = self.containers[identifier]
+        if action not in item["actions"]:
+            raise Refusal(409, "conflict", "This action is not available in the current workload state.")
+        item.update(state="deleted", desired_state="stopped", actions=[])
+        return 200, {"operation_id": key, "state": "completed", "deployment": copy.deepcopy(item), "message": None}
+
+    def op_gcp_containers(self, args, params, body, headers):
+        return 200, {"items": [copy.deepcopy(item) for item in self.gcp.values() if _labelled(item, params)]}
+
+    def op_gcp_container(self, args, params, body, headers):
+        identifier = args["deployment_id"]
+        if identifier not in self.gcp:
+            raise Refusal(404, "not_found", "This deployment was not found for this development account.")
+        return 200, copy.deepcopy(self._advance(self.gcp, identifier))
+
+    def op_gcp_container_stop(self, args, params, body, headers):
+        key = headers.get("Idempotency-Key")
+        if key is None:
+            raise Refusal(400, "idempotency_key_required", "This route needs an Idempotency-Key header.")
+        uuid.UUID(key)
+        item = self.gcp[args["deployment_id"]]
+        item.update(state="retired", desired_state="stopped", end_reason="stopped", actions=[], connect=None)
+        return 200, {"operation_id": key, "state": "completed", "deployment": None, "message": None}
+
+    def op_definitions(self, args, params, body, headers):
+        return 200, {"items": [], "truncated": False}
+
+    def op_definition_delete(self, args, params, body, headers):
+        if self.definition_busy:
+            self.definition_busy -= 1
+            raise Refusal(409, "definition_stopping", "Its machine still holds it.")
+        self.definitions[args["chute_id"]] = "deleted"
+        for item in self.containers.values():
+            if item["chute_id"] == args["chute_id"]:
+                item["definition"] = {**(item.get("definition") or {}), "state": "deleted"}
+        return 200, {"chute_id": args["chute_id"], "state": "deleted"}
+
+    # -- images, SSH keys, endpoints -------------------------------------------------------------
+
+    def op_images(self, args, params, body, headers):
+        return 200, {"items": copy.deepcopy(self.images), "uploads": [], "uploads_unavailable": None}
+
+    def op_image_import(self, args, params, body, headers):
+        key = headers.get("Idempotency-Key")
+        if key is None:
+            raise Refusal(400, "idempotency_key_required", "This route needs an Idempotency-Key header.")
+        uuid.UUID(key)
+        record = {"import_id": key, "reference": body["reference"], "image_id": None, "state": "submitting",
+                  "created_at": 1.0}
+        self.images.append(record)
+        return 200, copy.deepcopy(record)
+
+    def op_image(self, args, params, body, headers):
+        record = next((item for item in self.images if item["import_id"] == args["import_id"]), None)
+        if record is None:
+            raise Refusal(404, "not_found", "This image import was not found.")
+        record.update(state="ready", image_id=IMAGE_ID)
+        return 200, copy.deepcopy(record)
+
+    def op_image_delete(self, args, params, body, headers):
+        self.images = [item for item in self.images if item["import_id"] != args["identifier"]]
+        return 200, {"import_id": args["identifier"], "state": "deleted"}
+
+    def op_ssh_keys(self, args, params, body, headers):
+        return 200, {"items": copy.deepcopy(self.ssh_keys)}
+
+    def op_ssh_key_save(self, args, params, body, headers):
+        row = {"id": str(uuid.uuid4()), "name": body["name"], "public_key": body["public_key"],
+               "fingerprint": "SHA256:test", "algorithm": "ssh-ed25519", "created_at": 1.0}
+        self.ssh_keys.append(row)
+        return 201, copy.deepcopy(row)
+
+    def op_ssh_key_delete(self, args, params, body, headers):
+        before = len(self.ssh_keys)
+        self.ssh_keys = [row for row in self.ssh_keys if row["id"] != args["key_id"]]
+        if len(self.ssh_keys) == before:
+            raise Refusal(404, "not_found", "This SSH key was not found.")
+        return 200, {"deleted": True, "message": None}
+
+    def op_endpoints(self, args, params, body, headers):
+        return 200, {"items": [copy.deepcopy(item) for item in self.endpoints.values()]}
+
+    def op_endpoint(self, args, params, body, headers):
+        if args["endpoint_id"] not in self.endpoints:
+            raise Refusal(404, "not_found", "This endpoint was not found.")
+        return 200, copy.deepcopy(self.endpoints[args["endpoint_id"]])
+
+    def op_endpoint_disable(self, args, params, body, headers):
+        self.endpoints[args["endpoint_id"]]["state"] = "disabled"
+        return 200, copy.deepcopy(self.endpoints[args["endpoint_id"]])
+
+    def op_endpoint_enable(self, args, params, body, headers):
+        self.endpoints[args["endpoint_id"]]["state"] = "enabled"
+        return 200, copy.deepcopy(self.endpoints[args["endpoint_id"]])
+
+    def op_endpoint_delete(self, args, params, body, headers):
+        self.endpoints.pop(args["endpoint_id"])
+        return 200, {"deleted": True}
+
+    def op_endpoint_usage(self, args, params, body, headers):
+        return 200, {"month": params.get("month"), "requests": 3, "bytes": 42}
+
+    # -- VMs ------------------------------------------------------------------------------------
+
+    def op_vm_review(self, args, params, body, headers):
+        review_id = str(uuid.uuid4())
+        vm_id = str(uuid.uuid5(uuid.UUID(self.user), review_id))
+        answer = {"review_id": review_id, "vm_id": vm_id, "expires_at": 4102444800.0, "name": body["name"],
+                  "backend": body["backend"], "tee_type": body["tee_type"], "release": body["release"],
+                  "vcpus": body["vcpus"], "memory_mib": body["memory_mib"], "os_volume_gb": body["os_volume_gb"],
+                  "source": body["source"], "trust": {"mode": "owner-vm", "saved": False}}
+        self.vm_reviews[review_id] = answer
+        return 200, answer
+
+    def op_vm_launch(self, args, params, body, headers):
+        review = self.vm_reviews[args["review_id"]]
+        vm = {"vm_id": review["vm_id"], "name": review["name"], "backend": review["backend"],
+              "tee_type": review["tee_type"], "vcpus": review["vcpus"], "memory_mib": review["memory_mib"],
+              "os_volume_gb": review["os_volume_gb"], "release": review["release"], "state": "creating",
+              "actions": ["stop"], **_options(body)}
+        self.vms[review["vm_id"]] = vm
+        return 200, {"vm": copy.deepcopy(vm)}
+
+    def op_vms(self, args, params, body, headers):
+        return 200, {"items": [copy.deepcopy(vm) for vm in self.vms.values() if _labelled(vm, params)],
+                     "unavailable": []}
+
+    def op_vm(self, args, params, body, headers):
+        vm = self.vms.get(args["vm_id"])
+        if vm is None:
+            raise Refusal(404, "not_found", "This VM was not found.")
+        if vm["state"] == "creating":
+            vm["state"] = "waiting_for_unlock"
+        return 200, copy.deepcopy(vm)
+
+    # -- keys and device login --------------------------------------------------------------------
+
+    def op_device_start(self, args, params, body, headers):
+        assert headers.get("Content-Type") == "application/json"
+        self.device = {"body": copy.deepcopy(body), "polls": 0, "approve_after": 2, "outcome": "approved"}
+        return 200, {"device_code": "d" * 43, "user_code": "WXYZ-2345",
+                     "verification_uri": ORIGIN + "/account/api-keys/approve/", "expires_in": 600, "interval": 5}
+
+    def op_device_token(self, args, params, body, headers):
+        import base64
+        import hashlib
+
+        device = self.device
+        challenge = base64.urlsafe_b64encode(hashlib.sha256(body["code_verifier"].encode()).digest()).rstrip(b"=").decode()
+        if body["device_code"] != "d" * 43 or challenge != device["body"]["code_challenge"]:
+            raise Refusal(400, "invalid_grant", "This device code is not valid.")
+        device["polls"] += 1
+        if device["polls"] < device["approve_after"]:
+            raise Refusal(400, "authorization_pending", "Waiting for approval in the browser.", {"Retry-After": "5"})
+        if device["outcome"] != "approved":
+            raise Refusal(400, device["outcome"], "The device login ended.")
+        scopes = device["body"]["scopes"]
+        self.keys.add(OTHER_KEY)
+        self.scopes[OTHER_KEY] = scopes
+        return 200, {"status": "approved", "token_type": "Bearer", "api_key": OTHER_KEY,
+                     "key": {"kind": "api_key", "id": OTHER_KEY[4:20], "label": device["body"].get("label") or "laptop",
+                             "scopes": scopes, "chutes_models": False, "source": "device",
+                             "created_at": "2026-12-13T00:00:00Z", "expires_at": "2027-01-12T00:00:00Z",
+                             "last_used_at": None, "revoked_at": None, "state": "active"},
+                     "user_id": self.user, "username": USERNAME}
+
+    def op_revoke_current(self, args, params, body, headers):
+        token = headers["Authorization"].removeprefix("Bearer ")
+        self.revoked.add(token)
+        return 200, {"kind": "api_key", "id": token[4:20], "revoked_at": "2026-12-13T00:00:00Z"}
+
+    # -- reading the log -------------------------------------------------------------------------
+
+    def calls(self):
+        return [(method, template) for method, template, _, _ in self.requests]
+
+    def bodies(self, template):
+        return [body for _, path, body, _ in self.requests if path == template]
+
+    def headers(self, template):
+        return [headers for _, path, _, headers in self.requests if path == template]

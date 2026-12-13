@@ -404,7 +404,7 @@ def create(
     body = {"name": volume_name(name), "size_gb": size_gb(size), "zone": zone(gcp_zone)}
     if key is not None:
         if key not in KEY_HOLDERS:
-            raise VolumeRefusal("--key takes you or chutes.")
+            raise VolumeRefusal("--key takes chutes or owner.")
         body["key_holder"] = KEY_HOLDERS[key]
     if approval_key is not None:
         if key != "chutes" or not _APPROVAL_KEY.fullmatch(approval_key):

@@ -94,7 +94,7 @@ def test_two_markers_or_an_unknown_one_refuse(installed, names):
         auth.default_profile()
     # A command refuses (exit 2) before any request; an explicit --profile still works.
     assert auth.resolve_profile("other") == "other"
-    outcome = run("auth", "login", "--no-browser")
+    outcome = run("auth", "login", "--pairing", "--no-browser")
     assert outcome.exit_code == 2 and "Install the program client again" in outcome.output
     # The printed commands then name every profile.
     assert auth.profile_flag("other") == " --profile other"
@@ -146,7 +146,7 @@ def _pairing(monkeypatch, origin):
 def test_login_without_profile_pairs_the_installations_site(installed, monkeypatch):
     installed("other")
     calls, saved = _pairing(monkeypatch, OTHER_ORIGIN)
-    outcome = run("auth", "login", "--no-browser")
+    outcome = run("auth", "login", "--pairing", "--no-browser")
     assert outcome.exit_code == 0, outcome.output
     assert [call[0] for call in calls] == ["other", "other"]
     assert saved[0][0] == "other" and saved[0][1]["profile"] == "other"
@@ -156,7 +156,7 @@ def test_login_without_profile_pairs_the_installations_site(installed, monkeypat
 def test_login_with_profile_overrides_the_default(installed, monkeypatch):
     installed("other")
     calls, saved = _pairing(monkeypatch, auth.SITES["vms"])
-    outcome = run("auth", "login", "--profile", "vms", "--no-browser")
+    outcome = run("auth", "login", "--pairing", "--profile", "vms", "--no-browser")
     assert outcome.exit_code == 0, outcome.output
     assert [call[0] for call in calls] == ["vms", "vms"]
     assert saved[0][0] == "vms"
@@ -164,7 +164,7 @@ def test_login_with_profile_overrides_the_default(installed, monkeypatch):
 
 def test_login_without_a_default_names_the_choice_and_asks_nothing(installed, monkeypatch):
     calls, saved = _pairing(monkeypatch, OTHER_ORIGIN)
-    outcome = run("auth", "login", "--no-browser")
+    outcome = run("auth", "login", "--pairing", "--no-browser")
     assert outcome.exit_code == 2
     assert auth.NO_PROFILE in " ".join(outcome.output.split())
     assert calls == [] and saved == []

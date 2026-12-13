@@ -191,7 +191,7 @@ def _waits(profile: str) -> list:
 
 @volume_app.command(
     "create",
-    help="Create a volume (a persistent disk). --key you (the website's default): only you hold its key; --key chutes: a Chutes-managed key, held in the attested key service and released only to images you approve.",
+    help="Create a volume (a persistent disk). --key chutes (the default where this client pins the site's key service): a Chutes-managed key, held in the attested key service and released only to images you approve; --key owner: only you hold its key.",
 )
 def create(
     name_argument: Optional[str] = typer.Argument(
@@ -213,10 +213,11 @@ def create(
     key: Optional[str] = typer.Option(
         None,
         "--key",
-        help="Who holds the volume's key: you (only you; the container waits for your unlock "
-        "after every start) or chutes (" + broker.VAULT_CUSTODY_LINE + " It opens only for "
-        "the exact image digests you approve with chutes volume approve --review REVIEW, and "
-        "restarts on its own). Default: the website's.",
+        help="Who holds the volume's key: chutes (" + broker.VAULT_CUSTODY_LINE + " It opens "
+        "only for the exact image digests you approve with chutes volume approve --review REVIEW, "
+        "and restarts on its own) or owner (only you; the container waits for your unlock after "
+        "every start; also: you). Default: chutes where this client pins the site's key service, "
+        "else the website's.",
     ),
     phrase_out: Optional[str] = typer.Option(
         None,
@@ -234,6 +235,14 @@ def create(
         _usage("Name the volume: chutes volume create NAME --size SIZE --zone ZONE.")
     try:
         site = _site(profile)
+        # The name, size and zone are refused before any request.
+        broker.volume_name(name), broker.size_gb(size), broker.zone(zone)
+        if key == "owner":
+            key = "you"
+        if key is None and _vault_pinned(site):
+            # The command line's default is a Chutes-managed key: an owner-held key needs an
+            # unlock after every start.
+            key = "chutes"
         approval_key = None
         if key == "chutes" and _vault_pinned(site):
             # The receipt is checked under the pinned service key: the service must be the

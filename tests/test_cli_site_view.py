@@ -11,6 +11,8 @@ from chutes.entrypoint import website_auth as auth
 
 SITE_COMMANDS = {
     "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container", "doctor",
+    "whoami", "offers", "billing", "run", "ps", "get", "wait", "stop", "start", "rm", "verify",
+    "ssh-key",
 }
 
 
@@ -84,3 +86,17 @@ def test_the_site_s_help_texts():
     assert root.commands["vm"].help == (
         "Owner VMs: unlock, key backups, Stop, Start, images and data volumes."
     )
+
+
+def test_a_site_s_run_is_container_create(vms_bundle):
+    root = _root()
+    assert root.commands["run"].callback is root.commands["container"].commands["create"].callback
+    assert root.commands["run"].name == "run" and not root.commands["run"].hidden
+    shown = CliRunner().invoke(cli.app, ["run", "--help"])
+    assert shown.exit_code == 0 and "IMAGE|OS" in shown.output and "--policy-sha256" in shown.output
+
+
+def test_without_a_site_marker_run_is_the_sdk_s(monkeypatch):
+    monkeypatch.setattr(auth, "_installed_profiles", lambda: set())
+    root = _root()
+    assert root.commands["run"].callback is not root.commands["container"].commands["create"].callback

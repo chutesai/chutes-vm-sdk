@@ -7,7 +7,7 @@ standard error. A command that succeeds prints its result object, ``{"schema": S
 true, "command": ..., "kind": ..., "id": ..., ...}``; a list puts its entries in ``items``. A
 command that fails prints nothing on standard output and, as the last line of standard error, one
 error object, ``{"schema": SCHEMA, "ok": false, "command": ..., "error": {"code", "message",
-"retryable", "http_status", "exit_code", "retry_after", "hint"}}``.
+"retryable", "http_status", "exit_code", "retry_after", "hint", "request_id", "details"}}``.
 
 The exit codes (``EXIT_*``) are the same with and without ``--json``.
 
@@ -60,7 +60,8 @@ EXIT_CODES = {
     EXIT_OK: "success",
     EXIT_ERROR: "other error: read error.code",
     EXIT_USAGE: "usage: a bad flag or value, or input a prompt would ask for (--yes, a file) missing without a terminal",
-    EXIT_AUTH: "not signed in, or the CLI session ended: run chutes auth login",
+    EXIT_AUTH: "no usable credential: the vms API key is missing, invalid, expired or revoked, or the "
+    "CLI session ended: run vms auth login or set CHUTES_VMS_API_KEY",
     EXIT_FORBIDDEN: "not permitted for this account",
     EXIT_NOT_FOUND: "not found",
     EXIT_CONFLICT: "conflict: the resource is in another state, or changed",
@@ -112,6 +113,34 @@ _CODE_EXITS = {
     "state_other_profile": EXIT_USAGE,
     "vm_id_invalid": EXIT_USAGE,
     "endpoint_key_invalid": EXIT_AUTH,
+    # The vms API (/api/v1): its key and boundary codes.
+    "key_invalid": EXIT_AUTH,
+    "key_expired": EXIT_AUTH,
+    "key_revoked": EXIT_AUTH,
+    "key_required": EXIT_AUTH,
+    "unauthenticated": EXIT_AUTH,
+    "key_scope_missing": EXIT_FORBIDDEN,
+    "key_chutes_models_not_allowed": EXIT_FORBIDDEN,
+    "session_required": EXIT_FORBIDDEN,
+    "native_only": EXIT_FORBIDDEN,
+    "forbidden": EXIT_FORBIDDEN,
+    "key_budget_exceeded": EXIT_FORBIDDEN,
+    "option_unsupported": EXIT_USAGE,
+    "idempotency_key_reused": EXIT_CONFLICT,
+    "idempotency_in_progress": EXIT_CONFLICT,
+    "idempotency_unresolved": EXIT_CONFLICT,
+    "idempotency_key_required": EXIT_USAGE,
+    "idempotency_key_invalid": EXIT_USAGE,
+    "payment_required": EXIT_FUNDS,
+    "machine_no_capacity": EXIT_CAPACITY,
+    "pool_none_offered": EXIT_CAPACITY,
+    "pool_tee_not_offered": EXIT_CAPACITY,
+    "offer_unavailable": EXIT_CAPACITY,
+    "deployment_failed": EXIT_ERROR,
+    "platform_error": EXIT_PLATFORM,
+    "upstream_unavailable": EXIT_PLATFORM,
+    "upstream_timeout": EXIT_PLATFORM,
+    "unavailable": EXIT_PLATFORM,
 }
 # Refusals that say to try again later.
 _RETRYABLE_CODES = frozenset(
@@ -121,10 +150,11 @@ _RETRYABLE_CODES = frozenset(
         "owner_vm_volume_operation_pending",
         "volume_platform_unanswered",
         "stage0_unreachable",
+        "idempotency_in_progress",
     }
 )
 _HINTS = {
-    EXIT_AUTH: "Run chutes auth login.",
+    EXIT_AUTH: "Run vms auth login, or set CHUTES_VMS_API_KEY to a live vms API key.",
     EXIT_FUNDS: "Add credits to your Chutes balance, then run the command again.",
     EXIT_RATE_LIMITED: "Wait, then run the command again.",
     EXIT_PLATFORM: "Run the command again; it is safe to retry.",
@@ -133,6 +163,11 @@ _HINTS = {
 _CODE_HINTS = {
     "endpoint_key_invalid": "Use a live key of this endpoint (chutes endpoint keys create).",
     "confirmation_required": "Add --yes, or run the command in a terminal.",
+    "key_scope_missing": "Use a vms API key with the scope this command needs (vms auth login --scope).",
+    "idempotency_key_reused": "This idempotency key was used for a different request: use a new one.",
+    "idempotency_unresolved": "Check the resource first; send a new idempotency key if it is still needed.",
+    "wait_timeout": "The resource still exists: wait again (vms wait ID) or remove it (vms rm ID --yes).",
+    "key_budget_exceeded": "This key's budget is spent: ask the account's owner to raise it on the Account page.",
 }
 _CODE = re.compile(r"[A-Za-z0-9_.-]{1,64}")
 
@@ -148,6 +183,11 @@ class CliError(Exception):
     retryable: bool = False
     retry_after: Optional[int] = None
     hint: Optional[str] = None
+    # The website's request id (``X-Request-Id`` on /api/v1), and what the failure names beyond its
+    # text: the last state of a resource a wait gave up on, the idempotency key to retry with, or
+    # the API's validation details.
+    request_id: Optional[str] = None
+    details: Optional[dict] = None
 
     def __post_init__(self):
         super().__init__(self.message)
@@ -164,6 +204,8 @@ class CliError(Exception):
             "exit_code": self.exit_code,
             "retry_after": self.retry_after,
             "hint": self.hint,
+            "request_id": self.request_id,
+            "details": self.details,
         }
 
 

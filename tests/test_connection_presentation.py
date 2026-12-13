@@ -356,7 +356,7 @@ def test_pairing_success_prints_the_served_username_inert(monkeypatch):
     monkeypatch.setattr(auth, "_save", lambda *args: None)
     monkeypatch.setattr(auth.time, "sleep", lambda _: None)
     outcome = CliRunner().invoke(
-        auth.auth_app, ["login", "--profile", "vms", "--no-browser"]
+        auth.auth_app, ["login", "--pairing", "--profile", "vms", "--no-browser"]
     )
     assert outcome.exit_code == 0, outcome.output
     assert "\x1b" not in outcome.output and "\x07" not in outcome.output
@@ -375,7 +375,7 @@ def test_pairing_and_logout_refusals_are_printed_inert(monkeypatch, command):
     monkeypatch.setattr(auth, "_load", lambda _: {"access_token": "cwc_" + "t" * 43})
     arguments = [command, "--profile", "vms"]
     if command == "login":
-        arguments.append("--no-browser")
+        arguments += ["--pairing", "--no-browser"]
     outcome = CliRunner().invoke(auth.auth_app, arguments)
     assert outcome.exit_code == 1, outcome.output
     assert "\x1b" not in outcome.output and "\x07" not in outcome.output
@@ -714,7 +714,7 @@ def unchecked(monkeypatch, tmp_path):
     monkeypatch.setattr(check, "evaluate", evaluate)
     from chutes.cli import app
 
-    login = CliRunner().invoke(app, ["auth", "login", "--profile", "vms", "--no-browser"])
+    login = CliRunner().invoke(app, ["auth", "login", "--pairing", "--profile", "vms", "--no-browser"])
     assert login.exit_code == 0, login.output
     state.operations.clear()
     state.bodies.clear()

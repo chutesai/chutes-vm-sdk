@@ -124,11 +124,12 @@ def _profile():
 
 def test_create_sends_the_website_s_body_and_prints_custody_and_where_to_attach(website):
     outcome = _run(
-        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a"
+        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a",
+        "--key", "owner",
     )
     assert outcome.exit_code == 0, outcome.output
     assert website.requests == [
-        ("create", {"name": "data-1", "size_gb": 20, "zone": "us-central1-a"})
+        ("create", {"name": "data-1", "size_gb": 20, "zone": "us-central1-a", "key_holder": "owner"})
     ]
     (volume,) = website.volumes.values()
     lines = outcome.output.splitlines()
@@ -145,6 +146,21 @@ def test_create_sends_the_website_s_body_and_prints_custody_and_where_to_attach(
         "Attach it in the website's Container review: choose an existing volume on a machine in "
         "us-central1-a."
     )
+
+
+def test_without_key_create_uses_a_chutes_managed_key_where_the_service_is_pinned(website, monkeypatch):
+    from chutes.entrypoint import volume_approval as va
+
+    checked = []
+
+    def check_catalog(profile):
+        checked.append(profile)
+        raise broker.VolumeRefusal("the key service's catalog is checked first", None, "key_vault_catalog")
+
+    monkeypatch.setattr(va, "check_catalog", check_catalog)
+    outcome = _run("create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a")
+    assert outcome.exit_code == 1 and checked == ["vms"]
+    assert "checked first" in outcome.output and website.requests == []
 
 
 @pytest.mark.parametrize(
@@ -181,7 +197,8 @@ def test_create_refuses_bad_input_before_any_request(website, option, value, tex
 def test_create_refuses_an_answer_that_is_not_the_volume_asked_for(website, change):
     website.mutate = change
     outcome = _run(
-        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a"
+        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a",
+        "--key", "owner",
     )
     assert outcome.exit_code == 1
     assert "volumes/create answer is invalid" in outcome.output
@@ -323,7 +340,8 @@ def test_served_text_is_printed_inert(website):
 def test_create_refusals_print_their_fixed_text(website, status, code, text):
     website.refusal = (status, code)
     outcome = _run(
-        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a"
+        "create", *_profile(), "--name", "data-1", "--size", "20", "--zone", "us-central1-a",
+        "--key", "owner",
     )
     # Conflict, usage, platform; the provider's capacity refusal is "no capacity" (9).
     assert outcome.exit_code == {409: 6, 422: 2, 503: 12, 429: 9}[status]

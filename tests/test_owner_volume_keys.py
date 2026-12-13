@@ -84,7 +84,7 @@ def test_create_names_who_holds_the_key_only_when_asked(monkeypatch):
     broker.create("vms", name="data-1", size=20, gcp_zone="us-central1-a", key="you")
     broker.create("vms", name="data-1", size=20, gcp_zone="us-central1-a", key="chutes")
     assert [body.get("key_holder") for body in sent] == [None, "owner", "chutes"]
-    with pytest.raises(broker.VolumeRefusal, match="--key takes you or chutes"):
+    with pytest.raises(broker.VolumeRefusal, match="--key takes chutes or owner"):
         broker.create("vms", name="data-1", size=20, gcp_zone="us-central1-a", key="me")
 
 

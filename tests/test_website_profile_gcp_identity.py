@@ -261,7 +261,7 @@ def website(monkeypatch, tmp_path):
 
     from chutes.cli import app
 
-    login = CliRunner().invoke(app, ["auth", "login", "--profile", "vms", "--no-browser"])
+    login = CliRunner().invoke(app, ["auth", "login", "--pairing", "--profile", "vms", "--no-browser"])
     assert login.exit_code == 0, login.output
     state.connect = lambda *extra: CliRunner().invoke(
         app, ["connect", "--job", "job1", "--profile", "vms", *extra]

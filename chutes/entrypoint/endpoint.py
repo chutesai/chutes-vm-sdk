@@ -141,15 +141,16 @@ class WebsiteRefusal(ValueError):
 
 
 def cli_request(profile, operation, body):
-    """``POST /api/compute/cli/endpoints/<operation>`` with the paired CLI session (``chutes auth
-    login``): the profile's fixed origin, ``Authorization: Bearer <cwc_ credential>``,
+    """``POST /api/compute/cli/endpoints/<operation>`` with the paired CLI session, or
+    ``/api/v1/cli/endpoints/<operation>`` with a vms API key (``chutes auth login``): the
+    profile's fixed origin, ``Authorization: Bearer <credential>``,
     this client's capabilities, no redirects, no proxy settings, a bounded JSON answer. A refusal
     is :class:`WebsiteRefusal` with its status and ``X-Compute-Problem`` code."""
     from chutes.entrypoint import website_auth as auth
 
     if operation not in OPERATIONS:
         raise ValueError("Unsupported endpoint operation.")
-    origin = auth._profile(profile)["origin"]
+    auth._profile(profile)
     credential = auth._load(profile)
     headers = {
         "Content-Type": "application/json",
@@ -159,7 +160,9 @@ def cli_request(profile, operation, body):
     }
     from chutes.util import rate_limit
 
-    url = origin + "/api/compute/cli/endpoints/" + operation
+    # A vms API key's calls go to /api/v1/cli/endpoints/<operation>, a paired session's to
+    # /api/compute/cli/endpoints/<operation>; the origin is the profile's either way.
+    url = auth.cli_url(profile, "endpoints/" + operation, credential["access_token"])
     with requests.Session() as session:
         session.trust_env = False
         with rate_limit.send(

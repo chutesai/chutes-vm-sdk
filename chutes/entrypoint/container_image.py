@@ -114,7 +114,8 @@ STORE_PROBLEMS = {
 
 image_app = typer.Typer(
     no_args_is_help=True,
-    help="Encrypted container images: upload, list, delete, the image keys and unlock.",
+    help="Container images: public imports (import, imports, get, rm) and encrypted images (upload, "
+    "list, delete, the image keys and unlock).",
 )
 key_app = typer.Typer(
     no_args_is_help=True,

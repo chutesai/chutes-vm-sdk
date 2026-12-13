@@ -1202,7 +1202,7 @@ class Site:
 
         self.app = app
         login = CliRunner().invoke(
-            app, ["auth", "login", "--profile", "vms", "--no-browser"]
+            app, ["auth", "login", "--pairing", "--profile", "vms", "--no-browser"]
         )
         assert login.exit_code == 0, login.output
         self.broker_calls.clear()

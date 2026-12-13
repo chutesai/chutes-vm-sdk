@@ -1,5 +1,7 @@
 #!/usr/bin/env python
 
+import copy
+
 import typer
 from typer.core import TyperGroup
 from chutes import cli_contract
@@ -23,11 +25,13 @@ from chutes.entrypoint.transfer_balance import transfer_balance
 from chutes.entrypoint.confidential import ATTEST_EPILOG, instance_ssh, instance_connect
 from chutes.entrypoint.jobs import jobs_app
 from chutes.entrypoint.vm import vm_app
+from chutes.entrypoint import vm as vm_module
 from chutes.entrypoint.custody import custody_app
 from chutes.entrypoint.private_storage import volumes_app, mounts_app
 from chutes.entrypoint.volume import volume_app
 from chutes.entrypoint.container_image import image_app
 from chutes.entrypoint.doctor import doctor
+from chutes.entrypoint import vms_account, vms_containers, vms_resources, vms_vms
 from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
 
 # The commands a site's program client lists. Where the installation's site marker makes the site
@@ -36,7 +40,8 @@ from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
 SITE_COMMANDS = {
     "vms": (
         "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container",
-        "doctor",
+        "doctor", "whoami", "offers", "billing", "run", "ps", "get", "wait", "stop", "start", "rm",
+        "verify", "ssh-key",
     )
 }
 
@@ -76,7 +81,14 @@ class SiteGroup(TyperGroup):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
-        site_view(self, _site_profile())
+        site = _site_profile()
+        site_view(self, site)
+        if site in SITE_COMMANDS and "container" in self.commands:
+            # A site's client: `run` is `container create` (the Chutes SDK's own `run` serves a
+            # chute locally, which a site's client does not offer).
+            run = copy.copy(self.commands["container"].commands["create"])
+            run.name = "run"
+            self.commands["run"] = run
         cli_contract.add_json_option(self)
 
     def main(self, args=None, prog_name=None, complete_var=None, standalone_mode=True, **extra):
@@ -156,6 +168,28 @@ app.add_typer(image_app, name="image")
 from chutes.entrypoint.container_unlock import container_app  # noqa: E402
 
 app.add_typer(container_app, name="container")
+
+# vms.chutes.ai over its public API (/api/v1) with a vms API key: the account, offers, billing,
+# containers (run, ps, get, wait, stop, start, rm, verify), owner VMs, SSH keys, images, endpoints.
+app.command(name="whoami", help="The account behind the vms API key: user, scopes, access, balance.")(
+    vms_account.whoami
+)
+app.command(name="offers", help="What can run now and its list price, cheapest first.")(vms_account.offers)
+app.add_typer(vms_account.billing_app, name="billing")
+app.command(name="ps", help="Your containers (container list).")(vms_containers.list_containers)
+app.command(name="get", help="One container (container get).")(vms_containers.get_container)
+app.command(name="wait", help="Wait until a container runs, verifies, stops or is deleted.")(
+    vms_containers.wait_container
+)
+app.command(name="stop", help="Stop a container (container stop).")(vms_containers.stop)
+app.command(name="start", help="Start a stopped container again (container start).")(vms_containers.start)
+app.command(name="rm", help="Stop and remove containers (container rm).")(vms_containers.rm)
+app.command(name="verify", help="Verify a running container again (container verify).")(vms_containers.verify)
+vm_app.command("create")(vms_vms.create)
+vm_app.command("get")(vms_vms.get)
+vm_app.command("wait")(vms_vms.wait)
+vm_app.command("rm", help="Delete an owner VM (vm delete).")(vm_module.delete)
+vms_resources.register(app, endpoint_app, image_app)
 
 # Chutes
 app.add_typer(chutes_app, name="chutes")

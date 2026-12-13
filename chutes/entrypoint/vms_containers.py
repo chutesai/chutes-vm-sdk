@@ -1,0 +1,1066 @@
+"""Containers from the command line, over the vms API (``/api/v1``) with the vms API key.
+
+``vms run`` (``vms container create``) does in one command what the site's Deploy page and
+``chutes trust save`` do together: it reviews the configuration, saves the review's trust file
+(the signed base-image references and the launch record, checked against the keys built into this
+client), launches, waits until the container runs and verifies it once (``vms_verify``). It never
+asks: it accepts the reviewed price and base-image policy and names both in its result;
+``--policy-sha256`` pins a Traditional Cloud offer's policy.
+
+``ps``, ``get``, ``wait``, ``stop``, ``start``, ``rm`` and ``verify`` manage what it made. A
+container is a bare-metal pool job (runtime ``job``; its id is its job id) or a Traditional Cloud
+machine (runtime ``gcp``; its id is its deployment id, and its job id is the one in its trust
+file)."""
+
+from __future__ import annotations
+
+import re
+import shlex
+import time
+import uuid
+from typing import List, Optional
+
+import requests
+import typer
+
+from chutes import cli_contract, vms_api
+from chutes.entrypoint import vms_account
+from chutes.entrypoint.container_unlock import container_app
+from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
+
+ERRORS = vms_account.ERRORS
+DEFAULT_TIMEOUT = 600
+POLL_SECONDS = 5
+MAX_POLL_SECONDS = 15
+GCP_TERMINAL = frozenset({"retired", "cancelled", "refused"})
+JOB_STOPPED = frozenset({"deleted", "completed", "cancelled", "stopped", "succeeded"})
+JOB_FAILED = frozenset({"failed", "error", "lost"})
+NAME = re.compile(r"[a-z][a-z0-9-]{0,46}")
+DIGEST = re.compile(r"@sha256:[a-f0-9]{64}$")
+IMPORT_FAILED = frozenset({"rejected", "failed", "error", "deleted", "unknown"})
+# Definition deletes refused while the machine still holds the definition: asked again.
+DEFINITION_BUSY = frozenset({"definition_in_use", "definition_stopping", "definition_erasing"})
+STOPPED_PHASES = frozenset({"stopped", "failed", "deleted"})
+_sleep = time.sleep
+_monotonic = time.monotonic
+
+TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m)."
+IDEMPOTENCY_HELP = (
+    "Send the same key to retry safely: a replay returns the first result (default: a new key, "
+    "printed in the result and in a failure's details). Also CHUTES_VMS_IDEMPOTENCY_KEY."
+)
+
+
+def duration(value) -> int:
+    """``90``, ``90s``, ``10m`` or ``1h`` as seconds (1 second to 24 hours)."""
+    if isinstance(value, (int, float)):
+        seconds = int(value)
+    else:
+        match = re.fullmatch(r"\s*(\d{1,6})\s*([smh]?)\s*", str(value))
+        if match is None:
+            raise cli_contract.InputError("--timeout takes seconds, or a number with s, m or h.")
+        seconds = int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600}[match.group(2)]
+    if not 1 <= seconds <= 86400:
+        raise cli_contract.InputError("--timeout is 1 second to 24 hours.")
+    return seconds
+
+
+def _echo(text) -> None:
+    typer.echo(_inert(text), err=True)
+
+
+LABEL_KEY = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?")
+LABEL_VALUE = re.compile(r"[A-Za-z0-9._:/@+-]{0,128}")
+TTL_HELP = "Stop and delete it after this long: 60s to 90d, e.g. 90m, 2h, 7d (the server enforces it)."
+LABEL_HELP = "A label k=v on what this makes (repeat, at most 16)."
+
+
+def ttl_seconds(value) -> Optional[int]:
+    """``--ttl``: seconds, or a number with s, m, h or d (60 seconds to 90 days)."""
+    if value is None:
+        return None
+    match = re.fullmatch(r"\s*(\d{1,8})\s*([smhd]?)\s*", str(value))
+    if match is None:
+        raise cli_contract.InputError("--ttl takes seconds, or a number with s, m, h or d.")
+    seconds = int(match.group(1)) * {"": 1, "s": 1, "m": 60, "h": 3600, "d": 86400}[match.group(2)]
+    if not 60 <= seconds <= 7_776_000:
+        raise cli_contract.InputError("--ttl is 60 seconds to 90 days.")
+    return seconds
+
+
+def parse_labels(values) -> dict:
+    """``--label k=v`` (repeated) as the API's ``labels`` object."""
+    labels = {}
+    for item in values or ():
+        key, separator, value = str(item).partition("=")
+        if not separator or not LABEL_KEY.fullmatch(key) or not LABEL_VALUE.fullmatch(value):
+            raise cli_contract.InputError(
+                "--label takes k=v: k is 1-63 lowercase letters, digits, '.', '_' or '-' (starting and "
+                "ending with a letter or digit), v up to 128 of A-Z a-z 0-9 . _ : / @ + -."
+            )
+        labels[key] = value
+    if len(labels) > 16:
+        raise cli_contract.InputError("At most 16 labels.")
+    return labels
+
+
+def label_selectors(values) -> list:
+    """``--label k=v`` or ``--label k`` (repeated) as list filters (all must match)."""
+    selectors = []
+    for item in values or ():
+        key, separator, value = str(item).partition("=")
+        if not LABEL_KEY.fullmatch(key) or (separator and not LABEL_VALUE.fullmatch(value)):
+            raise cli_contract.InputError("--label takes k=v or k.")
+        selectors.append((key, value if separator else None))
+    if len(selectors) > 8:
+        raise cli_contract.InputError("At most 8 --label filters.")
+    return selectors
+
+
+def labels_match(labels, selectors) -> bool:
+    labels = labels if isinstance(labels, dict) else {}
+    return all(key in labels and (value is None or labels[key] == value) for key, value in selectors)
+
+
+def launch_body(profile: str, kind: str, ttl, labels) -> Optional[dict]:
+    """The launch's optional ``ttl_seconds`` and ``labels``, each only where the site's API takes
+    it (refused before anything is sent otherwise)."""
+    body = {}
+    seconds = ttl_seconds(ttl)
+    labels = parse_labels(labels)
+    if seconds is not None:
+        vms_api.require_feature(profile, f"{kind}_ttl", "--ttl")
+        body["ttl_seconds"] = seconds
+    if labels:
+        vms_api.require_feature(profile, f"{kind}_labels", "--label")
+        body["labels"] = labels
+    return body or None
+
+
+# --- reading containers ------------------------------------------------------------------------
+
+
+def phase(raw: dict, runtime: str) -> str:
+    """One word for a container's state: starting, running, stopping, stopped, failed or deleted."""
+    definition = raw.get("definition") if isinstance(raw.get("definition"), dict) else {}
+    if definition.get("state") == "deleted":
+        return "deleted"
+    state = str(raw.get("state") or "")
+    if runtime == "gcp":
+        if state in GCP_TERMINAL or state == "ended":
+            return "failed" if state == "refused" or raw.get("end_reason") == "failed" else "stopped"
+        if state == "failed":
+            return "failed"
+        if state == "stopping" or raw.get("desired_state") == "stopped":
+            return "stopping"
+        if state == "running" and raw.get("connect"):
+            return "running"
+        return "starting"
+    if state == "running":
+        return "running"
+    if state == "deletion_pending" or raw.get("desired_state") == "stopping":
+        return "stopping"
+    if state in JOB_STOPPED or raw.get("desired_state") in ("stopped", "completed"):
+        return "failed" if raw.get("failure_code") else "stopped"
+    if state in JOB_FAILED:
+        return "failed"
+    return "starting"
+
+
+def view(raw: dict, runtime: str) -> dict:
+    """A container as the result object shows it (``kind`` ``container``)."""
+    raw = raw if isinstance(raw, dict) else {}
+    job = raw.get("job") if isinstance(raw.get("job"), dict) else {}
+    offer = raw.get("offer") if isinstance(raw.get("offer"), dict) else None
+    definition = raw.get("definition") if isinstance(raw.get("definition"), dict) else None
+    gcp = runtime == "gcp"
+    job_id = job.get("id") if gcp else raw.get("id")
+    result = {
+        "kind": "container",
+        "id": raw.get("id"),
+        "name": raw.get("name"),
+        "runtime": runtime,
+        "where": "cloud" if gcp else "bare-metal",
+        "phase": phase(raw, runtime),
+        "state": raw.get("state"),
+        "desired_state": raw.get("desired_state"),
+        "tee": raw.get("tee_type"),
+        "vcpus": raw.get("vcpus"),
+        "memory_mib": raw.get("memory_mib"),
+        "scratch_gb": raw.get("scratch_gb"),
+        "job_id": job_id,
+        "chute_id": job.get("chute_id") if gcp else raw.get("chute_id"),
+        "server_id": (job.get("server_id") if gcp else raw.get("server_id")),
+        "failure_code": raw.get("failure_code") or job.get("failure_code"),
+        "message": raw.get("message") or job.get("message"),
+        "created_at": raw.get("created_at"),
+        "actions": raw.get("actions") or [],
+        "container_root": bool(raw.get("container_root")),
+        "os_template": raw.get("os_template"),
+        "offer": {key: offer.get(key) for key in ("id", "zone", "machine_type", "policy_sha256", "image_version")}
+        if offer
+        else None,
+        "volume": raw.get("volume"),
+        "definition": definition,
+        "ttl": raw.get("ttl"),
+        "labels": raw.get("labels") if isinstance(raw.get("labels"), dict) else {},
+    }
+    if job_id:
+        from chutes.entrypoint import owner_trust
+
+        path = owner_trust.local_file(job_id)
+        result["trust_file"] = str(path) if path is not None else None
+    return result
+
+
+def read(profile: str, identifier: str, runtime: Optional[str] = None) -> dict:
+    """The container ``identifier`` (a Traditional Cloud deployment id or a bare-metal job id),
+    read where it lives."""
+    if canonical(identifier) is None:
+        raise cli_contract.InputError("A container id is a UUID (vms ps lists them).")
+    identifier = canonical(identifier)
+    if runtime in (None, "gcp"):
+        try:
+            return view(vms_api.request(profile, "GET", f"/traditional-cloud/containers/{identifier}"), "gcp")
+        except vms_api.ApiError as exc:
+            if exc.http_status != 404 or runtime == "gcp":
+                raise
+    return view(
+        vms_api.request(profile, "GET", f"/containers/{identifier}", params={"runtime": "job"}), "job"
+    )
+
+
+def canonical(value) -> Optional[str]:
+    try:
+        return str(uuid.UUID(str(value)))
+    except ValueError:
+        return None
+
+
+def listed(profile: str, labels=None) -> tuple:
+    """``(containers, notes)``: the bare-metal and Traditional Cloud containers, newest first;
+    with ``labels`` (selectors) only those whose labels match, filtered by the site and again
+    here."""
+    notes = []
+    selectors = label_selectors(labels)
+    params = None
+    if selectors:
+        vms_api.require_feature(profile, "container_label_filter", "--label")
+        vms_api.require_feature(profile, "cloud_label_filter", "--label")
+        params = {"label": [key if value is None else f"{key}={value}" for key, value in selectors]}
+    jobs = vms_api.request(profile, "GET", "/containers", params=params)
+    cloud = vms_api.request(profile, "GET", "/traditional-cloud/containers", params=params)
+    items = [view(item, "job") for item in (jobs or {}).get("items") or () if isinstance(item, dict)]
+    items += [view(item, "gcp") for item in (cloud or {}).get("items") or () if isinstance(item, dict)]
+    for entry in (jobs or {}).get("unavailable") or ():
+        notes.append(f"Not listed: {_inert(entry)}")
+
+    def created(item):
+        value = item.get("created_at")
+        if isinstance(value, (int, float)):
+            return float(value)
+        try:
+            import datetime
+
+            return datetime.datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+        except ValueError:
+            return 0.0
+
+    items.sort(key=created, reverse=True)
+    if selectors:
+        items = [item for item in items if labels_match(item.get("labels"), selectors)]
+    return items, notes
+
+
+def _failure(resource: dict, key: Optional[str] = None) -> cli_contract.CliError:
+    code = resource.get("failure_code") or "deployment_failed"
+    capacity = "capacity" in str(code)
+    message = resource.get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
+    return cli_contract.CliError(
+        str(code) if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(code)) else "deployment_failed",
+        _inert(message),
+        exit_code=cli_contract.EXIT_CAPACITY if capacity else cli_contract.EXIT_ERROR,
+        details={"resource": resource, **({"idempotency_key": key} if key else {})},
+    )
+
+
+def wait_for(
+    profile: str,
+    identifier: str,
+    want: str,
+    timeout: int,
+    *,
+    runtime: Optional[str] = None,
+    key: Optional[str] = None,
+) -> dict:
+    """Read the container until it is ``want`` (running, stopped or deleted). A container that
+    ends while waiting for running fails (exit 1, or 9 for capacity); the deadline is exit 8 with
+    the last state in the error's details."""
+    deadline = _monotonic() + timeout
+    delay, last, resource = POLL_SECONDS, None, None
+    while True:
+        try:
+            resource = read(profile, identifier, runtime)
+        except vms_api.ApiError as exc:
+            if exc.http_status == 404 and want == "deleted":
+                return {"kind": "container", "id": canonical(identifier), "phase": "deleted"}
+            if not exc.retryable:
+                raise
+        except requests.RequestException:
+            pass
+        if resource is not None:
+            runtime = resource["runtime"]
+            if resource["phase"] != last:
+                _echo(f"Container {resource['id']}: {resource['phase']} ({resource['state']})")
+                last = resource["phase"]
+            current = resource["phase"]
+            if want == "running":
+                if current == "running":
+                    return resource
+                if current in STOPPED_PHASES:
+                    raise _failure(resource, key)
+            elif want == "stopped" and current in STOPPED_PHASES:
+                return resource
+            elif want == "deleted" and current == "deleted":
+                return resource
+        if _monotonic() + delay > deadline:
+            raise cli_contract.CliError(
+                "wait_timeout",
+                f"Container {canonical(identifier)} is not {want} after {timeout} s"
+                + (f" (it is {resource['phase']})" if resource else "")
+                + "; it still exists.",
+                exit_code=cli_contract.EXIT_TIMEOUT,
+                hint=cli_contract._CODE_HINTS["wait_timeout"],
+                details={"resource": resource, **({"idempotency_key": key} if key else {})},
+            )
+        _sleep(delay)
+        delay = min(MAX_POLL_SECONDS, delay + 2)
+
+
+# --- what to run --------------------------------------------------------------------------------
+
+
+def os_template(catalog, value: str) -> Optional[dict]:
+    """The catalog's OS template ``value`` names (``ubuntu-24.04``, ``ubuntu-24-04``, ``Ubuntu 24.04``)."""
+    wanted = re.sub(r"[^a-z0-9]+", "-", value.strip().lower()).strip("-")
+    for item in (catalog or {}).get("os_templates") or ():
+        if not isinstance(item, dict):
+            continue
+        names = {item.get("id"), re.sub(r"[^a-z0-9]+", "-", str(item.get("name") or "").lower()).strip("-")}
+        if wanted in names:
+            return item
+    return None
+
+
+def import_image(profile: str, reference: str, key: str, deadline: float) -> dict:
+    """The image ``reference`` imported for this account (an earlier import of the same reference
+    is reused), once it is ready: ``{"image_id", "import_id", "reference"}``."""
+    current = vms_api.request(profile, "GET", "/images")
+    for item in (current or {}).get("items") or ():
+        if isinstance(item, dict) and item.get("reference") in (reference, _docker_reference(reference)) and item.get("image_id"):
+            if item.get("state") not in IMPORT_FAILED:
+                return {"image_id": item["image_id"], "import_id": item.get("import_id"), "reference": item["reference"]}
+    record = vms_api.request(
+        profile, "POST", "/images", body={"reference": reference},
+        idempotency=vms_api.derived_uuid(key, "import"),
+    )
+    import_id = (record or {}).get("import_id")
+    delay = POLL_SECONDS
+    while True:
+        if not isinstance(record, dict):
+            raise ValueError("The website's image import answer is invalid.")
+        state = record.get("state")
+        if state in IMPORT_FAILED:
+            raise cli_contract.CliError(
+                "image_import_failed",
+                f"The import of {_inert(reference)} ended {state}.",
+                exit_code=cli_contract.EXIT_ERROR,
+                details={"import": record},
+            )
+        if record.get("image_id") and state in ("ready", "accepted", "built and pushed"):
+            return {"image_id": record["image_id"], "import_id": import_id, "reference": record.get("reference")}
+        if _monotonic() + delay > deadline:
+            raise cli_contract.CliError(
+                "wait_timeout",
+                f"The import of {_inert(reference)} is not ready yet ({state}).",
+                exit_code=cli_contract.EXIT_TIMEOUT,
+                details={"import": record, "idempotency_key": key},
+            )
+        _echo(f"Image {reference}: {state}")
+        _sleep(delay)
+        delay = min(MAX_POLL_SECONDS, delay + 2)
+        record = vms_api.request(profile, "GET", f"/images/{import_id}")
+
+
+def _docker_reference(value: str) -> str:
+    """Docker shorthand as the site stores it (``ubuntu:24.04`` → ``docker.io/library/ubuntu:24.04``)."""
+    if "/" not in value or ("." not in value.split("/", 1)[0] and value.split("/", 1)[0] != "localhost"):
+        value = "docker.io/" + ("library/" if "/" not in value else "") + value
+    if ":" not in value.split("/", 1)[1] and "@" not in value:
+        value += ":latest"
+    return value
+
+
+def default_name(source: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", source.lower().split("@")[0].rsplit("/", 1)[-1]).strip("-")
+    base = base if base and base[0].isalpha() else "vms-" + base
+    return (base or "container")[:40].rstrip("-") or "container"
+
+
+def choose_cloud(cloud, *, tee=None, region=None, offer_id=None, policy=None, volume=False, pricing=None):
+    """The cheapest Traditional Cloud offer for the choice (with a volume: one offered with
+    one), or None."""
+    if not isinstance(cloud, dict) or not cloud.get("enabled"):
+        return None
+    source = cloud.get("volume_offers") if volume else cloud.get("offers")
+    candidates = [
+        offer for offer in source or ()
+        if isinstance(offer, dict)
+        and offer.get("tee_type") in vms_account.TEE_NAMES
+        and (tee is None or offer["tee_type"] == tee)
+        and (region is None or vms_account.zone_region(offer.get("zone")) == region)
+        and (offer_id is None or offer.get("id") == offer_id)
+        and (policy is None or offer.get("policy_sha256") == policy)
+        and isinstance(offer.get("policy_sha256"), str)
+    ]
+    candidates.sort(
+        key=lambda offer: (
+            vms_account.cloud_hourly(pricing, offer) is None,
+            vms_account.cloud_hourly(pricing, offer) or 0.0,
+            offer.get("vcpus") or 0,
+            offer.get("id") or "",
+        )
+    )
+    return candidates[0] if candidates else None
+
+
+def _endpoint(mode, port, routes, callers) -> Optional[dict]:
+    if mode is None:
+        if routes or callers or port is not None:
+            raise cli_contract.InputError("--route, --caller and --endpoint-port go with --endpoint owner|isolated.")
+        return None
+    if mode not in ("owner", "isolated"):
+        raise cli_contract.InputError("--endpoint takes owner or isolated.")
+    if port is None or not routes:
+        raise cli_contract.InputError("--endpoint needs --endpoint-port and at least one --route.")
+    parsed = []
+    for item in routes:
+        path, _, stream = item.partition(":")
+        if stream not in ("", "stream"):
+            raise cli_contract.InputError("--route takes PATH or PATH:stream.")
+        parsed.append({"path": path, "stream": stream == "stream"})
+    return {"mode": mode, "port": port, "routes": parsed, "callers": list(callers or [])}
+
+
+def _volume(value: Optional[str]) -> Optional[dict]:
+    if value is None:
+        return None
+    volume_id, _, path = value.partition(":")
+    if canonical(volume_id) is None:
+        raise cli_contract.InputError("--volume takes VOLUME_ID[:PATH] (vms volume list).")
+    return {"volume_id": canonical(volume_id), "path": path or "/data"}
+
+
+def placement(catalog, cloud, pricing, *, where, tee, region, offer_id, policy, volume) -> dict:
+    """Where the container runs: ``{"where": "bare-metal", "tee", "family"}`` or ``{"where":
+    "cloud", "offer"}``. The default is the cheapest: a bare-metal pool when the site offers one
+    (half the list price), else the cheapest Traditional Cloud machine."""
+    cloud_only = volume or region is not None or policy is not None or (
+        offer_id is not None and not offer_id.startswith("bare-metal-")
+    )
+    pool = catalog.get("pool") if isinstance(catalog, dict) and catalog.get("available") else None
+    pool_tees = [item for item in (pool or {}).get("tee_types") or () if item in vms_account.TEE_NAMES]
+    families = {
+        item.get("family"): item for item in (pool or {}).get("tdx_families") or () if isinstance(item, dict)
+    }
+    if where in (None, "bare-metal") and not cloud_only:
+        family = None
+        if offer_id is not None:
+            match = re.fullmatch(r"bare-metal-(tdx|sev-snp)(?:-([a-z0-9]+))?", offer_id)
+            if match is None or match.group(1) not in pool_tees:
+                raise cli_contract.CliError(
+                    "offer_unavailable", f"No bare-metal offer {offer_id} now (vms offers).",
+                    exit_code=cli_contract.EXIT_CAPACITY,
+                )
+            tee, family = match.group(1), match.group(2)
+            if family is not None and family not in families:
+                raise cli_contract.CliError(
+                    "offer_unavailable", f"No bare-metal offer {offer_id} now (vms offers).",
+                    exit_code=cli_contract.EXIT_CAPACITY,
+                )
+        if pool_tees and (tee is None or tee in pool_tees):
+            return {"where": "bare-metal", "tee": tee or "automatic", "family": family}
+        if where == "bare-metal":
+            raise cli_contract.CliError(
+                "capacity_unavailable",
+                "No bare-metal pool is offered now" + (f" for {vms_account.TEE_NAMES[tee]}" if tee else "")
+                + ". Try --where cloud.",
+                exit_code=cli_contract.EXIT_CAPACITY,
+            )
+    if where == "bare-metal":
+        raise cli_contract.InputError("--volume, --region and --policy-sha256 are for Traditional Cloud machines.")
+    offer = choose_cloud(
+        cloud, tee=tee, region=region, offer_id=offer_id, policy=policy, volume=volume, pricing=pricing
+    )
+    if offer is None:
+        raise cli_contract.CliError(
+            "capacity_unavailable",
+            "No Traditional Cloud offer matches this choice now (vms offers --where cloud lists them).",
+            exit_code=cli_contract.EXIT_CAPACITY,
+        )
+    return {"where": "cloud", "offer": offer, "tee": offer["tee_type"]}
+
+
+def configuration(source: dict, place: dict, *, name, vcpus, memory_gib, disk, command, ports, egress,
+                  root, volume, endpoint) -> dict:
+    """The review's configuration (the site's Deploy page sends the same)."""
+    body = {
+        "kind": "container",
+        "container_mode": "standalone",
+        "name": name,
+        "scratch_gb": disk,
+        "allow_external_egress": egress,
+    }
+    if source.get("os_template_id"):
+        body["os_template_id"] = source["os_template_id"]
+    else:
+        body["image_id"] = source["image_id"]
+        if command:
+            body["container_command"] = shlex.split(command)
+    if ports:
+        body["container_ports"] = list(ports)
+    if root:
+        body["container_root"] = True
+    if endpoint is not None:
+        body["endpoint"] = endpoint
+    if place["where"] == "cloud":
+        offer = place["offer"]
+        body.update(
+            provider="gcp",
+            tee_type="automatic",
+            offer_id=offer["id"],
+            accepted_policy_sha256=offer["policy_sha256"],
+            vcpus=offer["vcpus"],
+            memory_mib=offer["memory_mib"],
+        )
+        if volume is not None:
+            body["volume"] = volume
+    else:
+        body.update(provider="automatic", tee_type=place["tee"], vcpus=vcpus, memory_mib=int(memory_gib * 1024))
+        if place.get("family"):
+            body["tdx_family"] = place["family"]
+    return body
+
+
+def deployment_ids(owner: str, review_id: str, where: str) -> tuple:
+    """``(deployment id, job id)`` of a launch keyed by its review id: a bare-metal job is its own
+    deployment; a Traditional Cloud deployment is ``uuid5(review, "gcp-deploy:" + owner)``."""
+    job_id = str(uuid.uuid5(uuid.UUID(owner), review_id))
+    if where == "cloud":
+        return str(uuid.uuid5(uuid.UUID(review_id), "gcp-deploy:" + owner)), job_id
+    return job_id, job_id
+
+
+# --- create ---------------------------------------------------------------------------------------
+
+
+def _verify_running(profile: str, resource: dict, trust_path: str, deadline: float) -> dict:
+    """The verification of a running container; a machine that is still starting (its evidence
+    not served yet) is asked again until the deadline. A failed verification is never retried."""
+    from chutes.entrypoint.vms_verify import verify_job
+
+    delay = POLL_SECONDS
+    while True:
+        try:
+            return verify_job(job=resource["job_id"], profile=profile, trust_file=trust_path)
+        except cli_contract.CliExit as exc:
+            error = exc.error
+            transient = error.exit_code != cli_contract.EXIT_VERIFICATION and (
+                error.retryable or error.code in ("EVIDENCE_PLACEMENT_STARTING", "connection_refused")
+            )
+            if not transient or _monotonic() + delay > deadline:
+                raise
+            _echo(f"The machine is not ready to verify yet ({error.code}); asking again in {delay} s.")
+            _sleep(delay)
+            delay = min(MAX_POLL_SECONDS, delay + 2)
+
+
+def create_container(
+    profile: str,
+    source_text: str,
+    *,
+    name=None,
+    where=None,
+    tee=None,
+    region=None,
+    offer_id=None,
+    vcpus=2,
+    memory_gib=2.0,
+    disk=10,
+    command=None,
+    ports=(),
+    egress=False,
+    root=False,
+    volume=None,
+    endpoint=None,
+    policy=None,
+    wait=True,
+    timeout=DEFAULT_TIMEOUT,
+    key=None,
+    ttl=None,
+    labels=None,
+) -> dict:
+    from chutes.entrypoint import owner_trust
+
+    deadline = _monotonic() + timeout
+    credential = vms_api.require(profile)
+    options = launch_body(profile, "container", ttl, labels)
+    owner, _username = vms_api.owner_of(credential)
+    key = vms_api.idempotency_key(key)
+    where, tee = vms_account.where_choice(where), vms_account.tee_choice(tee)
+    if policy is not None and not re.fullmatch(r"[a-f0-9]{64}", policy):
+        raise cli_contract.InputError("--policy-sha256 is 64 lowercase hex characters.")
+    if name is not None and not NAME.fullmatch(name):
+        raise cli_contract.InputError("--name is 1-47 lowercase letters, digits and hyphens, starting with a letter.")
+    catalog = vms_api.request(profile, "GET", "/offers")
+    pricing = vms_api.request(profile, "GET", "/pricing")
+    cloud = vms_api.request(profile, "GET", "/offers/traditional-cloud") if where != "bare-metal" else None
+    volume_choice = _volume(volume)
+    place = placement(
+        catalog, cloud, pricing, where=where, tee=tee, region=region, offer_id=offer_id,
+        policy=policy, volume=volume_choice is not None,
+    )
+    template = os_template(catalog, source_text)
+    if template is not None:
+        destination = "gcp" if place["where"] == "cloud" else "bare_metal"
+        ready = ((template.get("destinations") or {}).get(destination) or {}).get("ready")
+        if not template.get("available") or not ready:
+            raise cli_contract.CliError(
+                "os_template_not_ready",
+                f"{template.get('name')} is not offered on {'Traditional Cloud' if destination == 'gcp' else 'bare metal'} now.",
+                exit_code=cli_contract.EXIT_CAPACITY,
+            )
+        if command:
+            raise cli_contract.InputError("An operating system runs its own command: --command is for your own image.")
+        source = {"os_template_id": template["id"], "reference": template.get("pinned_reference")}
+    elif canonical(source_text) is not None:
+        source = {"image_id": canonical(source_text), "reference": None}
+    else:
+        imported = import_image(profile, source_text, key, deadline)
+        source = {"image_id": imported["image_id"], "reference": imported["reference"]}
+    body = configuration(
+        source, place,
+        name=name or default_name(template["id"] if template else source_text),
+        vcpus=vcpus, memory_gib=memory_gib, disk=disk, command=command, ports=ports, egress=egress,
+        root=root, volume=volume_choice, endpoint=endpoint,
+    )
+    review = vms_api.request(
+        profile, "POST", "/containers/reviews", body=body, idempotency=vms_api.derived_uuid(key, "review")
+    )
+    if not isinstance(review, dict) or canonical(review.get("review_id")) is None:
+        raise ValueError("The website's review answer names no review.")
+    review_id = canonical(review["review_id"])
+    deployment_id, job_id = deployment_ids(owner, review_id, place["where"])
+    reviewed = review.get("configuration") if isinstance(review.get("configuration"), dict) else {}
+    offer = ((review.get("placement") or {}).get("offer") or {}) if place["where"] == "cloud" else {}
+    if place["where"] == "cloud":
+        hourly = vms_account.cloud_hourly(pricing, place["offer"])
+    else:
+        # A pool chosen at launch: the dearer of the TEEs it may land on, never less.
+        tees = [reviewed.get("tee_type")] if reviewed.get("tee_type") in vms_account.TEE_NAMES else (
+            [place["tee"]] if place["tee"] in vms_account.TEE_NAMES else list(vms_account.TEE_NAMES)
+        )
+        prices = [
+            vms_account.bare_metal_hourly(pricing, tee, body["vcpus"], body["memory_mib"], body["scratch_gb"])
+            for tee in tees
+        ]
+        prices = [price for price in prices if price is not None]
+        hourly = max(prices) if prices else None
+    _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on "
+          f"{'Traditional Cloud ' + str(offer.get('machine_type')) if offer else 'bare metal'}"
+          + (f", about ${hourly:.3f}/hr" if isinstance(hourly, float) else ""))
+    trust, existed = owner_trust.ensure_saved(profile, review_id)
+    saved = owner_trust.saved_result(trust, existed)
+    if place["where"] == "cloud":
+        pinned = saved.get("policy_sha256")
+        expected = place["offer"]["policy_sha256"]
+        if pinned != expected or (policy is not None and pinned != policy) or (
+            offer.get("policy_sha256") not in (None, expected)
+        ):
+            raise cli_contract.CliError(
+                "policy_mismatch",
+                f"The reviewed policy {pinned} is not the one chosen ({policy or expected}); nothing was launched.",
+                exit_code=cli_contract.EXIT_CONFLICT,
+                details={"review_id": review_id, "trust_file": saved.get("path"), "idempotency_key": key},
+            )
+    launch = vms_api.request(
+        profile, "POST", f"/containers/reviews/{review_id}/launch", body=options, idempotency=review_id
+    )
+    if isinstance(launch, dict) and launch.get("state") == "failed":
+        raise cli_contract.CliError(
+            "launch_failed",
+            _inert(launch.get("message") or "The launch failed."),
+            exit_code=cli_contract.EXIT_ERROR,
+            details={"operation": launch, "idempotency_key": key},
+        )
+    runtime = "gcp" if place["where"] == "cloud" else "job"
+    result = {
+        "kind": "container",
+        "id": deployment_id,
+        "name": reviewed.get("name") or body["name"],
+        "runtime": runtime,
+        "where": place["where"],
+        "tee": reviewed.get("tee_type") or place.get("tee"),
+        "job_id": job_id,
+        "review_id": review_id,
+        "operation_id": (launch or {}).get("operation_id") if isinstance(launch, dict) else None,
+        "idempotency_key": key,
+        "image": source.get("reference") or source.get("image_id"),
+        "os_template": source.get("os_template_id"),
+        "price": {
+            "account": review.get("pricing"),
+            "hourly_usd": hourly,
+            "currency": "USD",
+        },
+        "policy": {
+            "accepted": True,
+            "offer_id": offer.get("id") or (place.get("offer") or {}).get("id"),
+            "policy_sha256": saved.get("policy_sha256"),
+            "trust_mode": saved.get("mode"),
+            "base_image": saved.get("base_image"),
+        },
+        "trust_file": saved.get("path"),
+        "trust_file_sha256": saved.get("sha256"),
+        "ttl_seconds": (options or {}).get("ttl_seconds"),
+        "labels": (options or {}).get("labels") or {},
+        "warnings": review.get("warnings") or [],
+        "phase": "starting",
+        "verified": False,
+        "verification": None,
+    }
+    if not wait:
+        _echo(f"Launched {deployment_id}; vms wait {deployment_id} waits until it runs.")
+        return result
+    remaining = max(1, int(deadline - _monotonic()))
+    resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key)
+    result.update(phase=resource["phase"], state=resource["state"], server_id=resource.get("server_id"),
+                  ttl=resource.get("ttl"))
+    if resource.get("job_id") and resource["job_id"] != job_id:
+        raise cli_contract.CliError(
+            "verification_failed",
+            f"The website names job {resource['job_id']} for this container, not {job_id} (its trust file's).",
+            exit_code=cli_contract.EXIT_VERIFICATION,
+            details={"resource": resource},
+        )
+    verification = _verify_running(profile, {**resource, "job_id": job_id}, saved["path"], deadline)
+    result.update(verified=True, verification=verification)
+    return result
+
+
+@container_app.command("create")
+def create(
+    image: str = typer.Argument(
+        ..., metavar="IMAGE|OS",
+        help="An operating system (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a "
+        "public image (ghcr.io/acme/app@sha256:...), or an image id from vms image list.",
+    ),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    name: Optional[str] = typer.Option(None, "--name", help="Its name (the site adds a short suffix)."),
+    where: Optional[str] = typer.Option(None, "--where", help="bare-metal or cloud (default: the cheapest offered now)."),
+    tee: Optional[str] = typer.Option(None, "--tee", help="tdx or snp (default: any)."),
+    region: Optional[str] = typer.Option(None, "--region", help="A Traditional Cloud region, e.g. us-central1."),
+    offer: Optional[str] = typer.Option(None, "--offer", help="An offer id from vms offers."),
+    vcpus: int = typer.Option(2, "--vcpus", min=1, max=64, help="Bare metal: vCPUs (default 2)."),
+    memory: float = typer.Option(2, "--memory", min=0.5, max=1024, help="Bare metal: memory in GiB (default 2)."),
+    disk: int = typer.Option(10, "--disk", min=1, max=1024, help="Scratch disk in GiB (default 10)."),
+    command: Optional[str] = typer.Option(None, "--command", help="Your image's command (split like a shell)."),
+    port: Optional[List[int]] = typer.Option(None, "--port", help="An application port to open (repeat)."),
+    egress: bool = typer.Option(False, "--egress", help="Allow outbound internet access."),
+    root: bool = typer.Option(False, "--root", help="Root inside the container (default: locked down)."),
+    volume: Optional[str] = typer.Option(None, "--volume", help="Traditional Cloud: VOLUME_ID[:PATH] (default path /data)."),
+    endpoint: Optional[str] = typer.Option(None, "--endpoint", help="Serve it as an endpoint: owner or isolated."),
+    endpoint_port: Optional[int] = typer.Option(None, "--endpoint-port", help="The endpoint's port in the container."),
+    route: Optional[List[str]] = typer.Option(None, "--route", help="An endpoint route: PATH or PATH:stream (repeat)."),
+    caller: Optional[List[str]] = typer.Option(None, "--caller", help="An isolated endpoint's caller (a Chutes user id; repeat)."),
+    policy_sha256: Optional[str] = typer.Option(
+        None, "--policy-sha256", help="Traditional Cloud: launch only on an offer with this exact base-image policy."
+    ),
+    ttl: Optional[str] = typer.Option(None, "--ttl", help=TTL_HELP),
+    label: Optional[List[str]] = typer.Option(None, "--label", help=LABEL_HELP),
+    wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until it runs and is verified (default)."),
+    timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
+    idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
+):
+    """Run a confidential container: review, save its trust file, launch, wait and verify, in one
+    command (alias: vms run). It never asks; its result names the price and the base-image policy
+    it accepted. Verification is always on: a container that does not verify exits 10 and is left
+    for you to inspect or remove."""
+    try:
+        site = required_profile(profile)
+        result = create_container(
+            site, image, name=name, where=where, tee=tee, region=region, offer_id=offer,
+            vcpus=vcpus, memory_gib=memory, disk=disk, command=command, ports=port or (),
+            egress=egress, root=root, volume=volume,
+            endpoint=_endpoint(endpoint, endpoint_port, route, caller),
+            policy=policy_sha256, wait=wait, timeout=duration(timeout), key=idempotency_key,
+            ttl=ttl, labels=label,
+        )
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    if result["verified"]:
+        typer.echo(f"Running and verified: {result['id']} ({result['name']})")
+    else:
+        typer.echo(f"Launched: {result['id']} ({result['name']})")
+    typer.echo(f"Trust file: {result['trust_file']}")
+    cli_contract.result(**result)
+
+
+# --- manage -----------------------------------------------------------------------------------------
+
+
+def _line(item: dict) -> str:
+    return (
+        f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  "
+        f"{item.get('tee') or '-'}  {item.get('vcpus') or '-'} vCPU"
+    )
+
+
+@container_app.command("list")
+def list_containers(
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    all_: bool = typer.Option(False, "--all", "-a", help="Also stopped and failed ones."),
+    label: Optional[List[str]] = typer.Option(None, "--label", help="Only those with this label: k=v or k (repeat)."),
+):
+    """Your containers, newest first (alias: vms ps); running and starting ones unless --all."""
+    try:
+        items, notes = listed(required_profile(profile), label)
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    if not all_:
+        items = [item for item in items if item["phase"] not in STOPPED_PHASES]
+    for note in notes:
+        _echo(note)
+    for item in items:
+        typer.echo(_line(item))
+    if not items:
+        typer.echo("No containers." if all_ else "No running containers (--all lists every one).")
+    cli_contract.items("container_list", items, notes=notes)
+
+
+@container_app.command("get")
+def get_container(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+):
+    """One container's state, its job and its trust file on this computer (alias: vms get)."""
+    try:
+        resource = read(required_profile(profile), container_id)
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(_line(resource))
+    if resource.get("message"):
+        typer.echo(_inert(resource["message"]))
+    cli_contract.result(**resource)
+
+
+@container_app.command("wait")
+def wait_container(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    for_: str = typer.Option("running", "--for", help="running, verified, stopped or deleted."),
+    timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
+):
+    """Wait until the container is running (or verified, stopped, deleted). Exit 8 when the
+    deadline passes (the container still exists)."""
+    try:
+        if for_ not in ("running", "verified", "stopped", "deleted"):
+            raise cli_contract.InputError("--for takes running, verified, stopped or deleted.")
+        site, seconds = required_profile(profile), duration(timeout)
+        deadline = _monotonic() + seconds
+        resource = wait_for(site, container_id, "running" if for_ == "verified" else for_, seconds)
+        if for_ == "verified":
+            path = resource.get("trust_file")
+            if not path:
+                raise cli_contract.CliError(
+                    "trust_file_required",
+                    f"No trust file for job {resource.get('job_id')} on this computer: it was saved where the container was made.",
+                    exit_code=cli_contract.EXIT_USAGE,
+                )
+            resource["verification"] = _verify_running(site, resource, path, deadline)
+            resource["verified"] = True
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(_line(resource))
+    cli_contract.result(**resource)
+
+
+def stop_container(profile: str, identifier: str, key: Optional[str]) -> dict:
+    """Stop the container (nothing to do when it has ended); its state after the request."""
+    resource = read(profile, identifier)
+    if resource["phase"] in STOPPED_PHASES or resource["phase"] == "stopping":
+        return resource
+    step = vms_api.derived_uuid(vms_api.idempotency_key(key), f"stop:{resource['id']}")
+    if resource["runtime"] == "gcp":
+        vms_api.request(
+            profile, "POST", f"/traditional-cloud/containers/{resource['id']}/stop",
+            body={"now": False}, idempotency=step,
+        )
+    else:
+        vms_api.request(
+            profile, "POST", f"/containers/{resource['id']}/stop", params={"runtime": "job"},
+            idempotency=step,
+        )
+    return read(profile, resource["id"], resource["runtime"])
+
+
+@container_app.command("stop")
+def stop(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    wait: bool = typer.Option(False, "--wait/--no-wait", help="Wait until it has stopped."),
+    timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
+    idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
+):
+    """Stop a container (alias: vms stop). Its machine and scratch disk are deleted; volumes stay."""
+    try:
+        site = required_profile(profile)
+        resource = stop_container(site, container_id, idempotency_key)
+        if wait:
+            resource = wait_for(site, resource["id"], "stopped", duration(timeout), runtime=resource["runtime"])
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(_line(resource))
+    cli_contract.result(**resource)
+
+
+@container_app.command("start")
+def start(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
+):
+    """Start a stopped container again, where the site offers it (alias: vms start). A container
+    whose machine was deleted at Stop does not start again: run it again with vms run."""
+    try:
+        site = required_profile(profile)
+        resource = read(site, container_id)
+        if "relaunch" not in resource["actions"]:
+            raise cli_contract.CliError(
+                "not_restartable",
+                f"Container {resource['id']} does not start again ({resource['phase']}): its machine is "
+                "deleted at Stop. Run it again with vms run.",
+                exit_code=cli_contract.EXIT_CONFLICT,
+                details={"resource": resource},
+            )
+        step = vms_api.derived_uuid(vms_api.idempotency_key(idempotency_key), f"start:{resource['id']}")
+        vms_api.request(
+            site, "POST", f"/containers/{resource['id']}/relaunch", params={"runtime": "job"}, idempotency=step
+        )
+        resource = read(site, resource["id"], resource["runtime"])
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(_line(resource))
+    cli_contract.result(**resource)
+
+
+def remove_container(profile: str, identifier: str, timeout: int, key: Optional[str]) -> dict:
+    """Stop the container, wait until it has stopped, then delete its definition (asked again
+    while the machine still holds it)."""
+    deadline = _monotonic() + timeout
+    resource = stop_container(profile, identifier, key)
+    if resource["phase"] not in STOPPED_PHASES:
+        resource = wait_for(profile, resource["id"], "stopped", max(1, int(deadline - _monotonic())),
+                            runtime=resource["runtime"])
+    chute_id = resource.get("chute_id")
+    answer = None
+    if chute_id and resource["phase"] != "deleted":
+        delay = POLL_SECONDS
+        while True:
+            try:
+                answer = vms_api.request(profile, "DELETE", f"/container-definitions/{chute_id}")
+                break
+            except vms_api.ApiError as exc:
+                if exc.http_status == 404:
+                    break
+                if exc.code not in DEFINITION_BUSY or _monotonic() + delay > deadline:
+                    raise
+                _echo(f"Container {resource['id']}: its machine still holds it ({exc.code}); asking again in {delay} s.")
+                _sleep(delay)
+                delay = min(MAX_POLL_SECONDS, delay + 2)
+    return {**resource, "phase": "deleted" if chute_id else resource["phase"], "removed": True,
+            "definition_delete": answer}
+
+
+@container_app.command("rm")
+def rm(
+    container_ids: Optional[List[str]] = typer.Argument(None, metavar="[ID]..."),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    label: Optional[List[str]] = typer.Option(None, "--label", help="Every container with this label: k=v or k (repeat)."),
+    yes: bool = typer.Option(False, "--yes", "-y", help="Do not ask (needed without a terminal)."),
+    timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
+    idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
+):
+    """Remove containers (alias: vms rm): stop each, then delete its definition. Volumes stay.
+    --label removes every container whose labels match."""
+    try:
+        site = required_profile(profile)
+        seconds = duration(timeout)
+        container_ids = list(container_ids or [])
+        if not container_ids and not label:
+            raise cli_contract.InputError("Name the containers to remove, or --label k=v.")
+        if label:
+            matched, _notes = listed(site, label)
+            container_ids += [item["id"] for item in matched if item["phase"] != "deleted"]
+            if not container_ids:
+                cli_contract.items("container_removed", [])
+                typer.echo("No container matches.")
+                return
+        if not cli_contract.confirm(
+            f"Stop and remove {', '.join(container_ids)}?", yes=yes, what="Removing a container"
+        ):
+            raise cli_contract.CliError("declined", "Nothing was removed.")
+        removed = []
+        for identifier in container_ids:
+            removed.append(remove_container(site, identifier, seconds, idempotency_key))
+            typer.echo(f"Removed {removed[-1]['id']}")
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    if len(removed) == 1:
+        cli_contract.result(**removed[0])
+    else:
+        cli_contract.items("container_removed", removed)
+
+
+@container_app.command("verify")
+def verify(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    details: bool = typer.Option(False, "--details", help="Show every check and measurement."),
+    timeout: float = typer.Option(30.0, "--timeout", help="Per-request timeout (seconds)."),
+):
+    """Verify a running container again now, against the trust file saved when it was made
+    (alias: vms verify). Exit 10 if it does not verify."""
+    from chutes.entrypoint.vms_verify import verify_job
+
+    try:
+        site = required_profile(profile)
+        resource = read(site, container_id)
+        if resource["phase"] != "running":
+            raise cli_contract.CliError(
+                "not_running", f"Container {resource['id']} is {resource['phase']}, not running.",
+                exit_code=cli_contract.EXIT_CONFLICT, details={"resource": resource},
+            )
+        if not resource.get("trust_file"):
+            raise cli_contract.CliError(
+                "trust_file_required",
+                f"No trust file for job {resource.get('job_id')} on this computer.",
+                exit_code=cli_contract.EXIT_USAGE,
+            )
+        verification = verify_job(
+            job=resource["job_id"], profile=site, trust_file=resource["trust_file"], details=details,
+            timeout=timeout,
+        )
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(f"Verified: {resource['id']} (job {resource['job_id']})")
+    cli_contract.result("verification", resource["id"], container=resource, **verification)

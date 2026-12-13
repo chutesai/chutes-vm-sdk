@@ -441,7 +441,7 @@ def test_pairing_cli_validates_destination_and_never_prints_the_token(monkeypatc
     monkeypatch.setattr(auth, "_save", lambda *args: saved.append(args))
     monkeypatch.setattr(auth.time, "sleep", lambda _: None)
     runner = CliRunner()
-    result = runner.invoke(auth.auth_app, ["login", "--profile", "vms", "--no-browser"])
+    result = runner.invoke(auth.auth_app, ["login", "--pairing", "--profile", "vms", "--no-browser"])
     assert result.exit_code == 0, result.output
     assert saved and saved[0][1]["owner_id"] == "owner"
     assert "cwc_" not in result.output

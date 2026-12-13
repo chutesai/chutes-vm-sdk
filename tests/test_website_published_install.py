@@ -190,7 +190,7 @@ def published(monkeypatch, tmp_path):
 def login():
     from chutes.cli import app
 
-    outcome = CliRunner().invoke(app, ["auth", "login", "--profile", "vms", "--no-browser"])
+    outcome = CliRunner().invoke(app, ["auth", "login", "--pairing", "--profile", "vms", "--no-browser"])
     assert outcome.exit_code == 0, outcome.output
     return app
 

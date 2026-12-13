@@ -30,6 +30,8 @@ LIMITER_CODES = frozenset(
         "address_rate_limited",
         "owner_vm_rate_limited",
         "container_image_rate_limited",
+        # The vms API key's per-account limiter (/api/v1), before any route acts.
+        "api_key_rate_limited",
     }
 )
 

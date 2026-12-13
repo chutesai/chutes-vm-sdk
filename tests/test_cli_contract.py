@@ -166,6 +166,7 @@ def test_a_website_refusal_is_one_error_object_with_its_status_and_code(website)
     assert error["error"]["retryable"] is False
     assert set(error["error"]) == {
         "code", "message", "retryable", "http_status", "exit_code", "retry_after", "hint",
+        "request_id", "details",
     }
 
 

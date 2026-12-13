@@ -131,15 +131,42 @@ def check_session(profile: Optional[str], now=None) -> dict:
 
     if profile is None:
         return _check("session", "warn", "no site to check a session for", "Name the site with --profile vms.")
+    from chutes import vms_api
+
     fix = f"Run chutes auth login{website_auth.profile_flag(profile)}."
     directory = Path(os.getenv("CHUTES_PROFILE_DIR", str(Path.home() / ".chutes" / "profiles")))
-    if not (directory / f"{profile}.json").exists():
-        return _check("session", "fail", "not signed in (no CLI session on this computer)", fix)
+    now = time.time() if now is None else now
     try:
-        value = website_auth._load(profile)
+        key = vms_api.env_key(profile)
+        if key is not None:
+            return _check(
+                "session", "ok",
+                f"vms API key {vms_api.KEY.fullmatch(key).group(1)} from {vms_api.KEY_ENV} "
+                "(vms whoami checks it with the site)",
+            )
+        if (directory / f"{profile}.api-key.json").exists():
+            saved = vms_api.read_key_file(profile)
+            if saved is None:
+                return _check("session", "fail", "the saved vms API key has expired", fix)
+            days = max(0, int(((saved.expires_at or now) - now) // 86400))
+            user = cli_contract._inert(saved.username or "?")
+            return _check(
+                "session", "ok",
+                f"vms API key {saved.key_id} of {user} saved on this computer; it expires in about {days} days",
+            )
+    except (ValueError, OSError, cli_contract.CliError) as exc:
+        return _check("session", "fail", cli_contract._inert(exc), fix)
+    if not (directory / f"{profile}.json").exists():
+        return _check(
+            "session", "fail",
+            f"not signed in (no vms API key in {vms_api.KEY_ENV} and no saved key or CLI session on "
+            "this computer)",
+            fix,
+        )
+    try:
+        value = website_auth._load_pairing(profile)
     except (ValueError, OSError) as exc:
         return _check("session", "fail", cli_contract._inert(exc), fix)
-    now = time.time() if now is None else now
     hours = max(0, int((value["expires_at"] - now) // 3600))
     user = cli_contract._inert(value.get("username") or "?")
     return _check("session", "ok", f"signed in as {user}; the session ends in about {hours} h")

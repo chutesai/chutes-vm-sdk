@@ -32,6 +32,7 @@ from chutes.entrypoint.secret import create_secret
 from chutes.entrypoint.startup_logs import fetch_startup_logs
 from chutes.entrypoint.transfer_balance import transfer_balance
 from chutes.entrypoint.confidential import ATTEST_EPILOG, instance_ssh, instance_connect
+from chutes.entrypoint import vms_access
 from chutes.entrypoint.jobs import jobs_app
 from chutes.entrypoint.vm import vm_app
 from chutes.entrypoint import vm as vm_module
@@ -52,7 +53,7 @@ SITE_COMMANDS = {
         "mcp", "skill", "docs",
         "auth", "trust", "endpoint", "ssh", "connect", "vm", "volume", "image", "container",
         "doctor", "whoami", "offers", "billing", "run", "ps", "get", "wait", "stop", "start", "rm",
-        "verify", "ssh-key",
+        "verify", "ssh-key", "exec", "cp", "logs",
     )
 }
 
@@ -156,6 +157,13 @@ app.command(
     no_args_is_help=False,
     name="connect",
 )(instance_connect)
+# A running container over this client's verified tunnel in user space (no root): container exec,
+# cp and logs (vms_access), also as top-level commands.
+app.command(name="exec", help="Run a command in a running container (container exec).")(
+    vms_access.exec_command
+)
+app.command(name="cp", help="Copy files into or out of a running container (container cp).")(vms_access.cp_command)
+app.command(name="logs", help="A running container's output (container logs).")(vms_access.logs_command)
 
 # Jobs (one-off jobs + SSH/Jupyter rentals)
 app.add_typer(jobs_app, name="jobs")

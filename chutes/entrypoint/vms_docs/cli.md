@@ -65,7 +65,7 @@ vms auth login
 - The client prints a code and opens this site’s approval page. Check that the code matches your terminal, then approve it. Add `--no-browser` on a computer without a browser.
 - The pairing runs the client’s commands, such as connections, volumes, images and endpoint keys, and ends with the browser session that approved it. It is kept in `~/.chutes/profiles/vms.json`.
 - Revoke a terminal in [Account](https://vms.chutes.ai/account/#cli) under Paired terminals, or run `chutes auth logout` on it.
-- Run the client as your regular user, never with sudo: it runs sudo itself for WireGuard, which may ask for your password. Use one tunnel at a time.
+- Run the client as your regular user, never with sudo. `vms exec`, `vms cp`, `vms logs` and `chutes ssh` need no root: they reach the machine through the client’s own tunnel in user space. `chutes connect`, which brings the tunnel up for your other tools, runs sudo itself for WireGuard and may ask for your password. Use one such tunnel at a time.
 
 ## Trust files
 
@@ -83,6 +83,17 @@ chutes trust show ~/.chutes/trust/JOB_ID.json
 
 ## Containers
 
+Run commands, copy files and read the output:
+
+```
+vms exec CONTAINER_ID -- uname -a
+vms cp ./app CONTAINER_ID:/tmp/app
+vms cp CONTAINER_ID:/tmp/out ./out
+vms logs CONTAINER_ID --follow
+```
+
+`vms exec`, `vms cp` and `vms logs` check the machine against the trust file saved when the container was made, then reach it through the client’s own tunnel in user space, with no root. One check serves the commands that follow for up to 10 minutes. `vms exec` exits with the command’s status; `vms logs` reads the container’s output from the machine, so nothing new leaves it. Add `--json` for a result object, and `--via gateway` to go through Easy connect instead.
+
 Connect to a container:
 
 ```
@@ -92,7 +103,7 @@ ssh -i ~/.chutes/profiles/vms.ssh-ed25519 -o IdentitiesOnly=yes -p 2202 chutes@T
 chutes connect --iface chutes0 --down
 ```
 
-`chutes ssh` opens a shell, and `chutes connect` the tunnel alone. Once `chutes ssh` has run, plain `ssh` works over the tunnel at the address it printed. `--details` prints the verification checks and measurements.
+`chutes ssh` opens a shell through the same tunnel in user space. `chutes connect` brings the tunnel up as a network interface (with sudo); while it is up, plain `ssh` works over it at the address it printed. `--details` prints the verification checks and measurements.
 
 ## VMs
 

@@ -44,6 +44,7 @@ def healthy(monkeypatch):
     monkeypatch.setattr(doctor, "check_python", lambda: doctor._check("python", "ok", "CPython 3.12.3"))
     monkeypatch.setattr(doctor, "check_platform", lambda: doctor._check("platform", "ok", "linux x86_64"))
     monkeypatch.setattr(doctor.shutil, "which", lambda tool: f"/usr/bin/{tool}")
+    monkeypatch.setattr(doctor, "check_tunnel", lambda: doctor._check("tunnel", "ok", "vms-tunnel 1"))
     health = Health()
     real = doctor.check_site
     monkeypatch.setattr(doctor, "check_site", lambda profile: real(profile, get=health))
@@ -66,8 +67,8 @@ def test_a_ready_computer_passes(healthy, monkeypatch, tmp_path):
     assert document["kind"] == "doctor" and document["passed"] is True and document["ok"] is True
     checks = _checks(outcome)
     assert [name for name, check in checks.items() if check["status"] != "ok"] == []
-    assert {"client", "python", "platform", "verifier", "tunnel-tools", "site", "session",
-            "reachable"} <= set(checks)
+    assert {"client", "python", "platform", "verifier", "tunnel", "ssh", "tunnel-tools", "site",
+            "session", "reachable"} <= set(checks)
     assert "signed in as owner" in checks["session"]["detail"]
     assert healthy.urls == ["https://vms.chutes.ai/api/health"]
 

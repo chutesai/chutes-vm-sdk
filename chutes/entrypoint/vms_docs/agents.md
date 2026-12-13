@@ -2,9 +2,9 @@
 
 The `vms` command (also installed as `chutes`) has one contract for scripts and AI agents:
 `--json` on every command, exit codes that say what kind of failure happened, one error object,
-and no prompt when a flag gives the answer. Verification stays on: `run`, `verify`, `connect`,
-`ssh`, `container unlock` and `endpoint call` check the machine on every run, with or without
-`--json`.
+and no prompt when a flag gives the answer. Verification stays on: `run`, `verify`, `exec`, `cp`,
+`logs`, `connect`, `ssh`, `container unlock` and `endpoint call` check the machine (`exec`, `cp`
+and `logs` through a verified session, below), with or without `--json`.
 
 ## The key
 
@@ -60,8 +60,8 @@ resource). A list puts its entries in `items`, each with its own `kind` and `id`
 ```
 
 A command that runs something remote reports its exit status in the result, and the process exits
-with that status: `ssh --command` and `vm connect -- COMMAND` give `exit_code`, `stdout` and
-`stderr`. `doctor` reports `passed` and its checks. Such a result with a non-zero status has
+with that status: `exec`, `ssh --command` and `vm connect -- COMMAND` give `exit_code`, `stdout`
+and `stderr` (`exec` also `duration_ms`). `doctor` reports `passed` and its checks. Such a result with a non-zero status has
 `"ok": false` and `exit_code`.
 
 ### The error object
@@ -103,6 +103,12 @@ with that status: `ssh --command` and `vm connect -- COMMAND` give `exit_code`, 
 | 12 | Platform or network error | Run it again; it is safe to retry |
 
 Without `--json` the exit codes are the same and the message goes to standard error.
+
+`vms exec` exits with the remote command's own status (0 to 255), as `docker exec` does. When the
+command did not start it exits 125, whatever the reason; the error object's `code` names it and
+`details.exit_code` holds the code above it would have had (10 for a failed verification, 3 for a
+missing key, 6 for a stopped container). 126 and 127 come from the container's shell (not
+executable, not found).
 
 ## Error codes
 
@@ -230,11 +236,42 @@ times, and waits no more than 300 seconds in all (`CHUTES_VMS_RETRY_WAIT` sets t
 turns retries off). A wait that would pass the budget is not started. The command then exits 11
 with the website's code and its `retry_after`. Each wait prints one line on standard error.
 
+## exec, cp and logs
+
+`vms exec ID -- COMMAND [ARG]...`, `vms cp SRC DST` (one side `ID:PATH`) and
+`vms logs ID [--follow] [--tail N]` (also `vms container exec|cp|logs`, and `vms container ssh ID`
+for a shell) reach a running container without root and without anything leaving the machine that
+did not before:
+
+- The client verifies the machine against the trust file saved when the container was made (as
+  `vms verify`), adds its own SSH key over the machine's attested channel when the machine holds
+  none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
+- ssh then runs through `vms-tunnel`, the client's WireGuard tunnel in user space (no tun device,
+  no root), to the machine's SSH, pinned to the attested host keys; no system or user ssh
+  configuration applies.
+- The verified session serves the commands that follow for up to 10 minutes and never past the
+  machine's peer (`CHUTES_VMS_SESSION_TTL` lowers it; 0 turns it off). Any change (the client
+  version, the key, the trust file, the SSH identity, the server the site names) verifies again,
+  and so does `--fresh`. Sessions are kept in `~/.chutes/sessions` (`CHUTES_SESSION_DIR`), files
+  mode 0600 in directories mode 0700.
+- `exec` runs the arguments as given (no shell; use `sh -c '...'`), with standard input closed
+  unless `-i`, and `-t` for a terminal. `cp` copies as `docker cp` does (into an existing
+  directory, else under the name given; never merging into an existing directory on this
+  computer, and taking only the entry asked for); `DST` `-` writes the tar to standard output. It
+  needs `sh` and `tar` in the container. `logs` reads the container's output from the log files
+  the machine keeps for it.
+- `--via gateway` uses Easy connect instead (the container must have been launched with it):
+  Chutes' SSH gateway checks the machine, and the result says `"verified_by": "chutes"`.
+
+They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client ships it). `chutes ssh`
+uses `vms-tunnel` too when it is installed, else a `wg-quick` interface as before (`--wg-quick`
+asks for that).
+
 ## Check the computer first
 
 `chutes doctor` checks, without changing anything: the client and Python version, the platform,
-the verifier (chutes-attest), the tunnel tools (`wg`, `wg-quick`, `wireguard-go`, `ip`, `ssh`,
-`sudo`), the site this client uses, the CLI session on this computer (present and not expired;
+the verifier (chutes-attest), `vms-tunnel` (it runs), `ssh`, the tunnel interface tools for
+`chutes connect` (`wg`, `wg-quick`, `wireguard-go`, `ip`, `sudo`), the site this client uses, the CLI session on this computer (present and not expired;
 nothing is sent with it) and whether the site answers (`GET /api/health`). Each check is `ok`,
 `warn` or `fail`, with what to do. It exits 1 when a check fails.
 
@@ -246,6 +283,10 @@ vms whoami --json
 vms offers --kind container --json | jq -r '.items[0].id'
 ID=$(vms run alpine-3.24 --idempotency-key "$RUN_ID" --json | jq -r .id)
 vms verify "$ID" --json
+vms exec "$ID" --json -- uname -a | jq -r .stdout
+vms cp ./src "$ID":/tmp/src --json
+vms cp "$ID":/tmp/out ./out --json
+vms logs "$ID" --tail 100 --json | jq -r .text
 vms rm "$ID" --yes --json
 chutes volume list --json | jq -r '.items[].id'
 chutes trust save --review "$REVIEW_ID" --json | jq -r .path

@@ -125,8 +125,12 @@ def print_connection_summary(tunnel, iface):
         typer.echo(f"Workload: {workload}")
     typer.echo(f"Environment: {_inert(value['profile'])}")
     typer.echo(f"Trust policy: {value['policy']}")
-    typer.echo(f"Tunnel: {_inert(iface)} → {_inert(tunnel['overlay_server_ip'])}")
-    typer.echo(f"Disconnect: chutes connect --iface {_inert(iface)} --down")
+    if tunnel.get("tunnel_file"):
+        # The user-space tunnel (vms-tunnel) lives as long as this ssh: nothing to disconnect.
+        typer.echo(f"Tunnel: in user space → {_inert(tunnel['overlay_server_ip'])}")
+    else:
+        typer.echo(f"Tunnel: {_inert(iface)} → {_inert(tunnel['overlay_server_ip'])}")
+        typer.echo(f"Disconnect: chutes connect --iface {_inert(iface)} --down")
     if not value["details"]:
         typer.echo("Use --details to show verification checks and measurements.")
     return True

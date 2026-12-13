@@ -27,9 +27,12 @@ The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm
 chutesai/chutes-vm-client's self-contained archives. A client installed this way has no default website, so website
 commands need `--profile vms` (the bundle's client uses `vms` by default). Verification needs
 [chutes-attest](https://github.com/chutesai/chutes-attest), which is not on PyPI;
-`chutes connect --help` prints the command that installs the pinned version. Tunnels run
-`wg-quick` through `sudo` and need `wireguard-tools`, `wireguard-go`, `iproute2`, `openresolv`,
-`openssh-client` and `sudo` (Debian and Ubuntu package names).
+`chutes connect --help` prints the command that installs the pinned version. `exec`, `cp`, `logs`
+and `ssh` run OpenSSH's `ssh` through `vms-tunnel`, the client's WireGuard tunnel in user space
+(`tunnel/`, Go; `go build` there, or take it from the self-contained client), and need no root;
+without `vms-tunnel`, `chutes ssh` brings the tunnel up with `wg-quick` as before.
+`chutes connect` (a tunnel interface) runs `wg-quick` through `sudo` and needs `wireguard-tools`,
+`wireguard-go`, `iproute2`, `openresolv` and `sudo` (Debian and Ubuntu package names).
 
 ## Use
 
@@ -38,7 +41,9 @@ export CHUTES_VMS_API_KEY=cvk_...         # Account → API keys on vms.chutes.a
 vms whoami
 vms run ubuntu-24.04 --json               # review, trust save, launch, wait and verify
 vms ps
-vms ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms exec CONTAINER_ID -- uname -a         # over the verified tunnel, no root
+vms cp ./app CONTAINER_ID:/tmp/app
+vms logs CONTAINER_ID --follow
 vms rm CONTAINER_ID --yes
 ```
 
@@ -58,7 +63,9 @@ cheapest offer (a bare-metal host at its smallest size); `--where`, `--tee`, `--
 `--offer` choose another (`vms offers` lists them). `ps`, `get`, `wait`, `stop`, `start`, `rm`
 and `verify` manage containers; `vm create` makes an owner VM and unlocks it, with its key
 backups written to `--backup-dir`; `volume`, `endpoint`, `image`, `ssh-key` and `billing` cover
-the rest. `ssh` and `connect` verify the machine against the trust file before every session.
+the rest. `exec`, `cp`, `logs`, `ssh` and `connect` verify the machine against the trust file
+before they reach it; `exec`, `cp` and `logs` keep a verified session for up to 10 minutes
+([docs/agents.md](docs/agents.md#exec-cp-and-logs)).
 
 `vms doctor` checks this computer first: Python, the platform, the verifier, the tunnel tools,
 the key or CLI session and whether the site answers. A connection-only pairing
@@ -173,10 +180,11 @@ bytes depend on zlib as [Runtime bundle](#runtime-bundle) describes.
 | `docs/` | Guides: scripts and agents, chutes, endpoints, owner VMs, release receipts |
 | `examples/` | Example chutes |
 | `runtime-bundle/` | The runtime bundle recipe and its lock |
+| `tunnel/` | `vms-tunnel`, the client's WireGuard tunnel in user space (Go: wireguard-go with its gVisor network stack; `go.sum` pins every module) |
 | `scripts/` | The reproducible wheel build and the no-skip check of the test run |
 | `tests/` | The test suite |
-| `Makefile` | `test`, `wheel`, `runtime-wheel`, `runtime-bundle`, `runtime-pin`, `lock` |
-| `.github/workflows/ci.yml` | Runs `make test` |
+| `Makefile` | `test`, `wheel`, `runtime-wheel`, `runtime-bundle`, `runtime-pin`, `lock`, `tunnel-test` |
+| `.github/workflows/ci.yml` | Runs `make test` and `make tunnel-test` |
 
 ## Licence
 

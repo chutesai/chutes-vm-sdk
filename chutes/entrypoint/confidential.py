@@ -545,12 +545,13 @@ def _wg_conf_values(conf_path: Path) -> dict:
 
 
 def _wg_pubkey(private_key: str) -> str:
+    """The WireGuard public key of ``private_key`` (base64 of 32 bytes)."""
+    from chutes.entrypoint import vms_tunnel
+
     try:
-        return subprocess.run(
-            ["wg", "pubkey"], input=private_key, capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except (FileNotFoundError, subprocess.CalledProcessError):
-        raise RuntimeError("`wg pubkey` failed: install wireguard-tools") from None
+        return vms_tunnel.public_key(private_key)
+    except (ValueError, TypeError):
+        raise RuntimeError("the tunnel file's private key is not a WireGuard key") from None
 
 
 def _provision_and_get_host_keys(
@@ -1739,14 +1740,20 @@ def instance_ssh(
         "over it). --no-tunnel SSHes to the host directly (only when the SSH port is directly "
         "reachable, e.g. a --host you expose yourself).",
     ),
+    wg_quick: bool = typer.Option(
+        False,
+        "--wg-quick",
+        help="Bring the tunnel up as a network interface with wg-quick (root for the tun) "
+        "instead of the client's tunnel in user space (vms-tunnel), which needs no root.",
+    ),
     iface: str = typer.Option(
-        "chutes0", help="Local WireGuard interface name (tunnel mode)."
+        "chutes0", help="Local WireGuard interface name (--wg-quick)."
     ),
     wg_port: Optional[int] = typer.Option(
         None, help="Override the instance WireGuard UDP port."
     ),
     use_sudo: bool = typer.Option(
-        True, "--sudo/--no-sudo", help="Use sudo for wg-quick (root for the tun)."
+        True, "--sudo/--no-sudo", help="Use sudo for wg-quick (--wg-quick; root for the tun)."
     ),
     timeout: float = typer.Option(30.0, help="Per-request timeout (seconds)."),
     gcp_identity: Optional[str] = typer.Option(
@@ -1773,12 +1780,35 @@ def instance_ssh(
 ):
     """Attest, then SSH into a confidential instance over a channel pinned to the attested host key.
 
-    A job's SSH port is reachable only over the attested WireGuard overlay, so this brings up the
-    tunnel (like `chutes connect`) and SSHes to the overlay IP. Pass --no-tunnel for an instance
-    whose SSH port you expose directly.
+    A job's SSH port is reachable only over the attested WireGuard overlay. By default ssh reaches
+    it through the client's tunnel in user space (vms-tunnel: no root, no interface); --wg-quick,
+    or a client installed without vms-tunnel, brings the tunnel up as an interface instead (like
+    `chutes connect`). Pass --no-tunnel for an instance whose SSH port you expose directly.
 
     With --json, --command is needed: its exit status, standard output and error are the result
     object's (an interactive shell has no result)."""
+    userspace = tunnel is True and wg_quick is not True
+    helper = None
+    if userspace:
+        # Before anything is sent to the machine: the user-space tunnel and ssh are here. A client
+        # installed without vms-tunnel (the program bundle) keeps the tunnel interface.
+        from chutes.entrypoint import vms_tunnel
+
+        try:
+            helper = vms_tunnel.helper_path()
+        except cli_contract.CliError as exc:
+            if os.environ.get(vms_tunnel.HELPER_ENV, "").strip():
+                cli_contract.fail(exc)
+            userspace = False
+            err_console.print(
+                "[yellow]vms-tunnel is not installed: the tunnel comes up as an interface with "
+                "wg-quick (root for the tun).[/yellow]"
+            )
+        else:
+            try:
+                vms_tunnel.ssh_path()
+            except cli_contract.CliError as exc:
+                cli_contract.fail(exc)
     _, _, pinned_ssl_context, _, _ = _require_verifier()
     if job and not instance and not host:
         instance = _lookup_or_exit(_server_id_from_job, job)
@@ -1904,6 +1934,7 @@ def instance_ssh(
     # SSH rides the attested WireGuard overlay (the host does not forward the SSH port). Bring the
     # tunnel up and target the overlay IP; --no-tunnel connects to the host directly.
     ssh_target = resolved_host
+    tunnel_file = None
     if tunnel:
         try:
             tun = _establish_wg_tunnel(
@@ -1916,6 +1947,7 @@ def instance_ssh(
                 use_sudo,
                 timeout,
                 verified_identity=verified_identity,
+                **({"userspace": True} if userspace else {}),
             )
         except PlacementMismatch as exc:
             err_console.print(f"[red]{exc}[/red]")
@@ -1926,13 +1958,18 @@ def instance_ssh(
             )
             raise _refused()
         ssh_target = tun["overlay_server_ip"]
+        tunnel_file = tun.get("tunnel_file")
         # Prefer the host keys returned alongside the tunnel if the earlier call returned none.
         host_keys = host_keys or tun.get("host_keys") or []
         if not print_connection_summary(tun, iface):
             console.print(
-                f"[bold]WireGuard tunnel up[/bold]; SSHing over the overlay to "
-                f"{_console_text(ssh_target)}:{_console_text(ssh_port)} "
-                f"(disconnect later with: chutes connect --iface {_console_text(iface)} --down)"
+                f"[bold]WireGuard tunnel {'in user space' if tunnel_file else 'up'}[/bold]; "
+                f"SSHing over the overlay to {_console_text(ssh_target)}:{_console_text(ssh_port)}"
+                + (
+                    ""
+                    if tunnel_file
+                    else f" (disconnect later with: chutes connect --iface {_console_text(iface)} --down)"
+                )
             )
 
     hostspec = _known_hosts_spec(ssh_target, ssh_port)
@@ -1970,6 +2007,21 @@ def instance_ssh(
         if identity_path:
             cmd += ["-o", "IdentitiesOnly=yes", "-i", identity_path]
         cmd += ["-o", "ConnectTimeout=15"]
+        if tunnel_file:
+            from chutes.entrypoint import vms_tunnel
+
+            # The user-space tunnel carries ssh's one connection to the overlay address. Every
+            # machine's overlay address is the same: no connection sharing from the user's ssh
+            # configuration may carry this session to another machine's tunnel.
+            cmd += [
+                "-o",
+                "ProxyCommand="
+                + vms_tunnel.proxy_command(helper, Path(tunnel_file), ssh_target, ssh_port),
+                "-o",
+                "ControlMaster=no",
+                "-o",
+                "ControlPath=none",
+            ]
         login_user = (
             ssh_user if isinstance(ssh_user, str) else _default_login_user(statement_inputs)
         )
@@ -1984,7 +2036,8 @@ def instance_ssh(
             )
         captured: dict = {}
         run = cli_contract.capture_run(captured) if cli_contract.json_mode() else subprocess.run
-        completed = run(cmd)  # nosec B603 - fixed argv, no shell
+        # ssh runs the ProxyCommand with $SHELL; a POSIX shell reads its quoting.
+        completed = run(cmd, **({"env": {**os.environ, "SHELL": "/bin/sh"}} if tunnel_file else {}))  # nosec B603 - fixed argv, no shell
         cli_contract.result(
             "ssh_command",
             str(job) if job else (instance or resolved_host),
@@ -1996,33 +2049,19 @@ def instance_ssh(
         )
         raise typer.Exit(code=completed.returncode)
     finally:
-        try:
-            os.unlink(kh_path)
-        except OSError:
-            pass
+        for path in (kh_path, tunnel_file):
+            if path:
+                try:
+                    os.unlink(path)
+                except OSError:
+                    pass
 
 
 def _wg_genkey() -> tuple[str, str]:
     """Generate an ephemeral WireGuard keypair locally (the user's own tunnel key)."""
-    try:
-        priv = subprocess.run(
-            ["wg", "genkey"], capture_output=True, text=True, check=True
-        ).stdout.strip()
-        pub = subprocess.run(
-            ["wg", "pubkey"], input=priv, capture_output=True, text=True, check=True
-        ).stdout.strip()
-    except FileNotFoundError:
-        err_console.print(
-            "[red]`wg` not found[/red] — install wireguard-tools + wireguard-go (e.g. "
-            "`sudo apt install wireguard-tools wireguard-go`) to use `chutes connect`."
-        )
-        raise _refused()
-    except subprocess.CalledProcessError as exc:
-        err_console.print(
-            f"[red]failed to generate WireGuard key:[/red] {(exc.stderr or '').strip()}"
-        )
-        raise _refused()
-    return priv, pub
+    from chutes.entrypoint import vms_tunnel
+
+    return vms_tunnel.keypair()
 
 
 def _wg_conf_dir() -> Path:
@@ -2153,16 +2192,22 @@ def _establish_wg_tunnel(
     overlay: Optional[str] = None,
     refresh: bool = False,
     status_check=None,
+    userspace: bool = False,
 ) -> dict:
-    """Bring up a userspace WireGuard tunnel to the attested instance, its key read over the
-    attested channel; returns the overlay IPs, the attested SSH host keys and the conf path.
+    """Bring up a WireGuard tunnel to the attested instance, its key read over the attested
+    channel; returns the overlay IPs, the attested SSH host keys and the conf path.
     ``overlay="ssh"`` requires the guest to grant the SSH-only peer (:class:`OverlayRefused`);
     ``refresh`` re-presents the existing peer with a fresh token; ``status_check`` runs on the
-    tokened status read that, in receipt mode, must name the verified placement first."""
+    tokened status read that, in receipt mode, must name the verified placement first.
+
+    ``userspace``: no interface and no wg-quick; the peer's ``vms-tunnel`` file (mode 0600, a new
+    name in the tunnel directory) is returned as ``tunnel_file`` and the caller removes it."""
     import httpx
 
     conf_path = _wg_conf_dir() / f"{iface}.conf"
     existing = None
+    if refresh and userspace:
+        raise RuntimeError("a user-space tunnel has no tunnel file to refresh")
     if refresh:
         if not conf_path.exists():
             raise RuntimeError(f"no tunnel to refresh: {conf_path} does not exist")
@@ -2216,6 +2261,34 @@ def _establish_wg_tunnel(
         )
     server_pub = answer["server_pubkey"]
     listen_port = answer["listen_port"]
+    result = {
+        "server_pub": server_pub,
+        "listen_port": listen_port,
+        "overlay_server_ip": answer["overlay_server_ip"],
+        "overlay_client_ip": answer["overlay_client_ip"],
+        "overlay_cidr": answer["overlay_cidr"],
+        "host_keys": host_keys,
+        "conf_path": conf_path,
+    }
+    if userspace:
+        from chutes.entrypoint import vms_tunnel
+
+        fd, tunnel_file = tempfile.mkstemp(prefix="tunnel-", suffix=".json", dir=_wg_conf_dir())
+        with os.fdopen(fd, "w") as fh:
+            fh.write(
+                vms_tunnel.config_text(
+                    {
+                        "private_key": client_priv,
+                        "server_pubkey": server_pub,
+                        "endpoint_host": resolved_host,
+                        "endpoint_port": listen_port,
+                        "overlay_client_ip": answer["overlay_client_ip"],
+                        "overlay_cidr": answer["overlay_cidr"],
+                    }
+                )
+            )
+        os.chmod(tunnel_file, stat.S_IRUSR | stat.S_IWUSR)
+        return {**result, "conf_path": None, "tunnel_file": tunnel_file, "private_key": client_priv}
     # MTU 1280: WireGuard adds 80 bytes and paths below 1500 (a GCP VPC is 1460) drop full-size
     # encapsulated packets; the MTU also caps the client's advertised TCP MSS.
     conf = (
@@ -2240,15 +2313,7 @@ def _establish_wg_tunnel(
             raise RuntimeError(
                 "wg-quick up failed (need root for the tun? try --sudo / install wireguard-go)"
             )
-    return {
-        "server_pub": server_pub,
-        "listen_port": listen_port,
-        "overlay_server_ip": answer["overlay_server_ip"],
-        "overlay_client_ip": answer["overlay_client_ip"],
-        "overlay_cidr": answer["overlay_cidr"],
-        "host_keys": host_keys,
-        "conf_path": conf_path,
-    }
+    return result
 
 
 def _fetch_owner_secrets(

@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "b8d09f2cebb49eb30c33c6f267d2e98820ac23bce2372a6ba2b77abe77ed62c2"
+      "sha256": "f53369c2cf76fd0a134dfba11f388576b295831c78e5dff199c5d4cb21628127"
     },
     {
       "id": "mcp",
@@ -66,7 +66,7 @@
       "title": "The command-line client",
       "file": "cli.md",
       "source": "https://vms.chutes.ai/docs/cli.md",
-      "sha256": "07f84a16a91e8804fb3a5bc43b34dbb7cfd7105d900bfc306a3e209b2447b1af"
+      "sha256": "d32e6b720cd898408c4b6417cef677521295ee9e94746b92f1eea00be6e1b14f"
     },
     {
       "id": "verified",

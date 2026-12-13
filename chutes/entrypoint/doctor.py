@@ -30,13 +30,15 @@ PLATFORMS = {
 }
 MIN_GLIBC = (2, 34)
 SUPPORTED = "The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm64."
-# The tunnel (chutes connect, chutes ssh, chutes vm connect): wg-quick with the userspace
-# wireguard-go, ip, and ssh; sudo unless --no-sudo.
-TUNNEL_TOOLS = ("wg", "wg-quick", "wireguard-go", "ip", "ssh")
+# A tunnel interface (chutes connect, chutes vm connect, chutes ssh --wg-quick): wg-quick with the
+# userspace wireguard-go and ip; sudo unless --no-sudo. exec, cp, logs and ssh need only ssh and
+# the client's own vms-tunnel (check_tunnel).
+TUNNEL_TOOLS = ("wg", "wg-quick", "wireguard-go", "ip")
 TUNNEL_FIX = (
-    "For chutes connect and chutes ssh, install them (Debian and Ubuntu: apt-get install "
-    "wireguard-tools wireguard-go iproute2 openssh-client)."
+    "Only chutes connect (a tunnel interface, as root) needs them (Debian and Ubuntu: apt-get "
+    "install wireguard-tools wireguard-go iproute2)."
 )
+SSH_FIX = "exec, cp, logs and ssh run OpenSSH's ssh (Debian and Ubuntu: apt-get install openssh-client)."
 HEALTH_PATH = "/api/health"
 HEALTH_TIMEOUT = (5, 10)
 
@@ -113,18 +115,40 @@ def check_verifier() -> dict:
     return _check("verifier", "ok", f"chutes-attest {installed}")
 
 
+def check_tunnel(run=None) -> dict:
+    """The client's tunnel in user space (``vms-tunnel``): found, and it runs here."""
+    import subprocess
+
+    from chutes.entrypoint import vms_tunnel
+
+    try:
+        path = vms_tunnel.helper_path()
+    except cli_contract.CliError as exc:
+        return _check("tunnel", "warn", exc.message, exc.hint)
+    run = run or subprocess.run
+    try:
+        answer = run([path, "version"], capture_output=True, text=True, timeout=10, check=False)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return _check("tunnel", "warn", f"{path} does not run: {type(exc).__name__}", vms_tunnel.INSTALL_HINT)
+    text = (answer.stdout or "").strip().splitlines()
+    if answer.returncode != 0 or not text or not text[0].startswith("vms-tunnel "):
+        return _check("tunnel", "warn", f"{path} does not run (exit {answer.returncode})", vms_tunnel.INSTALL_HINT)
+    return _check("tunnel", "ok", cli_contract._inert(text[0]))
+
+
 def check_tunnel_tools(which=None) -> list:
     which = which or shutil.which
     missing = [tool for tool in TUNNEL_TOOLS if which(tool) is None]
     checks = [
+        _check("ssh", "ok", which("ssh")) if which("ssh") else _check("ssh", "warn", "ssh is not installed", SSH_FIX),
         _check("tunnel-tools", "warn", "missing: " + ", ".join(missing), TUNNEL_FIX)
         if missing
-        else _check("tunnel-tools", "ok", ", ".join(TUNNEL_TOOLS))
+        else _check("tunnel-tools", "ok", ", ".join(TUNNEL_TOOLS)),
     ]
     if which("sudo") is None and os.geteuid() != 0:
         checks.append(_check(
             "sudo", "warn", "sudo is not installed",
-            "The tunnel runs wg-quick through sudo (or pass --no-sudo as root).",
+            "chutes connect runs wg-quick through sudo (or pass --no-sudo as root).",
         ))
     return checks
 
@@ -229,7 +253,7 @@ def check_site(profile: Optional[str], get=None) -> dict:
 
 
 def run_checks(profile: Optional[str]) -> list:
-    checks = [check_client(), check_python(), check_platform(), check_verifier()]
+    checks = [check_client(), check_python(), check_platform(), check_verifier(), check_tunnel()]
     checks += check_tunnel_tools()
     name, site = check_profile(profile)
     checks += [site, check_session(name), check_site(name)]
@@ -241,9 +265,9 @@ def doctor(
         None, help="The website: vms. Default: the site this client was installed for."
     ),
 ):
-    """Check this computer for the client: Python, platform, the verifier, the tunnel tools, the
-    site, the CLI session (on this computer only) and whether the site answers. Exit 1 if any
-    check fails."""
+    """Check this computer for the client: Python, platform, the verifier, the tunnel in user space
+    (vms-tunnel), ssh, the tunnel interface tools, the site, the CLI session (on this computer
+    only) and whether the site answers. Exit 1 if any check fails."""
     checks = run_checks(profile)
     width = max(len(check["name"]) for check in checks)
     for check in checks:

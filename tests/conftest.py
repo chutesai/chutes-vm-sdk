@@ -44,3 +44,16 @@ def _vms_cli_contract_defaults(monkeypatch):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv(rate_limit.WAIT_ENV, "0")
     monkeypatch.setattr(cli_contract, "interactive", lambda: True)
+
+
+@pytest.fixture(autouse=True)
+def _vms_tunnel_stand_in(monkeypatch, tmp_path, tmp_path_factory):
+    """A stand-in for the client's vms-tunnel program (CHUTES_VMS_TUNNEL), so a command that
+    checks for it before connecting finds one, and a session directory of the test's own
+    (CHUTES_SESSION_DIR). A test of the tunnel itself sets its own."""
+    helper = tmp_path_factory.getbasetemp() / "vms-tunnel-stand-in"
+    if not helper.exists():
+        helper.write_text("#!/bin/sh\necho 'vms-tunnel 1 (stand-in)'\n")
+        helper.chmod(0o755)
+    monkeypatch.setenv("CHUTES_VMS_TUNNEL", str(helper))
+    monkeypatch.setenv("CHUTES_SESSION_DIR", str(tmp_path / "vms-sessions"))

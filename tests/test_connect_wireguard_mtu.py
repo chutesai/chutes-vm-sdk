@@ -19,7 +19,7 @@ def _interface(conf_text):
 
 def test_connect_writes_mtu_1280_in_the_interface_section(monkeypatch, tmp_path):
     harness = Harness(monkeypatch, tmp_path, discovery=_connect_discovery(ssh_port=2202))
-    result = harness.run("connect")
+    result = harness.run("connect", "--wg-quick")
     assert result.exit_code == 0, result.output
     (conf,) = tmp_path.glob("*.conf")
     interface = _interface(conf.read_text())

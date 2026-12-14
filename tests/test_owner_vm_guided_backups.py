@@ -62,10 +62,13 @@ def client(monkeypatch, world):
 
 
 @pytest.fixture
-def tunnel(monkeypatch):
+def tunnel(monkeypatch, tmp_path):
     seen = []
     monkeypatch.setattr(ovm, "tunnel_up", lambda state, conn, use_sudo=True: seen.append("tunnel"))
-    monkeypatch.setattr(ovm, "ssh_run", lambda state, command=None, identity=None, notice=None: seen.append("ssh") or 0)
+    monkeypatch.setattr(ovm, "userspace_tunnel", lambda state, conn: seen.append("tunnel") or tmp_path / "t.json")
+    monkeypatch.setattr(
+        ovm, "ssh_run", lambda state, command=None, identity=None, notice=None, **kwargs: seen.append("ssh") or 0
+    )
     return seen
 
 

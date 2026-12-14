@@ -174,6 +174,8 @@ def published(monkeypatch, tmp_path):
         }
 
     monkeypatch.setattr(c, "_establish_wg_tunnel", tunnel)
+    # The tunnel interface (wg-quick): the stand-in tunnel above writes no vms-tunnel file.
+    monkeypatch.setattr(c, "userspace_tunnel_helper", lambda: None)
     monkeypatch.setattr(c, "_fetch_owner_secrets", lambda *args: None)
     return SimpleNamespace(
         home=user_home,

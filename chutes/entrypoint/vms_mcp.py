@@ -373,6 +373,8 @@ def build_server(profile: Optional[str] = None):
         egress: Annotated[bool, Field(description="Allow outbound internet access.")] = False,
         root: Annotated[bool, Field(description="Root inside the container (default: locked down).")] = False,
         volume_id: Annotated[Optional[str], Field(description="Traditional Cloud: VOLUME_ID[:PATH] (default path /data).")] = None,
+        volume_phrase_file: Annotated[Optional[str], Field(description="A volume whose key you hold: a file holding its recovery phrase (default: the phrase this computer keeps).")] = None,
+        easy_connect: Annotated[Optional[str], Field(description="Easy connect with this saved SSH key (its name or id): plain ssh through Chutes' SSH gateway.")] = None,
         endpoint_mode: Annotated[Optional[Literal["owner", "isolated"]], Field(description="Serve it as an endpoint.")] = None,
         endpoint_port: Annotated[Optional[int], Field(description="The endpoint's port in the container.")] = None,
         routes: Annotated[Optional[List[str]], Field(description="Endpoint routes: PATH or PATH:stream.")] = None,
@@ -387,7 +389,8 @@ def build_server(profile: Optional[str] = None):
         return answer(
             "run", call_command, entry("vms_containers").create, image=image, profile=profile, name=name, where=where,
             tee=tee, region=region, offer=offer, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
-            port=ports, egress=egress, root=root, volume=volume_id, endpoint=endpoint_mode,
+            port=ports, egress=egress, root=root, volume=volume_id, volume_phrase_file=_path(volume_phrase_file),
+            volume_phrase_fd=None, easy_connect=easy_connect, endpoint=endpoint_mode,
             endpoint_port=endpoint_port, route=routes, caller=callers, policy_sha256=policy_sha256, ttl=ttl,
             label=_labels(labels), wait=wait, timeout=timeout, idempotency_key=idempotency_key,
         )

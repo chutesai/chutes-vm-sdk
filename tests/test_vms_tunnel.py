@@ -13,7 +13,7 @@ import pytest
 
 from chutes import cli_contract
 from chutes.entrypoint import confidential, doctor, vms_tunnel
-from runtime_statement_support import WG_SERVER_KEY
+from runtime_statement_support import WG_SERVER_KEY, attest_fixture  # noqa: F401 - registers "attest"
 from tests.test_confidential_placement_identity import Harness
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
@@ -174,6 +174,23 @@ def test_the_helper_is_found_beside_the_archive_python(tmp_path, monkeypatch):
     assert vms_tunnel.helper_path() == str(helper)
 
 
+def test_the_helper_is_found_in_a_virtual_environments_bin(tmp_path, monkeypatch):
+    """A virtual environment's python is a link to another interpreter: its own bin/ counts."""
+    interpreter = tmp_path / "base" / "bin" / "python3.12"
+    interpreter.parent.mkdir(parents=True)
+    interpreter.write_text("")
+    venv = tmp_path / "venv" / "bin"
+    venv.mkdir(parents=True)
+    (venv / "python").symlink_to(interpreter)
+    helper = venv / "vms-tunnel"
+    helper.write_text("#!/bin/sh\n")
+    helper.chmod(0o755)
+    monkeypatch.delenv(vms_tunnel.HELPER_ENV)
+    monkeypatch.setattr(vms_tunnel.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vms_tunnel.sys, "executable", str(venv / "python"))
+    assert vms_tunnel.helper_path() == str(helper)
+
+
 def test_a_relative_or_missing_configured_helper_is_refused(tmp_path, monkeypatch):
     for value in ("vms-tunnel", str(tmp_path / "missing")):
         monkeypatch.setenv(vms_tunnel.HELPER_ENV, value)
@@ -261,3 +278,103 @@ def test_doctor_warns_without_it(monkeypatch):
 def test_doctor_warns_when_it_does_not_run():
     check = doctor.check_tunnel(run=lambda *args, **kwargs: SimpleNamespace(returncode=1, stdout=""))
     assert check["status"] == "warn"
+
+
+# --- chutes connect through the user-space tunnel ----------------------------------------------------
+
+
+@pytest.fixture
+def connect_site(monkeypatch, tmp_path, attest):
+    from runtime_statement_support import Site
+
+    site = Site(monkeypatch, tmp_path, attest)
+    site.wgquick = []
+    monkeypatch.setattr(site.c, "_wgquick", lambda *args: site.wgquick.append(args[1]) or 0)
+    return site
+
+
+def _ssh_words(outcome):
+    (line,) = [line for line in outcome.output.splitlines() if line.startswith("SSH: ")]
+    return shlex.split(line[len("SSH: "):])
+
+
+def test_chutes_connect_needs_no_root_through_the_user_space_tunnel(connect_site, tmp_path):
+    outcome = connect_site.run("connect")
+    assert outcome.exit_code == 0, outcome.output
+    assert connect_site.wgquick == [] and not (tmp_path / "chutes0.conf").exists()
+    tunnel_file = tmp_path / "chutes0.tunnel.json"
+    content = json.loads(tunnel_file.read_text())
+    assert stat.S_IMODE(tunnel_file.stat().st_mode) == 0o600
+    assert content["schema"] == vms_tunnel.SCHEMA and content["address"] == "10.66.0.2"
+    assert content["allowed_ips"] == "10.66.0.0/24" and content["private_key"] == "client-priv"
+    # No other tunnel file is left behind (the attested channel's own is renamed into place).
+    assert sorted(path.name for path in tmp_path.glob("*.json") if path.name.startswith("tunnel-")) == []
+    words = _ssh_words(outcome)
+    known_hosts = tmp_path / "chutes0.known_hosts"
+    assert f"UserKnownHostsFile={known_hosts}" in words and "StrictHostKeyChecking=yes" in words
+    assert "ControlPath=none" in words and words[-1].endswith("@10.66.0.1")
+    proxy = shlex.split(next(word for word in words if word.startswith("ProxyCommand=")).removeprefix("ProxyCommand="))
+    assert proxy[0] == os.environ[vms_tunnel.HELPER_ENV]
+    assert proxy[1:] == ["proxy", "--config", str(tunnel_file), "--target", "10.66.0.1:2202", "--timeout", "20"]
+    assert "Tunnel: in user space" in outcome.output
+    assert "Disconnect: chutes connect --iface chutes0 --down" in outcome.output
+
+
+def test_chutes_connect_down_removes_the_user_space_tunnel(connect_site, tmp_path):
+    assert connect_site.run("connect").exit_code == 0
+    outcome = CliRunnerApp().invoke("connect", "--iface", "chutes0", "--down")
+    assert outcome.exit_code == 0, outcome.output
+    assert not (tmp_path / "chutes0.tunnel.json").exists() and not (tmp_path / "chutes0.known_hosts").exists()
+    assert connect_site.wgquick == [] and "Removed the user-space tunnel chutes0." in outcome.output
+    again = CliRunnerApp().invoke("connect", "--iface", "chutes0", "--down")
+    assert again.exit_code == 0 and "no tunnel config" in again.output
+
+
+def test_chutes_connect_wg_quick_keeps_the_interface(connect_site, tmp_path):
+    outcome = connect_site.run("connect", "--wg-quick")
+    assert outcome.exit_code == 0, outcome.output
+    assert connect_site.wgquick == ["down", "up"] and (tmp_path / "chutes0.conf").exists()
+    assert not (tmp_path / "chutes0.tunnel.json").exists()
+    assert not any(word.startswith("ProxyCommand=") for word in _ssh_words(outcome))
+
+
+def test_the_gateways_connect_keeps_the_interface(connect_site, tmp_path, monkeypatch):
+    """The SSH gateway's own connect (--overlay ssh, --refresh) runs wg-quick in its namespace."""
+    from chutes.entrypoint import website_auth as auth
+    from test_connect_overlay import OverlayGuest
+
+    OverlayGuest(connect_site)
+    broker = auth._request
+
+    def echoing(profile, operation, body, token=None):
+        answer = broker(profile, operation, body, token)
+        if operation == "connect" and body.get("overlay"):
+            answer = {**answer, "connection": {**answer["connection"], "overlay": body["overlay"]}}
+        return answer
+
+    monkeypatch.setattr(auth, "_request", echoing)
+    outcome = connect_site.run("connect", "--no-key-push", "--overlay", "ssh")
+    assert outcome.exit_code == 0, outcome.output
+    assert connect_site.wgquick == ["down", "up"] and not (tmp_path / "chutes0.tunnel.json").exists()
+
+
+def test_chutes_connect_without_the_tunnel_program_keeps_the_interface(connect_site, monkeypatch, tmp_path):
+    monkeypatch.delenv(vms_tunnel.HELPER_ENV)
+    monkeypatch.setattr(vms_tunnel.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vms_tunnel.sys, "executable", "/nonexistent/python/bin/python3.12")
+    outcome = connect_site.run("connect")
+    assert outcome.exit_code == 0, outcome.output
+    assert "vms-tunnel is not installed" in outcome.output and connect_site.wgquick == ["down", "up"]
+
+
+class CliRunnerApp:
+    """``chutes connect`` alone, as the command line runs it."""
+
+    def invoke(self, *args):
+        import typer
+        from typer.testing import CliRunner
+
+        app = typer.Typer()
+        app.callback()(lambda: None)
+        app.command(name="connect")(confidential.instance_connect)
+        return CliRunner().invoke(app, list(args))

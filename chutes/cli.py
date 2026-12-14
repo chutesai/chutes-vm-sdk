@@ -2,8 +2,25 @@
 
 import copy
 import sys
+import warnings
 
-from chutes.entrypoint import vms_mcp
+
+def quiet_known_warnings() -> None:
+    """On Google Cloud, an AMD SEV-SNP report's certificate table (the signing key's certificate,
+    the ASK and the ARK, which the verifier checks up to the pinned AMD root) holds a certificate
+    whose serial number is not positive. cryptography loads it and the chain is checked as any
+    other, but warns on standard error at each load (CryptographyDeprecationWarning, a UserWarning):
+    that one warning is not shown."""
+    warnings.filterwarnings(
+        "ignore",
+        message=r"Parsed a (negative serial number|serial number which wasn't positive)",
+        category=UserWarning,
+    )
+
+
+quiet_known_warnings()
+
+from chutes.entrypoint import vms_mcp  # noqa: E402
 
 # vms mcp starts without importing the rest of the command tree: a coding agent asks for the tools
 # about a second after it starts the server, about as long as that import takes.

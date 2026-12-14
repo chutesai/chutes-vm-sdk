@@ -14,8 +14,10 @@ file)."""
 
 from __future__ import annotations
 
+import contextlib
 import re
 import shlex
+import sys
 import time
 import uuid
 from typing import List, Optional
@@ -170,6 +172,43 @@ def phase(raw: dict, runtime: str) -> str:
     return "starting"
 
 
+WAITING_TEXT = {
+    "volume_key": "waiting for volume key",
+    "volume_approval": "waiting for volume approval",
+    "image_key": "waiting for image key",
+}
+
+
+def _text_or_none(value, limit: int = 1024):
+    return value if isinstance(value, (str, int, float)) and not isinstance(value, bool) and len(str(value)) <= limit else None
+
+
+def waiting(raw: dict, runtime: str) -> Optional[dict]:
+    """What a starting container waits for from its owner, as the site reports its job: its
+    owner-held volume's key (``volume_key``: ``vms container unlock`` sends it), its Chutes-managed
+    volume's approval (``volume_approval``) or its encrypted image's key (``image_key``); None when
+    it waits for none of these."""
+    job = raw.get("job") if runtime == "gcp" else raw
+    job = job if isinstance(job, dict) else {}
+    volume = job.get("volume_key") if isinstance(job.get("volume_key"), dict) else {}
+    image = job.get("image_key") if isinstance(job.get("image_key"), dict) else {}
+    if volume.get("state") == "awaiting":
+        found, source = {"for": "volume_key", "key_set": volume.get("key_set") is True}, volume
+    elif volume.get("state") == "awaiting_approval":
+        found = {"for": "volume_approval", "command": _text_or_none(volume.get("approval_command"))}
+        source = volume
+    elif image.get("state") == "awaiting":
+        found, source = {"for": "image_key"}, image
+    else:
+        return None
+    return {
+        **found,
+        "text": WAITING_TEXT[found["for"]],
+        "since": _text_or_none(source.get("since"), 64),
+        "deadline": _text_or_none(source.get("deadline"), 64),
+    }
+
+
 def view(raw: dict, runtime: str) -> dict:
     """A container as the result object shows it (``kind`` ``container``)."""
     raw = raw if isinstance(raw, dict) else {}
@@ -178,13 +217,15 @@ def view(raw: dict, runtime: str) -> dict:
     definition = raw.get("definition") if isinstance(raw.get("definition"), dict) else None
     gcp = runtime == "gcp"
     job_id = job.get("id") if gcp else raw.get("id")
+    current = phase(raw, runtime)
     result = {
         "kind": "container",
         "id": raw.get("id"),
         "name": raw.get("name"),
         "runtime": runtime,
         "where": "cloud" if gcp else "bare-metal",
-        "phase": phase(raw, runtime),
+        "phase": current,
+        "waiting": waiting(raw, runtime) if current == "starting" else None,
         "state": raw.get("state"),
         "desired_state": raw.get("desired_state"),
         "tee": raw.get("tee_type"),
@@ -208,6 +249,11 @@ def view(raw: dict, runtime: str) -> dict:
         "ttl": raw.get("ttl"),
         "labels": raw.get("labels") if isinstance(raw.get("labels"), dict) else {},
     }
+    easy = raw.get("easy_connect")
+    if isinstance(easy, dict):
+        result["easy_connect"] = {
+            key: _text_or_none(easy.get(key), 256) for key in ("state", "host", "ssh_user", "ssh_key_name")
+        }
     if job_id:
         from chutes.entrypoint import owner_trust
 
@@ -240,10 +286,14 @@ def canonical(value) -> Optional[str]:
         return None
 
 
-def listed(profile: str, labels=None) -> tuple:
+def listed(profile: str, labels=None, *, ended: bool = False) -> tuple:
     """``(containers, notes)``: the bare-metal and Traditional Cloud containers, newest first;
     with ``labels`` (selectors) only those whose labels match, filtered by the site and again
-    here."""
+    here.
+
+    The site's label filter leaves out containers that have ended (a TTL's end, a Stop), though
+    each stays listed, with its labels, until its definition is deleted. With ``ended`` those are
+    added: the unfiltered lists, matched here."""
     notes = []
     selectors = label_selectors(labels)
     params = None
@@ -257,6 +307,17 @@ def listed(profile: str, labels=None) -> tuple:
     items += [view(item, "gcp") for item in (cloud or {}).get("items") or () if isinstance(item, dict)]
     for entry in (jobs or {}).get("unavailable") or ():
         notes.append(f"Not listed: {_inert(entry)}")
+    if selectors and ended:
+        seen = {item["id"] for item in items}
+        everything = vms_api.request(profile, "GET", "/containers")
+        everything_cloud = vms_api.request(profile, "GET", "/traditional-cloud/containers")
+        more = [view(item, "job") for item in (everything or {}).get("items") or () if isinstance(item, dict)]
+        more += [view(item, "gcp") for item in (everything_cloud or {}).get("items") or () if isinstance(item, dict)]
+        items += [
+            item for item in more
+            if item["id"] not in seen and item["phase"] in STOPPED_PHASES
+            and labels_match(item.get("labels"), selectors)
+        ]
 
     def created(item):
         value = item.get("created_at")
@@ -295,10 +356,13 @@ def wait_for(
     *,
     runtime: Optional[str] = None,
     key: Optional[str] = None,
+    on_waiting=None,
 ) -> dict:
     """Read the container until it is ``want`` (running, stopped or deleted). A container that
     ends while waiting for running fails (exit 1, or 9 for capacity); the deadline is exit 8 with
-    the last state in the error's details."""
+    the last state in the error's details. While it starts and waits for something of its owner's
+    (``waiting``), ``on_waiting(resource)`` runs at each read; its answer ``True`` ends the wait
+    there, with that resource."""
     deadline = _monotonic() + timeout
     delay, last, resource = POLL_SECONDS, None, None
     while True:
@@ -313,15 +377,19 @@ def wait_for(
             pass
         if resource is not None:
             runtime = resource["runtime"]
-            if resource["phase"] != last:
-                _echo(f"Container {resource['id']}: {resource['phase']} ({resource['state']})")
-                last = resource["phase"]
+            waits = (resource.get("waiting") or {}).get("text")
+            if (resource["phase"], waits) != last:
+                _echo(f"Container {resource['id']}: {resource['phase']} ({resource['state']})"
+                      + (f", {waits}" if waits else ""))
+                last = (resource["phase"], waits)
             current = resource["phase"]
             if want == "running":
                 if current == "running":
                     return resource
                 if current in STOPPED_PHASES:
                     raise _failure(resource, key)
+                if waits and on_waiting is not None and on_waiting(resource) is True:
+                    return resource
             elif want == "stopped" and current in STOPPED_PHASES:
                 return resource
             elif want == "deleted" and current == "deleted":
@@ -602,6 +670,150 @@ def _verify_running(profile: str, resource: dict, trust_path: str, deadline: flo
             delay = min(MAX_POLL_SECONDS, delay + 2)
 
 
+def easy_connect_key(profile: str, value: str) -> dict:
+    """``--easy-connect KEY``: the saved SSH key it names, by id or name (``{"id", "name"}``)."""
+    answer = vms_api.request(profile, "GET", "/ssh-keys")
+    items = [item for item in (answer or {}).get("items") or () if isinstance(item, dict)]
+    wanted = canonical(value)
+    matches = [
+        item for item in items
+        if (wanted is not None and canonical(item.get("id")) == wanted) or item.get("name") == value
+    ]
+    if len(matches) != 1 or canonical(matches[0].get("id")) is None:
+        raise cli_contract.CliError(
+            "ssh_key_not_found",
+            f"No saved SSH key is named {_inert(value)}" + (" (several are)." if matches else "."),
+            exit_code=cli_contract.EXIT_NOT_FOUND,
+            hint="vms ssh-key list names your saved keys; vms ssh-key add NAME --file KEY.pub saves one.",
+        )
+    return {"id": canonical(matches[0]["id"]), "name": matches[0].get("name")}
+
+
+def _owner_volume_phrase(profile: str, volume: dict, phrase_source, *, may_wait: bool) -> Optional[str]:
+    """The recovery phrase ``vms run`` sends an owner-held volume's container: from
+    ``--volume-phrase-file`` or ``--volume-phrase-fd`` when given (never asked), else the one this
+    computer keeps; checked against the volume's key before anything is launched. None when there
+    is none and the launch may go on without it (``may_wait``: --no-wait, or Easy connect, over
+    which the owner sets or sends it)."""
+    from chutes.entrypoint import owner_phrase, volume_keys
+
+    name = _inert(volume.get("name") or volume["id"])
+    phrase_file, phrase_fd = phrase_source
+    if volume.get("key_check") is None:
+        if may_wait and phrase_file is None and phrase_fd is None:
+            return None
+        raise cli_contract.CliError(
+            "volume_key_unset",
+            f"Volume {name} has no key yet: set it before its first use.",
+            exit_code=cli_contract.EXIT_CONFLICT,
+            hint=f"vms volume key init {name} --phrase-out FILE (or launch with --easy-connect and set it over SSH).",
+        )
+    if phrase_file is not None or phrase_fd is not None:
+        phrase = cli_contract.secret(
+            "Recovery phrase", file=phrase_file, fd=phrase_fd,
+            flag="--volume-phrase-file", fd_flag="--volume-phrase-fd",
+        )
+        try:
+            _key, check = volume_keys.phrase_check(volume["id"], phrase)
+        except owner_phrase.PhraseInvalid as exc:
+            raise cli_contract.CliError(
+                "volume_phrase_invalid", f"That is not a valid recovery phrase ({exc.detail}).",
+                exit_code=cli_contract.EXIT_USAGE,
+            ) from None
+        if check != volume["key_check"]:
+            raise cli_contract.CliError(
+                "volume_phrase_mismatch", f"This phrase is not the key of volume {name}; nothing was launched.",
+                exit_code=cli_contract.EXIT_USAGE,
+            )
+        return phrase
+    kept = volume_keys.load(profile, volume["id"])
+    if kept is None:
+        if may_wait:
+            return None
+        raise cli_contract.CliError(
+            "volume_key_not_held",
+            f"This computer keeps no recovery phrase for volume {name}, so vms run cannot unlock it; "
+            "nothing was launched.",
+            exit_code=cli_contract.EXIT_USAGE,
+            hint=f"Pass --volume-phrase-file FILE or --volume-phrase-fd N, keep it here with vms volume key add "
+            f"{name}, or launch with --no-wait and unlock it where its phrase is kept (vms container unlock JOB).",
+        )
+    if volume_keys.phrase_check(volume["id"], kept)[1] != volume["key_check"]:
+        raise cli_contract.CliError(
+            "volume_phrase_mismatch",
+            f"The phrase this computer keeps for volume {name} is not its key; nothing was launched.",
+            exit_code=cli_contract.EXIT_CONFLICT,
+        )
+    return kept
+
+
+class _VolumeUnlocker:
+    """``wait_for``'s ``on_waiting`` of a launch on an owner-held volume: when the container waits
+    for the volume's key, verify its machine and send the key (``volume_unlock``, as ``vms container
+    unlock``), once it is accepted; without a phrase the wait ends there."""
+
+    RETRY_SECONDS = 15
+
+    def __init__(self, profile: str, job_id: str, trust_path: str, phrase: Optional[str]):
+        self.profile, self.job_id, self.trust_path, self.phrase = profile, job_id, trust_path, phrase
+        self.outcome, self.next_try = None, 0.0
+
+    def __call__(self, resource: dict):
+        from chutes.entrypoint import volume_broker as broker
+        from chutes.entrypoint import volume_unlock
+
+        if resource["waiting"]["for"] != "volume_key":
+            return None
+        if self.phrase is None:
+            return True
+        if self.outcome is not None or _monotonic() < self.next_try:
+            return None
+        items, _unread = broker.awaiting(self.profile)
+        item = next(
+            (entry for entry in items if entry["workload_id"] == self.job_id and not broker.approval_wait(entry)),
+            None,
+        )
+        if item is None:
+            # The site lists the wait a moment after the job reports it.
+            return None
+        try:
+            # Everything the verification prints is for people: standard error.
+            with contextlib.redirect_stdout(sys.stderr):
+                outcome = volume_unlock.unlock(
+                    self.profile, item, trust_file=self.trust_path, phrase=self.phrase
+                )
+        except volume_unlock.UnlockRefusal as exc:
+            if not exc.transient:
+                raise
+            _echo(f"Volume {item['volume_name']}: {exc}; trying again in {self.RETRY_SECONDS} s.")
+            self.next_try = _monotonic() + self.RETRY_SECONDS
+            return None
+        _echo(f"Volume {item['volume_name']}: {volume_unlock.OUTCOMES[outcome]}")
+        if outcome != "not_awaiting":
+            self.outcome = outcome
+        return None
+
+
+def _launch(profile: str, review_id: str, options, deadline: float, *, easy: bool):
+    """The launch of the review. With Easy connect it waits, until the deadline, for Chutes to save
+    the review's own trust file (409 ``trust_file_not_saved`` until then; a refusal frees the
+    launch's idempotency key, so the same launch is sent again)."""
+    delay, told = POLL_SECONDS, False
+    while True:
+        try:
+            return vms_api.request(
+                profile, "POST", f"/containers/reviews/{review_id}/launch", body=options, idempotency=review_id
+            )
+        except vms_api.ApiError as exc:
+            if not easy or exc.code != "trust_file_not_saved" or _monotonic() + delay > deadline:
+                raise
+            if not told:
+                _echo("Waiting for Chutes to save the review's trust file for Easy connect.")
+                told = True
+            _sleep(delay)
+            delay = min(MAX_POLL_SECONDS, delay + 2)
+
+
 def create_container(
     profile: str,
     source_text: str,
@@ -626,6 +838,8 @@ def create_container(
     key=None,
     ttl=None,
     labels=None,
+    easy_connect=None,
+    volume_phrase=(None, None),
 ) -> dict:
     from chutes.entrypoint import owner_trust
 
@@ -643,6 +857,21 @@ def create_container(
     pricing = vms_api.request(profile, "GET", "/pricing")
     cloud = vms_api.request(profile, "GET", "/offers/traditional-cloud") if where != "bare-metal" else None
     volume_choice = _volume(volume)
+    # An owner-held volume opens with the key vms run sends once its machine is verified: the
+    # phrase is found (and checked) before anything is made.
+    phrase, owner_volume = None, None
+    if volume_choice is not None:
+        from chutes.entrypoint import volume_broker as broker
+
+        attached = broker.get(profile, volume_choice["volume_id"])
+        if attached.get("custody") == "owner":
+            owner_volume = attached
+            phrase = _owner_volume_phrase(
+                profile, attached, volume_phrase, may_wait=not wait or easy_connect is not None
+            )
+    if owner_volume is None and any(item is not None for item in volume_phrase):
+        raise cli_contract.InputError("--volume-phrase-file and --volume-phrase-fd are for a --volume whose key you hold.")
+    easy = easy_connect_key(profile, easy_connect) if easy_connect is not None else None
     place = placement(
         catalog, cloud, pricing, where=where, tee=tee, region=region, offer_id=offer_id,
         policy=policy, volume=volume_choice is not None,
@@ -671,6 +900,10 @@ def create_container(
         vcpus=vcpus, memory_gib=memory_gib, disk=disk, command=command, ports=ports, egress=egress,
         root=root, volume=volume_choice, endpoint=endpoint,
     )
+    if easy is not None:
+        # Easy connect, as the site's Deploy page asks for it: the saved key's id; the review sets
+        # the key line from it, and Chutes' SSH gateway saves its own trust file of the review.
+        body["easy_connect_ssh_key_id"] = easy["id"]
     review = vms_api.request(
         profile, "POST", "/containers/reviews", body=body, idempotency=vms_api.derived_uuid(key, "review")
     )
@@ -713,9 +946,7 @@ def create_container(
                 exit_code=cli_contract.EXIT_CONFLICT,
                 details={"review_id": review_id, "trust_file": saved.get("path"), "idempotency_key": key},
             )
-    launch = vms_api.request(
-        profile, "POST", f"/containers/reviews/{review_id}/launch", body=options, idempotency=review_id
-    )
+    launch = _launch(profile, review_id, options, deadline, easy=easy is not None)
     if isinstance(launch, dict) and launch.get("state") == "failed":
         raise cli_contract.CliError(
             "launch_failed",
@@ -755,16 +986,38 @@ def create_container(
         "labels": (options or {}).get("labels") or {},
         "warnings": review.get("warnings") or [],
         "phase": "starting",
+        "waiting": None,
         "verified": False,
         "verification": None,
     }
+    if easy is not None:
+        result["easy_connect"] = {"ssh_key_id": easy["id"], "ssh_key_name": easy["name"],
+                                  "host": f"{job_id}.ssh.chutes.ai"}
+    if owner_volume is not None:
+        # Who sent the volume's key: vms run, once it has (else the owner, as the note says).
+        result["volume_key"] = {"volume_id": owner_volume["id"], "sent_by": None}
     if not wait:
         _echo(f"Launched {deployment_id}; vms wait {deployment_id} waits until it runs.")
+        if owner_volume is not None:
+            _echo(f"It waits for volume {owner_volume.get('name')}'s key: vms container unlock {job_id} sends it.")
         return result
     remaining = max(1, int(deadline - _monotonic()))
-    resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key)
+    unlocker = _VolumeUnlocker(profile, job_id, saved["path"], phrase) if owner_volume is not None else None
+    resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, on_waiting=unlocker)
     result.update(phase=resource["phase"], state=resource["state"], server_id=resource.get("server_id"),
-                  ttl=resource.get("ttl"))
+                  ttl=resource.get("ttl"), waiting=resource.get("waiting"))
+    if unlocker is not None and unlocker.outcome is not None:
+        result["volume_key"].update(sent_by="vms run", outcome=unlocker.outcome)
+    if resource.get("easy_connect") and easy is not None:
+        result["easy_connect"].update(resource["easy_connect"])
+    if resource["phase"] != "running":
+        # It waits for its volume's key, which this computer does not hold: the owner sends it
+        # (vms container unlock where the phrase is kept, or over Easy connect).
+        _echo(
+            f"Container {deployment_id} waits for its volume key: send it with vms container unlock {job_id} "
+            "where its phrase is kept" + (", or set it over Easy connect (ssh)." if easy is not None else ".")
+        )
+        return result
     if resource.get("job_id") and resource["job_id"] != job_id:
         raise cli_contract.CliError(
             "verification_failed",
@@ -798,6 +1051,19 @@ def create(
     egress: bool = typer.Option(False, "--egress", help="Allow outbound internet access."),
     root: bool = typer.Option(False, "--root", help="Root inside the container (default: locked down)."),
     volume: Optional[str] = typer.Option(None, "--volume", help="Traditional Cloud: VOLUME_ID[:PATH] (default path /data)."),
+    volume_phrase_file: Optional[str] = typer.Option(
+        None, "--volume-phrase-file",
+        help="A --volume whose key you hold: its recovery phrase, from this file (- for standard input), "
+        "for this launch only (default: the phrase this computer keeps).",
+    ),
+    volume_phrase_fd: Optional[int] = typer.Option(
+        None, "--volume-phrase-fd", help="A --volume whose key you hold: its recovery phrase, from this open file descriptor.",
+    ),
+    easy_connect: Optional[str] = typer.Option(
+        None, "--easy-connect", metavar="SSH_KEY",
+        help="Easy connect with this saved SSH key (its name or id, vms ssh-key list): plain ssh through "
+        "Chutes' SSH gateway, which checks the machine (vms exec --via gateway).",
+    ),
     endpoint: Optional[str] = typer.Option(None, "--endpoint", help="Serve it as an endpoint: owner or isolated."),
     endpoint_port: Optional[int] = typer.Option(None, "--endpoint-port", help="The endpoint's port in the container."),
     route: Optional[List[str]] = typer.Option(None, "--route", help="An endpoint route: PATH or PATH:stream (repeat)."),
@@ -814,7 +1080,8 @@ def create(
     """Run a confidential container: review, save its trust file, launch, wait and verify, in one
     command (alias: vms run). It never asks; its result names the price and the base-image policy
     it accepted. Verification is always on: a container that does not verify exits 10 and is left
-    for you to inspect or remove."""
+    for you to inspect or remove. On a volume whose key you hold it sends the key itself once the
+    machine is verified (the phrase this computer keeps, or --volume-phrase-file)."""
     try:
         site = required_profile(profile)
         result = create_container(
@@ -823,15 +1090,24 @@ def create(
             egress=egress, root=root, volume=volume,
             endpoint=_endpoint(endpoint, endpoint_port, route, caller),
             policy=policy_sha256, wait=wait, timeout=duration(timeout), key=idempotency_key,
-            ttl=ttl, labels=label,
+            ttl=ttl, labels=label, easy_connect=easy_connect,
+            volume_phrase=(volume_phrase_file, volume_phrase_fd),
         )
     except ERRORS as exc:
         cli_contract.fail(exc)
     if result["verified"]:
         typer.echo(f"Running and verified: {result['id']} ({result['name']})")
+    elif result.get("waiting"):
+        typer.echo(f"Launched: {result['id']} ({result['name']}), {result['waiting']['text']}")
     else:
         typer.echo(f"Launched: {result['id']} ({result['name']})")
     typer.echo(f"Trust file: {result['trust_file']}")
+    if result.get("easy_connect"):
+        typer.echo(
+            f"Easy connect: vms exec {result['id']} --via gateway -- COMMAND, or ssh "
+            f"{_inert(result['easy_connect'].get('ssh_user') or ('root' if root else 'chutes'))}@{result['easy_connect']['host']} "
+            "(vms docs containers: the ssh config stanza)"
+        )
     cli_contract.result(**result)
 
 
@@ -839,9 +1115,11 @@ def create(
 
 
 def _line(item: dict) -> str:
+    waits = (item.get("waiting") or {}).get("text")
     return (
         f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  "
         f"{item.get('tee') or '-'}  {item.get('vcpus') or '-'} vCPU"
+        + (f"  {waits}" if waits else "")
     )
 
 
@@ -853,7 +1131,7 @@ def list_containers(
 ):
     """Your containers, newest first (alias: vms ps); running and starting ones unless --all."""
     try:
-        items, notes = listed(required_profile(profile), label)
+        items, notes = listed(required_profile(profile), label, ended=all_)
     except ERRORS as exc:
         cli_contract.fail(exc)
     if not all_:
@@ -1021,7 +1299,8 @@ def rm(
     idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ):
     """Remove containers (alias: vms rm): stop each, then delete its definition. Volumes stay.
-    --label removes every container whose labels match."""
+    --label removes every container whose labels match, including ended ones (a TTL's end stops a
+    container and deletes its machine; its definition stays until it is removed)."""
     try:
         site = required_profile(profile)
         seconds = duration(timeout)
@@ -1029,7 +1308,8 @@ def rm(
         if not container_ids and not label:
             raise cli_contract.InputError("Name the containers to remove, or --label k=v.")
         if label:
-            matched, _notes = listed(site, label)
+            # Ended ones too (a TTL's end): their definitions stay until they are removed.
+            matched, _notes = listed(site, label, ended=True)
             container_ids += [item["id"] for item in matched if item["phase"] != "deleted"]
             if not container_ids:
                 cli_contract.items("container_removed", [])

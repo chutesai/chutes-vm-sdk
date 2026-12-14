@@ -56,6 +56,12 @@ GATEWAY_USER = "gw"
 # Chutes' SSH gateway's host key, as vms.chutes.ai names it (Easy connect, GET /api/compute/easy-connect).
 GATEWAY_KNOWN_HOSTS = "ssh.chutes.ai ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIGOqXn3J0Fg5TA4MZMsDdQh2OqqtImzctEHtYVe1Dylv"
 LOG_DIRECTORY = "/run/chutes-native-logs"
+# --via gateway: the Easy connect states while the gateway's route comes up (Chutes saves the
+# review's trust file, then checks the machine), asked again every few seconds for up to
+# GATEWAY_WAIT_SECONDS (vms exec: its --timeout when given).
+GATEWAY_COMING_UP = frozenset({"saving_trust", "waiting"})
+GATEWAY_POLL_SECONDS = 10
+GATEWAY_WAIT_SECONDS = 300
 # Exit statuses of the remote scripts below.
 REMOTE_MISSING = 3
 REMOTE_FAILED = 4
@@ -435,20 +441,36 @@ def _done_with(target: Target) -> None:
 # --- Easy connect -----------------------------------------------------------------------------------
 
 
-def gateway_target(profile: str, container_id: str) -> dict:
+def gateway_target(profile: str, container_id: str, *, wait: float = 0) -> dict:
     """The Easy connect block of a running container: its host, user and the machine's host keys as
-    Chutes read them."""
-    resource = running_container(profile, container_id)
-    raw = vms_api.request(profile, "GET", f"/containers/{resource['job_id']}", params={"runtime": "job"})
-    block = raw.get("easy_connect") if isinstance(raw, dict) else None
-    if not isinstance(block, dict):
-        raise cli_contract.CliError(
-            "easy_connect_off",
-            f"Container {resource['id']} was not launched with Easy connect: connect with this client "
-            "(without --via gateway).",
-            exit_code=cli_contract.EXIT_CONFLICT,
-        )
-    if block.get("state") != "verified" or not block.get("known_hosts"):
+    Chutes read them. For up to ``wait`` seconds it asks again while Chutes is still saving the
+    review's trust file or checking the machine (``saving_trust``, ``waiting``): the gateway's
+    route comes up a minute or two after the container runs."""
+    deadline = time.monotonic() + max(0.0, wait)
+    told = False
+    while True:
+        resource = running_container(profile, container_id)
+        raw = vms_api.request(profile, "GET", f"/containers/{resource['job_id']}", params={"runtime": "job"})
+        block = raw.get("easy_connect") if isinstance(raw, dict) else None
+        if not isinstance(block, dict):
+            raise cli_contract.CliError(
+                "easy_connect_off",
+                f"Container {resource['id']} was not launched with Easy connect: connect with this client "
+                "(without --via gateway).",
+                exit_code=cli_contract.EXIT_CONFLICT,
+            )
+        ready = block.get("state") == "verified" and block.get("known_hosts")
+        coming = block.get("state") in GATEWAY_COMING_UP or (block.get("state") == "verified" and not ready)
+        if ready or not coming or time.monotonic() + GATEWAY_POLL_SECONDS > deadline:
+            break
+        if not told:
+            _echo(
+                f"Easy connect for container {resource['id']} is {_inert(block.get('state'))}: asking again "
+                f"every {GATEWAY_POLL_SECONDS} s for up to {int(deadline - time.monotonic())} s."
+            )
+            told = True
+        time.sleep(GATEWAY_POLL_SECONDS)
+    if not ready:
         raise cli_contract.CliError(
             "easy_connect_not_ready",
             f"Easy connect for container {resource['id']} is {_inert(block.get('state'))}"
@@ -478,10 +500,11 @@ def gateway_target(profile: str, container_id: str) -> dict:
 
 @contextlib.contextmanager
 def gateway_argv(profile: str, container_id: str, remote: Optional[str], *, identity: Optional[str],
-                 tty: bool, stdin: bool):
+                 tty: bool, stdin: bool, wait: float = GATEWAY_WAIT_SECONDS):
     """The ssh command line through Chutes' SSH gateway (Easy connect), with a known_hosts file of
-    the gateway's key and the machine's keys as Chutes read them, removed afterwards."""
-    found = gateway_target(profile, container_id)
+    the gateway's key and the machine's keys as Chutes read them, removed afterwards; the gateway's
+    route is waited for up to ``wait`` seconds (:func:`gateway_target`)."""
+    found = gateway_target(profile, container_id, wait=wait)
     ssh = vms_tunnel.ssh_path()
     folder = Path(tempfile.mkdtemp(prefix="vms-gateway-"))
     try:
@@ -649,9 +672,14 @@ def exec_command(
         stack = contextlib.ExitStack()
         with stack:
             if via == "gateway":
+                # The wait for the gateway's route counts toward --timeout; the command has the rest.
+                began = time.monotonic()
                 argv, found = stack.enter_context(
-                    gateway_argv(site, container_id, remote, identity=identity, tty=tty, stdin=interactive)
+                    gateway_argv(site, container_id, remote, identity=identity, tty=tty, stdin=interactive,
+                                 wait=GATEWAY_WAIT_SECONDS if seconds is None else seconds)
                 )
+                if seconds is not None:
+                    seconds = max(1, seconds - int(time.monotonic() - began))
                 target, summary = None, {"verified": True, "verified_by": "chutes", "via": "gateway"}
             else:
                 target = connect(site, container_id, identity=identity, fresh=fresh, details=details)

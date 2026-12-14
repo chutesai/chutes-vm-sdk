@@ -1787,28 +1787,18 @@ def instance_ssh(
 
     With --json, --command is needed: its exit status, standard output and error are the result
     object's (an interactive shell has no result)."""
-    userspace = tunnel is True and wg_quick is not True
     helper = None
-    if userspace:
-        # Before anything is sent to the machine: the user-space tunnel and ssh are here. A client
-        # installed without vms-tunnel (the program bundle) keeps the tunnel interface.
-        from chutes.entrypoint import vms_tunnel
+    if tunnel is True and wg_quick is not True:
+        # Before anything is sent to the machine: the user-space tunnel and ssh are here.
+        helper = userspace_tunnel_helper()
+        if helper is not None:
+            from chutes.entrypoint import vms_tunnel
 
-        try:
-            helper = vms_tunnel.helper_path()
-        except cli_contract.CliError as exc:
-            if os.environ.get(vms_tunnel.HELPER_ENV, "").strip():
-                cli_contract.fail(exc)
-            userspace = False
-            err_console.print(
-                "[yellow]vms-tunnel is not installed: the tunnel comes up as an interface with "
-                "wg-quick (root for the tun).[/yellow]"
-            )
-        else:
             try:
                 vms_tunnel.ssh_path()
             except cli_contract.CliError as exc:
                 cli_contract.fail(exc)
+    userspace = helper is not None
     _, _, pinned_ssl_context, _, _ = _require_verifier()
     if job and not instance and not host:
         instance = _lookup_or_exit(_server_id_from_job, job)
@@ -2055,6 +2045,43 @@ def instance_ssh(
                     os.unlink(path)
                 except OSError:
                     pass
+
+
+def userspace_tunnel_helper() -> Optional[str]:
+    """The ``vms-tunnel`` program of the tunnel in user space (no root), or None: a client
+    installed without it (the program bundle) brings the tunnel up as an interface with wg-quick
+    instead, and says so on standard error. A ``CHUTES_VMS_TUNNEL`` that names no executable file
+    stops the command here, before anything is sent to the machine."""
+    from chutes.entrypoint import vms_tunnel
+
+    try:
+        return vms_tunnel.helper_path()
+    except cli_contract.CliError as exc:
+        if os.environ.get(vms_tunnel.HELPER_ENV, "").strip():
+            cli_contract.fail(exc)
+    err_console.print(
+        "[yellow]vms-tunnel is not installed: the tunnel comes up as an interface with "
+        "wg-quick (root for the tun).[/yellow]"
+    )
+    return None
+
+
+def _userspace_files(iface: str) -> tuple:
+    """``chutes connect``'s files of a tunnel in user space for ``iface``: its ``vms-tunnel`` file
+    and the pinned known_hosts."""
+    directory = _wg_conf_dir()
+    return directory / f"{iface}.tunnel.json", directory / f"{iface}.known_hosts"
+
+
+def _remove_userspace_tunnel(iface: str) -> bool:
+    """Remove ``chutes connect``'s user-space tunnel files of ``iface``; whether there was one."""
+    tunnel_file, known_hosts = _userspace_files(iface)
+    if not os.path.lexists(tunnel_file):
+        return False
+    for path in (tunnel_file, known_hosts):
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(path)
+    return True
 
 
 def _wg_genkey() -> tuple[str, str]:
@@ -2485,7 +2512,14 @@ def instance_connect(
         False, help="Tear down a previously-established tunnel and exit."
     ),
     use_sudo: bool = typer.Option(
-        True, "--sudo/--no-sudo", help="Use sudo for wg-quick (root for the tun)."
+        True, "--sudo/--no-sudo", help="Use sudo for wg-quick (--wg-quick; root for the tun)."
+    ),
+    wg_quick: bool = typer.Option(
+        False,
+        "--wg-quick",
+        help="Bring the tunnel up as a network interface with wg-quick (root for the tun), so any "
+        "tool reaches the job's ports, instead of the client's tunnel in user space (vms-tunnel), "
+        "which needs no root and carries ssh.",
     ),
     gcp_identity: Optional[str] = typer.Option(
         None,
@@ -2536,11 +2570,13 @@ def instance_connect(
         "with --overlay ssh --no-key-push.",
     ),
 ):
-    """Attest, then bring up a WireGuard (userspace wireguard-go) tunnel to a confidential instance.
+    """Attest, then open a WireGuard tunnel to a confidential instance, its key read over the
+    attested channel.
 
-    All traffic to the instance then rides the attested tunnel (the instance's WireGuard pubkey is
-    delivered ONLY over the attested channel and pinned), so you use normal tools — `ssh`, `curl` —
-    against the overlay IP with no chutes.ai in the path and no host MITM window.
+    By default the tunnel is the client's own in user space (vms-tunnel: no root, no interface):
+    the printed SSH line reaches the job through it, pinned to the attested host keys. --wg-quick,
+    or a client installed without vms-tunnel, brings it up as a network interface instead (root for
+    the tun), so any tool reaches the job's ports at the overlay address.
 
     With a website --profile and a job SSH listener, it first adds the profile's own SSH key over
     the attested provision channel (as `chutes ssh --profile` does; a job that already holds a key
@@ -2555,13 +2591,23 @@ def instance_connect(
         raise _refused()
 
     if down:
+        removed = _remove_userspace_tunnel(iface)
         if not conf_path.exists():
-            console.print(f"[yellow]no tunnel config at {conf_path}[/]")
-            cli_contract.result("tunnel", None, interface=iface, down=True, was_up=False)
+            if removed:
+                typer.echo(f"Removed the user-space tunnel {iface}.")
+            else:
+                console.print(f"[yellow]no tunnel config at {conf_path}[/]")
+            cli_contract.result("tunnel", None, interface=iface, down=True, was_up=removed)
             raise typer.Exit(code=0)
         rc = _wgquick(conf_path, "down", use_sudo)
         cli_contract.result("tunnel", None, interface=iface, down=rc == 0, was_up=True)
         raise typer.Exit(code=rc)
+
+    # The SSH gateway's connections (--overlay, --refresh, --volume-key-wait) keep the interface.
+    helper = None
+    if wg_quick is not True and overlay is None and refresh is not True and volume_key_wait is not True:
+        helper = userspace_tunnel_helper()
+    userspace = helper is not None
 
     _, _, pinned_ssl_context, _, _ = _require_verifier()
     job_data: Optional[dict] = None
@@ -2735,6 +2781,7 @@ def instance_connect(
             overlay=overlay,
             refresh=refresh,
             **({"status_check": tunnel_check} if tunnel_check is not None else {}),
+            **({"userspace": True} if userspace else {}),
         )
     except PlacementMismatch as exc:
         err_console.print(f"[red]{exc}[/red]")
@@ -2766,10 +2813,21 @@ def instance_connect(
         )
         return
     host_keys = tun["host_keys"] or provisioned_keys
+    tunnel_file = None
+    if userspace:
+        # The connection's vms-tunnel file, kept under the interface's name until --down (a
+        # newer connect replaces it): ssh runs vms-tunnel with it for each connection.
+        tunnel_file, _ = _userspace_files(iface)
+        os.replace(tun["tunnel_file"], tunnel_file)
+        tun = {**tun, "tunnel_file": str(tunnel_file), "persistent": True}
     if connection_details_enabled():
         console.print(
-            f"[bold]WireGuard tunnel up[/bold] (userspace wireguard-go) to the attested endpoint "
-            f"{_console_text(str(server_pub)[:16])}… at "
+            (
+                "[bold]WireGuard tunnel ready in user space[/bold] (vms-tunnel) to the attested endpoint "
+                if userspace
+                else "[bold]WireGuard tunnel up[/bold] (userspace wireguard-go) to the attested endpoint "
+            )
+            + f"{_console_text(str(server_pub)[:16])}… at "
             f"{_console_text(resolved_host)}:{_console_text(tun['listen_port'])}"
         )
 
@@ -2803,7 +2861,20 @@ def instance_connect(
                     )
                     fh.write(f"{hostspec} {k['public_key']}\n")
         # A copy-paste command: every argument shell-quoted. A profile's line names the key it
-        # added (its path only, never key material) so ssh offers no other identity.
+        # added (its path only, never key material) so ssh offers no other identity. Through the
+        # user-space tunnel ssh runs vms-tunnel itself; every machine's overlay address is the
+        # same, so no connection sharing from the user's ssh configuration carries it elsewhere.
+        proxy = []
+        if tunnel_file is not None:
+            from chutes.entrypoint import vms_tunnel
+
+            proxy = [
+                "-o",
+                "ProxyCommand="
+                + vms_tunnel.proxy_command(helper, tunnel_file, overlay_server_ip, overlay_ssh_port),
+                "-o",
+                "ControlPath=none",
+            ]
         ssh_hint = shlex.join(
             [
                 "ssh",
@@ -2814,6 +2885,7 @@ def instance_connect(
                 f"UserKnownHostsFile={kh}",
                 "-o",
                 "StrictHostKeyChecking=yes",
+                *proxy,
                 f"{_default_login_user(statement_inputs)}@{overlay_server_ip}",
             ]
         )
@@ -2822,11 +2894,19 @@ def instance_connect(
         "tunnel",
         str(job) if job else None,
         verified=True,
-        interface=iface,
+        interface=None if userspace else iface,
+        mode="userspace" if userspace else "interface",
+        tunnel_file=str(tunnel_file) if tunnel_file is not None else None,
         overlay_server_ip=overlay_server_ip,
         overlay_client_ip=overlay_client_ip,
         ssh=ssh_hint if host_keys and overlay_ssh_port is not None and provision_refusal is None else None,
         disconnect=f"chutes connect --iface {iface} --down",
+    )
+    # The job's application ports are at the overlay address, which only a tunnel interface
+    # routes: through the tunnel in user space ssh reaches the job, nothing else.
+    ports_note = (
+        "Application ports: reachable at the overlay address through a tunnel interface: "
+        "chutes connect --wg-quick (root)."
     )
     if print_connection_summary(tun, iface):
         if overlay == "ssh":
@@ -2836,6 +2916,9 @@ def instance_connect(
                 "Application ports: not reachable over the SSH-only peer (--overlay ssh); "
                 "connect without --overlay to reach them."
             )
+        elif userspace:
+            if _application_address_lines(job_data, overlay_server_ip):
+                typer.echo(ports_note)
         else:
             for address in _application_address_lines(job_data, overlay_server_ip):
                 typer.echo(_printable(address))
@@ -2845,12 +2928,16 @@ def instance_connect(
         console.print(
             Panel.fit(
                 Text.assemble(
-                    ("Tunnel up.", "bold green"),
+                    (
+                        "Tunnel ready in user space (vms-tunnel: no root)." if userspace else "Tunnel up.",
+                        "bold green",
+                    ),
                     "\nOverlay instance IP: ",
                     (_printable(overlay_server_ip), "bold"),
                     f"   (your IP: {_printable(overlay_client_ip)})\n",
-                    "Use normal tools over the attested tunnel, e.g.:\n  ",
+                    "SSH through the tunnel:\n  " if userspace else "Use normal tools over the attested tunnel, e.g.:\n  ",
                     _printable(ssh_hint),
+                    f"\n{ports_note}" if userspace and _application_address_lines(job_data, overlay_server_ip) else "",
                     f"\nDisconnect with:  chutes connect --iface {_printable(iface)} --down",
                 ),
                 border_style="green",

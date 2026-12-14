@@ -100,6 +100,8 @@ def connection(monkeypatch, tmp_path):
         )
 
     monkeypatch.setattr(c, "_establish_wg_tunnel", tunnel)
+    # The tunnel interface (wg-quick): the stand-in tunnel above writes no vms-tunnel file.
+    monkeypatch.setattr(c, "userspace_tunnel_helper", lambda: None)
     monkeypatch.setattr(c, "_fetch_owner_secrets", lambda *args: None)
     return calls, result, target
 
@@ -304,6 +306,8 @@ def test_profile_summary_prints_served_values_inert(monkeypatch, connection):
         )
 
     monkeypatch.setattr(c, "_establish_wg_tunnel", tunnel)
+    # The tunnel interface (wg-quick): the stand-in tunnel above writes no vms-tunnel file.
+    monkeypatch.setattr(c, "userspace_tunnel_helper", lambda: None)
     app = typer.Typer()
     app.command()(c.instance_connect)
     outcome = CliRunner().invoke(app, ["--job", "job1", "--profile", "vms"])
@@ -695,6 +699,8 @@ def unchecked(monkeypatch, tmp_path):
         }
 
     monkeypatch.setattr(c, "_establish_wg_tunnel", tunnel)
+    # The tunnel interface (wg-quick): the stand-in tunnel above writes no vms-tunnel file.
+    monkeypatch.setattr(c, "userspace_tunnel_helper", lambda: None)
     monkeypatch.setattr(c, "_fetch_owner_secrets", lambda *args: None)
 
     async def evaluate(evidence, context, *, now):

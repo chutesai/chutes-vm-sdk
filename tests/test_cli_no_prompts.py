@@ -88,6 +88,22 @@ def test_yes_or_its_environment_variable_skips_the_confirmation(website, no_term
     assert json.loads(outcome.stdout)["kind"] == "volume"
 
 
+def test_volume_delete_takes_the_volumes_name(website, no_terminal):
+    def answer(operation, body):
+        if operation == "volumes/list":
+            return FakeResponse(200, {"enabled": True, "reason": None,
+                                      "items": [_volume("available"), {**_volume("available"), "id": str(uuid.uuid4()), "name": "data-2"}]})
+        assert operation == "volumes/delete" and body == {"volume_id": VOLUME_ID}
+        return FakeResponse(200, _volume())
+
+    website["answer"] = answer
+    outcome = _run("volume", "delete", "data-1", "--yes", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert website["requests"] == ["volumes/list", "volumes/delete"]
+    missing = _run("volume", "delete", "data-9", "--yes", "--profile", "vms", "--json")
+    assert missing.exit_code == cli_contract.EXIT_NOT_FOUND and _error(missing)["code"] == "volume_not_found"
+
+
 def test_a_terminal_still_asks(website):
     website["answer"] = lambda operation, body: FakeResponse(200, _volume("available"))
     outcome = _run("volume", "delete", VOLUME_ID, "--profile", "vms", input="other\n")

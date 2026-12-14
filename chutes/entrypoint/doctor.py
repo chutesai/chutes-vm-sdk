@@ -30,15 +30,15 @@ PLATFORMS = {
 }
 MIN_GLIBC = (2, 34)
 SUPPORTED = "The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm64."
-# A tunnel interface (chutes connect, chutes vm connect, chutes ssh --wg-quick): wg-quick with the
-# userspace wireguard-go and ip; sudo unless --no-sudo. exec, cp, logs and ssh need only ssh and
-# the client's own vms-tunnel (check_tunnel).
+# A tunnel interface (--wg-quick on chutes connect, chutes vm connect and chutes ssh, or a client
+# without vms-tunnel): wg-quick with the userspace wireguard-go and ip; sudo unless --no-sudo.
+# Everything else needs only ssh and the client's own vms-tunnel (check_tunnel).
 TUNNEL_TOOLS = ("wg", "wg-quick", "wireguard-go", "ip")
 TUNNEL_FIX = (
-    "Only chutes connect (a tunnel interface, as root) needs them (Debian and Ubuntu: apt-get "
+    "Only a tunnel interface (--wg-quick, as root) needs them (Debian and Ubuntu: apt-get "
     "install wireguard-tools wireguard-go iproute2)."
 )
-SSH_FIX = "exec, cp, logs and ssh run OpenSSH's ssh (Debian and Ubuntu: apt-get install openssh-client)."
+SSH_FIX = "exec, cp, logs, ssh and connect run OpenSSH's ssh (Debian and Ubuntu: apt-get install openssh-client)."
 HEALTH_PATH = "/api/health"
 HEALTH_TIMEOUT = (5, 10)
 
@@ -148,7 +148,7 @@ def check_tunnel_tools(which=None) -> list:
     if which("sudo") is None and os.geteuid() != 0:
         checks.append(_check(
             "sudo", "warn", "sudo is not installed",
-            "chutes connect runs wg-quick through sudo (or pass --no-sudo as root).",
+            "--wg-quick runs wg-quick through sudo (or pass --no-sudo as root).",
         ))
     return checks
 

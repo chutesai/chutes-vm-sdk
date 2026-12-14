@@ -47,6 +47,21 @@ def _vms_cli_contract_defaults(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _isolate_tunnel_directory(monkeypatch, tmp_path):
+    """No test writes the developer's tunnel directory (~/.config/chutes/wg): its files go under
+    the test's own directory (a test of the directory sets its own)."""
+    from chutes.entrypoint import confidential
+
+    directory = tmp_path / "wg-dir"
+
+    def conf_dir():
+        directory.mkdir(mode=0o700, exist_ok=True)
+        return directory
+
+    monkeypatch.setattr(confidential, "_wg_conf_dir", conf_dir)
+
+
+@pytest.fixture(autouse=True)
 def _vms_tunnel_stand_in(monkeypatch, tmp_path, tmp_path_factory):
     """A stand-in for the client's vms-tunnel program (CHUTES_VMS_TUNNEL), so a command that
     checks for it before connecting finds one, and a session directory of the test's own

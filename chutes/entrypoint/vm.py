@@ -590,6 +590,7 @@ def _owner_vm_dispatch(function):
                 yes=arguments.get("yes") is True,
                 passphrase=(passphrase_file, passphrase_fd),
                 identity=arguments.get("identity") if isinstance(arguments.get("identity"), (str, Path)) else None,
+                wg_quick=arguments.get("wg_quick") is True,
             )
         if (arguments.get("command") or arguments.get("tunnel_only") is True
                 or arguments.get("accept_reinitialise") is True or volume_flags[0] is True
@@ -634,7 +635,14 @@ def connect(vm_id: str, manifest: Optional[Path] = typer.Option(None),
             passphrase_fd: Optional[int] = typer.Option(
                 None, "--passphrase-fd", help="Owner VM, --backup-dir: " + PASSPHRASE_FD_HELP),
             identity: Optional[Path] = typer.Option(
-                None, "--identity", "-i", help="Owner VM: root's SSH private key (default: your ssh keys).")):
+                None, "--identity", "-i", help="Owner VM: root's SSH private key (default: your ssh keys)."),
+            wg_quick: bool = typer.Option(
+                False, "--wg-quick",
+                help="Owner VM: bring the tunnel up as a network interface with wg-quick (root for the "
+                "tun) instead of the client's tunnel in user space (vms-tunnel), which needs no root.")):
+    """Owner VM: unlock it if it waits locked, then SSH as root through the client's tunnel in user
+    space (no root), pinned to the host key its boot stage reported; --wg-quick (root) brings the
+    tunnel up as an interface instead. Other VMs: verify, then bring the tunnel up (wg-quick)."""
     from chutes.entrypoint import confidential as c
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     tunnel = c._establish_wg_tunnel(target["host"], target["provision_port"], target["token"],
@@ -994,16 +1002,45 @@ def _guided_after_unlock(backups, outcome, options):
         typer.echo(owner_vm.GUIDED_SUPERSEDED)
 
 
+def _default_root_identity(state) -> Optional[str]:
+    """This computer's profile key when the VM's owner state names it as root's key (vms vm create
+    gives a VM that key unless told another): ssh then offers it alone. None when root's key is
+    another, or the profile has no key (none is made here)."""
+    from chutes.entrypoint import website_auth
+
+    profile = state.get("profile")
+    if not isinstance(profile, str):
+        return None
+    try:
+        if not website_auth._profile_path(profile).with_suffix(".ssh-ed25519").exists():
+            return None
+        public, private = website_auth.profile_ssh_identity(profile)
+    except (OSError, ValueError):
+        return None
+    keys = {" ".join(str(line).split()[:2]) for line in state["ssh"]["authorized_keys"]["root"]}
+    return private if " ".join(public.split()[:2]) in keys else None
+
+
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,
-                   profile=None, backup_dir=None, yes=False, passphrase=(None, None), identity=None):
+                   profile=None, backup_dir=None, yes=False, passphrase=(None, None), identity=None,
+                   wg_quick=False):
     from chutes.entrypoint import owner_vm, owner_vm_state
 
     if cli_contract.json_mode() and not command and not tunnel_only:
         raise typer.BadParameter("--json runs one command (-- COMMAND) or --tunnel-only, not a shell")
     _confirm_reinitialise(accept_reinitialise, yes)
+    # The tunnel in user space (vms-tunnel: no root), unless --wg-quick or a client installed
+    # without it; decided before anything is sent to the VM.
+    helper = None
+    if not wg_quick:
+        from chutes.entrypoint import confidential as c
+
+        helper = c.userspace_tunnel_helper()
     with _owner_errors():
         options = _volume_options(*(volume_flags or (False, None, None, None)), yes=yes)
         state = _owner_state(vm_id, profile)
+        if identity is None:
+            identity = _default_root_identity(state)
         backups = _guided_backups(backup_dir, passphrase)
         # With -- COMMAND, standard output is the command's: the client's own lines go to stderr.
         status_err = bool(command)
@@ -1023,13 +1060,35 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
             _guided_after_unlock(backups, outcome, options)
         _backup_current_or_refuse(outcome.state, after_unlock=True)
         _volumes_current_or_refuse(outcome, options)
-        owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
         overlay = outcome.state['boot']['overlay_server_ip']
-        status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
-        fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "overlay_server_ip": overlay}
+        tunnel_file = None
+        if helper is not None:
+            tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
+            status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
+            fields = {"outcome": outcome.kind, "interface": None, "mode": "userspace",
+                      "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
+        else:
+            owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
+            status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
+            fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "mode": "interface",
+                      "overlay_server_ip": overlay}
         if tunnel_only:
-            typer.echo(f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}")
-            cli_contract.result("vm_session", outcome.state["vm_id"], **fields)
+            if tunnel_file is not None:
+                from chutes.entrypoint import vms_tunnel
+
+                _, known_hosts = owner_vm.userspace_tunnel_paths(outcome.state["vm_id"], tunnel_file.parent)
+                line = shlex.join([
+                    "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
+                    "-o", "StrictHostKeyChecking=yes", "-o",
+                    "ProxyCommand=" + vms_tunnel.proxy_command(helper, tunnel_file, overlay, owner_vm.SSH_PORT),
+                    "-o", "ControlPath=none",
+                    *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),
+                    f"root@{overlay}",
+                ])
+            else:
+                line = f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}"
+            typer.echo(line)
+            cli_contract.result("vm_session", outcome.state["vm_id"], **fields, ssh=line)
             return
         captured: dict = {}
         # The command runs at most once: only the wait for the VM's sshd is retried.
@@ -1038,6 +1097,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
             **({"identity": str(identity)} if identity is not None else {}),
             notice=lambda text: typer.echo(text, err=True),
             **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
+            **({"tunnel": tunnel_file} if tunnel_file is not None else {}),
         )
         cli_contract.result("vm_session", outcome.state["vm_id"], **fields, exit_code=code, **captured)
     raise typer.Exit(code)
@@ -1206,7 +1266,9 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
         for path in removed:
             typer.echo(f"  {path}")
         typer.echo(owner_vm.backup_reminder(state))
-        typer.echo(f"If its tunnel is still up, remove it with: sudo ip link delete {owner_vm.WG_IFACE}")
+        if owner_vm.wireguard_config_path() in removed:
+            # Its tunnel interface (--wg-quick); the tunnel in user space ends with each ssh.
+            typer.echo(f"If its tunnel is still up, remove it with: sudo ip link delete {owner_vm.WG_IFACE}")
 
 
 def _backup_status_lines(state):

@@ -366,12 +366,31 @@ def detach(
     _echo(_attach_hint(volume))
 
 
+def _volume_id(profile: str, value: str) -> str:
+    """A volume's id as given, or the id of the account's one volume of that name."""
+    from chutes.entrypoint import volume_keys
+
+    try:
+        return broker.canonical_id(value, "volume")
+    except VolumeRefusal:
+        pass
+    try:
+        return volume_keys.find(profile, value)["id"]
+    except VolumeRefusal as exc:
+        if str(exc).startswith("You have no volume named"):
+            raise cli_contract.CliError(
+                "volume_not_found", str(exc), exit_code=cli_contract.EXIT_NOT_FOUND,
+                hint="vms volume list names your volumes.",
+            ) from None
+        raise
+
+
 @volume_app.command(
     "delete",
     help="Delete a volume that is not attached: its key and its disk are erased. This cannot be undone.",
 )
 def delete(
-    volume_id: str = typer.Argument(..., help="The volume id."),
+    volume_id: str = typer.Argument(..., metavar="VOLUME", help="The volume's id or name."),
     profile: Optional[str] = _profile_option(),
     yes: bool = typer.Option(
         False, "--yes", help="Do not ask for the volume's name (needed without a terminal)."
@@ -381,8 +400,11 @@ def delete(
     undone."""
     try:
         profile = _site(profile)
-        if not cli_contract.assume_yes(yes):
+        confirmed = cli_contract.assume_yes(yes)
+        if not confirmed:
             cli_contract.require_confirmation("Deleting a volume")
+        volume_id = _volume_id(profile, volume_id)
+        if not confirmed:
             current = broker.get(profile, volume_id)
             typed = typer.prompt(
                 f"Type the volume's name ({current['name']}) to delete it and erase its data"
@@ -390,7 +412,7 @@ def delete(
             if typed != current["name"]:
                 raise VolumeRefusal("The name does not match; nothing was deleted.")
         volume = broker.delete(profile, volume_id)
-    except (VolumeRefusal, ValueError, OSError) as exc:
+    except (VolumeRefusal, ValueError, OSError, cli_contract.CliError) as exc:
         _refuse(exc)
     _volume_result(profile, volume)
     for line in _lines(profile, volume):

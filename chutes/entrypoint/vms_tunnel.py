@@ -76,7 +76,8 @@ def helper_path() -> str:
             raise unavailable(f"{HELPER_ENV} is not the absolute path of an executable file.")
         return str(path)
     executable = Path(sys.executable).resolve()
-    candidates = [executable.parent / HELPER]
+    # A virtual environment's bin/ (its python is a link to the interpreter it was made from).
+    candidates = [Path(sys.executable).absolute().parent / HELPER, executable.parent / HELPER]
     if len(executable.parents) > 2:
         # The archive: <root>/python/bin/python3.12 beside <root>/bin/vms-tunnel.
         candidates.insert(0, executable.parents[2] / "bin" / HELPER)

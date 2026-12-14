@@ -3,12 +3,14 @@ job's SSH listener, as `chutes ssh --profile` does, and its SSH line names that 
 never key material). End to end with the website, the hardware verifier and the guest stubbed."""
 
 import json
+import os
 import shlex
 
 import httpx
 import pytest
 
 from chutes.entrypoint import confidential as c
+from chutes.entrypoint import vms_tunnel
 from chutes.entrypoint import runtime_statement_check as check
 from runtime_statement_support import (  # noqa: F401 - attest_fixture registers "attest"
     JOB_A,
@@ -107,9 +109,12 @@ def test_connect_adds_the_profile_key_and_the_ssh_line_names_it(site, tmp_path, 
     assert site.requests[:4] == [STATUS, PUSH, STATUS, PEER]
     known_hosts = tmp_path / "chutes0.known_hosts"
     assert known_hosts.read_text() == "[10.66.0.1]:2202 ssh-ed25519 AAAAPinned\n"
+    # Through the client's tunnel in user space: ssh runs vms-tunnel with the connection's file.
+    proxy = vms_tunnel.proxy_command(os.environ[vms_tunnel.HELPER_ENV], tmp_path / "chutes0.tunnel.json", "10.66.0.1", 2202)
     assert shlex.split(_ssh_line(outcome)) == [
         "ssh", "-i", key_path, "-o", "IdentitiesOnly=yes", "-p", "2202",
         "-o", f"UserKnownHostsFile={known_hosts}", "-o", "StrictHostKeyChecking=yes",
+        "-o", f"ProxyCommand={proxy}", "-o", "ControlPath=none",
         f"{login}@10.66.0.1",
     ]
     assert (check.ROOT_LINE in outcome.output.splitlines()) is (login == "root")

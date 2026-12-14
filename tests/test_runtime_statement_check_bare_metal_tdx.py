@@ -351,10 +351,12 @@ def _golden(site):
             f"Workload: job {JOB_P1}",
             "Environment: vms",
             "Trust policy: Your trust file saved at review",
-            "Tunnel: chutes0 → 10.66.0.1",
+            "Tunnel: in user space → 10.66.0.1",
             "Disconnect: chutes connect --iface chutes0 --down",
             "Use --details to show verification checks and measurements.",
-            "Application (TCP): 10.66.0.1:8003",
+            # The job's port 8003 is at the overlay address, which only the tunnel interface routes.
+            "Application ports: reachable at the overlay address through a tunnel interface: "
+            "chutes connect --wg-quick (root).",
         ]
     )
 

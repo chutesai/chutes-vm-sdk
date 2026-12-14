@@ -341,6 +341,7 @@ def test_connect_refuses_before_the_tunnel_for_a_volume_pinned_in_the_session(wo
 
     monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **kwargs: tunnels.append(args))
+    monkeypatch.setattr(ovm, "userspace_tunnel", lambda *args, **kwargs: tunnels.append(args) or tmp_path / "t.json")
     monkeypatch.setattr(vm, "_backup_current_or_refuse", lambda state, after_unlock: None)
     outcome = run("vm", "connect", VM_ID)
     assert outcome.exit_code == 1 and "key_backup_stale" in outcome.output and tunnels == []

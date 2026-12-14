@@ -795,15 +795,52 @@ def test_exec_via_gateway(world, monkeypatch):
     assert document["verified_by"] == "chutes" and document["via"] == "gateway"
 
 
+@pytest.fixture
+def clock(monkeypatch):
+    """The gateway wait's clock: each sleep moves it on, at once."""
+    now, sleeps = {"t": 1000.0}, []
+    monkeypatch.setattr(vms_access.time, "monotonic", lambda: now["t"])
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        now["t"] += seconds
+
+    monkeypatch.setattr(vms_access.time, "sleep", sleep)
+    return sleeps
+
+
 @pytest.mark.parametrize(
-    "block, code",
-    [(None, "easy_connect_off"), ({"state": "waiting", "host": "x", "known_hosts": []}, "easy_connect_not_ready")],
+    "block, code, waited",
+    [(None, "easy_connect_off", 0), ({"state": "failed", "host": "x", "known_hosts": []}, "easy_connect_not_ready", 0),
+     ({"state": "waiting", "host": "x", "known_hosts": []}, "easy_connect_not_ready", 300)],
 )
-def test_gateway_needs_a_verified_easy_connect(world, monkeypatch, block, code):
+def test_gateway_needs_a_verified_easy_connect(world, monkeypatch, clock, block, code, waited):
+    """A state that does not come up by itself is refused at once; one still coming up is asked
+    again for up to GATEWAY_WAIT_SECONDS without --timeout."""
     _easy(world, monkeypatch, block)
     outcome = _invoke("exec", "--json", "--via", "gateway", CONTAINER, "--", "id")
     assert outcome.exit_code == 125 and _error(outcome)["code"] == code
-    assert world.ran == []
+    assert world.ran == [] and sum(clock) == waited
+
+
+def test_exec_via_gateway_waits_while_the_route_comes_up(world, monkeypatch, clock):
+    host = f"{JOB}.ssh.chutes.ai"
+    blocks = [{"state": "saving_trust", "host": host, "known_hosts": []},
+              {"state": "waiting", "host": host, "known_hosts": []},
+              {"state": "verified", "host": host, "ssh_user": "root", "known_hosts": [f"{host} {HOST_KEY}"]}]
+    monkeypatch.setattr(vms_api, "request", lambda profile, method, path, **kwargs: {"id": JOB, "easy_connect": blocks.pop(0)})
+    outcome = _invoke("exec", "--json", "--via", "gateway", CONTAINER, "--", "id")
+    assert outcome.exit_code == 0, outcome.output
+    assert clock == [vms_access.GATEWAY_POLL_SECONDS] * 2 and len(world.ran) == 1
+    assert "is saving_trust: asking again" in outcome.stderr
+    assert json.loads(outcome.stdout)["via"] == "gateway"
+
+
+def test_exec_via_gateway_waits_no_longer_than_its_timeout(world, monkeypatch, clock):
+    _easy(world, monkeypatch, {"state": "saving_trust", "host": "x", "known_hosts": []})
+    outcome = _invoke("exec", "--json", "--via", "gateway", "--timeout", "35", CONTAINER, "--", "id")
+    assert outcome.exit_code == 125 and _error(outcome)["code"] == "easy_connect_not_ready"
+    assert sum(clock) == 30 and world.ran == []
 
 
 def test_gateway_refuses_another_host(world, monkeypatch):

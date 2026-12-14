@@ -380,8 +380,11 @@ def test_run_on_traditional_cloud_accepts_the_cheapest_offers_policy(api, monkey
 
 
 def test_run_with_a_volume_signs_its_approval_at_the_save(api, monkeypatch, tmp_path):
+    from chutes.entrypoint import volume_broker as broker
+
     saved = Saved(monkeypatch, tmp_path, policy=POLICY)
     volume = str(uuid.uuid4())
+    monkeypatch.setattr(broker, "get", lambda profile, volume_id: _volume_view(custody="chutes_escrow"))
     outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud", "--egress",
                   "--volume", volume, "--json")
     assert outcome.exit_code == 0, outcome.output
@@ -801,3 +804,237 @@ def test_every_route_the_client_names_is_in_the_document():
         # An action names one of the document's literal paths (disable, enable) or its {action}.
         concrete = "/api/v1" + regex.sub(r"\{[^}]+\}", "x", path.replace("{action}", "disable"))
         assert any(pattern.match(concrete) for _, _, pattern, _, _ in OPERATIONS), path
+
+
+# --- an owner-held volume: vms run sends its key ------------------------------------------------------
+
+VOLUME = "6dbfaccc-0d2b-4b8f-9c9d-5e0d1c2b3a4f"
+
+
+def _phrase():
+    from chutes.entrypoint import owner_phrase, volume_keys
+
+    _entropy, words = owner_phrase.generate()
+    phrase = " ".join(words)
+    return phrase, volume_keys.phrase_check(VOLUME, phrase)[1]
+
+
+def _volume_view(custody="owner", key_check=None):
+    from chutes.entrypoint import volume_broker as broker
+
+    view = {"id": VOLUME, "name": "data-1", "location": "gcp", "zone": "us-central1-a", "size_gb": 20,
+            "state": "available", "created_at": "2026-12-14T00:00:00Z", "attached": None, "actions": ["delete"],
+            "custody": custody, "key_set": key_check is not None, "key_check": key_check}
+    return broker.validate_volume(view, "get")
+
+
+class WaitingVolume:
+    """The launched Traditional Cloud container waits for its volume key (``job.volume_key``) until
+    ``unlock`` is called: the site lists the wait (``volumes/awaiting``), and the machine starts once
+    the key is in."""
+
+    def __init__(self, api, monkeypatch, view):
+        from chutes.entrypoint import volume_broker as broker
+        from chutes.entrypoint import volume_unlock
+
+        self.api, self.sent = api, []
+        api.reads_until_running = 10_000
+        monkeypatch.setattr(broker, "get", lambda profile, volume_id: view)
+        launch = api.op_container_launch
+
+        def launched(*args):
+            answer = launch(*args)
+            for item in api.gcp.values():
+                item["job"].setdefault("volume_key", {"state": "awaiting", "since": "2026-12-14T09:00:00Z",
+                                                      "deadline": None, "ssh": False, "key_set": True})
+            return answer
+
+        monkeypatch.setattr(api, "op_container_launch", launched)
+
+        def awaiting(profile):
+            return [{"workload_id": item["job"]["id"], "runtime": "job", "name": None, "volume_id": VOLUME,
+                     "volume_name": "data-1", "key_set": True, "deadline": None, "ssh": False}
+                    for item in api.gcp.values() if item["job"].get("volume_key")], 0
+
+        def unlock(profile, item, *, trust_file=None, phrase=None, **kwargs):
+            self.sent.append((item["workload_id"], trust_file, phrase))
+            for entry in api.gcp.values():
+                entry["job"].pop("volume_key", None)
+            api.reads_until_running = 0
+            return "delivered"
+
+        monkeypatch.setattr(broker, "awaiting", awaiting)
+        monkeypatch.setattr(volume_unlock, "unlock", unlock)
+
+
+def _run_on_volume(*extra):
+    return run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud", "--egress",
+               "--volume", VOLUME, *extra, "--json")
+
+
+def test_run_on_an_owner_held_volume_sends_the_kept_phrase_then_verifies(api, monkeypatch, tmp_path):
+    from chutes.entrypoint import volume_keys
+
+    saved = Saved(monkeypatch, tmp_path, policy=POLICY)
+    phrase, check = _phrase()
+    volume_keys.store("vms", VOLUME, phrase)
+    waiting = WaitingVolume(api, monkeypatch, _volume_view(key_check=check))
+    outcome = _run_on_volume()
+    assert outcome.exit_code == 0, outcome.output
+    result = document(outcome)
+    assert result["verified"] is True and result["phase"] == "running" and result["waiting"] is None
+    assert waiting.sent == [(result["job_id"], result["trust_file"], phrase)]
+    assert result["volume_key"] == {"volume_id": VOLUME, "sent_by": "vms run", "outcome": "delivered"}
+    assert saved.verifications == [(result["job_id"], result["trust_file"])]
+    assert "waiting for volume key" in outcome.stderr and phrase not in outcome.output
+
+
+def test_run_takes_the_phrase_from_a_file_for_this_launch_only(api, monkeypatch, tmp_path):
+    from chutes.entrypoint import volume_keys
+
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    phrase, check = _phrase()
+    waiting = WaitingVolume(api, monkeypatch, _volume_view(key_check=check))
+    source = tmp_path / "phrase.txt"
+    source.write_text(phrase + "\n")
+    outcome = _run_on_volume("--volume-phrase-file", str(source))
+    assert outcome.exit_code == 0, outcome.output
+    assert [sent[2] for sent in waiting.sent] == [phrase]
+    assert volume_keys.load("vms", VOLUME) is None
+
+
+@pytest.mark.parametrize(
+    "case, exit_code, code",
+    [("not-held", 2, "volume_key_not_held"), ("wrong-file", 2, "volume_phrase_mismatch"),
+     ("unset", 6, "volume_key_unset"), ("chutes-managed", 2, "usage_error")],
+)
+def test_a_volume_launch_vms_run_cannot_unlock_sends_nothing(api, monkeypatch, tmp_path, case, exit_code, code):
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    phrase, check = _phrase()
+    other, _ = _phrase()
+    view = {"unset": _volume_view(), "chutes-managed": _volume_view(custody="chutes_escrow")}.get(
+        case, _volume_view(key_check=check)
+    )
+    WaitingVolume(api, monkeypatch, view)
+    extra = []
+    if case in ("wrong-file", "chutes-managed"):
+        source = tmp_path / "phrase.txt"
+        source.write_text(other if case == "wrong-file" else phrase)
+        extra = ["--volume-phrase-file", str(source)]
+    outcome = _run_on_volume(*extra)
+    assert outcome.exit_code == exit_code, outcome.output
+    assert error(outcome)["code"] == code
+    assert not any(path.endswith("/reviews") for _, path in api.calls())
+
+
+def test_run_no_wait_on_a_volume_without_its_phrase_here_launches_and_names_the_unlock(api, monkeypatch, tmp_path):
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    _phrase_text, check = _phrase()
+    waiting = WaitingVolume(api, monkeypatch, _volume_view(key_check=check))
+    outcome = _run_on_volume("--no-wait")
+    assert outcome.exit_code == 0, outcome.output
+    result = document(outcome)
+    assert result["volume_key"] == {"volume_id": VOLUME, "sent_by": None} and waiting.sent == []
+    assert f"vms container unlock {result['job_id']}" in outcome.stderr
+
+
+def test_get_ps_and_json_say_a_container_waits_for_its_volume_key(api, monkeypatch, tmp_path):
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    _phrase_text, check = _phrase()
+    WaitingVolume(api, monkeypatch, _volume_view(key_check=check))
+    launched = document(_run_on_volume("--no-wait"))
+    got = run("get", launched["id"], "--profile", "vms", "--json")
+    waits = document(got)["waiting"]
+    assert waits["for"] == "volume_key" and waits["text"] == "waiting for volume key"
+    assert waits["since"] == "2026-12-14T09:00:00Z" and document(got)["phase"] == "starting"
+    text = run("get", launched["id"], "--profile", "vms")
+    assert text.stdout.splitlines()[0].endswith("waiting for volume key")
+    listing = document(run("ps", "--profile", "vms", "--json"))
+    assert listing["items"][0]["waiting"]["for"] == "volume_key"
+    assert "waiting for volume key" in run("ps", "--profile", "vms").stdout
+
+
+def test_the_waiting_view_names_an_approval_and_an_image_key_and_nothing_once_running():
+    approval = {"id": "a", "state": "running", "connect": None,
+                "job": {"id": "j", "volume_key": {"state": "awaiting_approval",
+                                                  "approval_command": "chutes volume approve data-1 --image sha256:x"}}}
+    view = vms_containers.view(approval, "gcp")
+    assert view["waiting"]["for"] == "volume_approval" and view["waiting"]["command"].startswith("chutes volume approve")
+    image = {"id": "b", "state": "pending", "image_key": {"state": "awaiting", "since": 1.0, "deadline": 2.0}}
+    assert vms_containers.view(image, "job")["waiting"]["text"] == "waiting for image key"
+    running = {"id": "b", "state": "running", "image_key": {"state": "awaiting"}}
+    assert vms_containers.view(running, "job")["waiting"] is None
+    applied = {"id": "a", "state": "running", "connect": None, "job": {"id": "j", "volume_key": {"state": "applied"}}}
+    assert vms_containers.view(applied, "gcp")["waiting"] is None
+
+
+# --- Easy connect from vms run ------------------------------------------------------------------------
+
+
+def test_run_easy_connect_names_the_saved_key_and_waits_for_chutes_trust_file(api, monkeypatch, tmp_path):
+    Saved(monkeypatch, tmp_path)
+    key = {"id": str(uuid.uuid4()), "name": "laptop", "public_key": "ssh-ed25519 AAAA laptop",
+           "fingerprint": "SHA256:test", "algorithm": "ssh-ed25519", "created_at": 1.0}
+    api.ssh_keys.append(key)
+    for _ in range(2):
+        api.answers.append(("POST", "/api/v1/containers/reviews/{review_id}/launch",
+                            Refusal(409, "trust_file_not_saved", "Chutes hasn't saved this review's trust file yet.")))
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--easy-connect", "laptop", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    result = document(outcome)
+    (body,) = api.bodies("/api/v1/containers/reviews")
+    assert body["easy_connect_ssh_key_id"] == key["id"]
+    launches = api.headers("/api/v1/containers/reviews/{review_id}/launch")
+    assert len(launches) == 3 and {headers["Idempotency-Key"] for headers in launches} == {result["review_id"]}
+    assert result["easy_connect"]["ssh_key_name"] == "laptop"
+    assert result["easy_connect"]["host"] == f"{result['job_id']}.ssh.chutes.ai"
+    assert "Waiting for Chutes to save the review's trust file" in outcome.stderr
+    by_id = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--easy-connect", key["id"], "--json")
+    assert by_id.exit_code == 0, by_id.output
+
+
+def test_run_easy_connect_with_an_unknown_key_reviews_nothing(api, monkeypatch, tmp_path):
+    Saved(monkeypatch, tmp_path)
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--easy-connect", "nope", "--json")
+    assert outcome.exit_code == 5 and error(outcome)["code"] == "ssh_key_not_found"
+    assert not any(path.endswith("/reviews") for _, path in api.calls())
+
+
+def test_a_launch_refusal_other_than_the_gateways_save_is_not_sent_again(api, monkeypatch, tmp_path):
+    Saved(monkeypatch, tmp_path)
+    api.ssh_keys.append({"id": str(uuid.uuid4()), "name": "laptop", "public_key": "ssh-ed25519 AAAA",
+                         "fingerprint": "SHA256:test", "algorithm": "ssh-ed25519", "created_at": 1.0})
+    api.answers.append(("POST", "/api/v1/containers/reviews/{review_id}/launch",
+                        Refusal(409, "trust_file_not_saved", "Not saved yet.")))
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--json")
+    assert outcome.exit_code == 6 and error(outcome)["code"] == "trust_file_not_saved"
+    assert len(api.headers("/api/v1/containers/reviews/{review_id}/launch")) == 1
+
+
+# --- containers a TTL ended ------------------------------------------------------------------------------
+
+
+def test_rm_and_ps_all_label_include_containers_that_ended(api, monkeypatch, tmp_path):
+    """The site's label filter leaves out ended containers, which stay listed (with their labels)
+    until removed: a TTL's end stops the machine and keeps the definition."""
+    api.document = with_launch_options(api.document)
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    ended = document(run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud",
+                         "--label", "run=123", "--json"))
+    live = document(run("container", "create", "ubuntu-24.04", "--profile", "vms", "--label", "run=123", "--json"))
+    api.gcp[ended["id"]].update(state="retired", desired_state="stopped", end_reason="ttl", connect=None, actions=[])
+    filtered = api.op_gcp_containers
+
+    def site_filter(args, params, body, headers):
+        status, answer = filtered(args, params, body, headers)
+        if params.get("label"):
+            answer["items"] = [item for item in answer["items"] if item["state"] not in ("retired", "cancelled", "refused")]
+        return status, answer
+
+    monkeypatch.setattr(api, "op_gcp_containers", site_filter)
+    assert [item["id"] for item in document(run("ps", "--label", "run=123", "--profile", "vms", "--json"))["items"]] == [live["id"]]
+    every = document(run("ps", "--all", "--label", "run=123", "--profile", "vms", "--json"))["items"]
+    assert {item["id"]: item["phase"] for item in every} == {live["id"]: "running", ended["id"]: "stopped"}
+    removed = document(run("rm", "--label", "run=123", "--yes", "--profile", "vms", "--json"))
+    assert {item["id"] for item in removed["items"]} == {live["id"], ended["id"]}
+    assert all(item["removed"] for item in removed["items"])

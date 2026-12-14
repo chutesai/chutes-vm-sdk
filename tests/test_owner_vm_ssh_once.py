@@ -234,3 +234,61 @@ def test_nothing_listening_does_not_answer():
     with socket.create_server(("127.0.0.1", 0)) as probe:
         port = probe.getsockname()[1]
     assert ovm.ssh_server_answers("127.0.0.1", port, timeout=1) is False
+
+
+# --- through the tunnel in user space -------------------------------------------------------------
+
+
+def test_ssh_through_the_user_space_tunnel_runs_vms_tunnel_as_its_proxy(tmp_path):
+    import os
+    import shlex
+
+    from chutes.entrypoint import vms_tunnel
+
+    tunnel = tmp_path / "ovm-vm.tunnel.json"
+    tunnel.write_text("{}")
+    seen = []
+
+    def run(argv, check, **kwargs):
+        seen.append((list(argv), kwargs))
+        return SimpleNamespace(returncode=0)
+
+    code = ovm.ssh_run(_state(), "id -u", run=run, sleep=lambda s: None, answers=lambda h, p: True,
+                       tunnel=tunnel)
+    assert code == 0
+    ((argv, kwargs),) = seen
+    proxy = next(value for value in argv if value.startswith("ProxyCommand="))
+    words = shlex.split(proxy.removeprefix("ProxyCommand="))
+    assert words[0] == os.environ[vms_tunnel.HELPER_ENV] and words[1] == "proxy"
+    assert words[words.index("--config") + 1] == str(tunnel) and words[words.index("--target") + 1] == "10.66.0.1:22"
+    assert "ControlMaster=no" in argv and "ControlPath=none" in argv and "HostKeyAlgorithms=ssh-ed25519" in argv
+    assert argv[-2:] == ["root@10.66.0.1", "id -u"] and kwargs["env"]["SHELL"] == "/bin/sh"
+
+
+def _helper(tmp_path, script):
+    path = tmp_path / "vms-tunnel"
+    path.write_text("#!/bin/sh\n" + script)
+    path.chmod(0o755)
+    return str(path)
+
+
+def test_the_probe_through_the_tunnel_reads_the_servers_identification(tmp_path):
+    record = tmp_path / "argv"
+    helper = _helper(tmp_path, f'echo "$@" > {record}\nprintf "SSH-2.0-OpenSSH_9.9\\r\\n"\nexec sleep 30\n')
+    assert ovm.tunnel_ssh_answers(helper, tmp_path / "t.json", "10.66.0.1", 22, timeout=5) is True
+    assert record.read_text().split() == [
+        "proxy", "--config", str(tmp_path / "t.json"), "--target", "10.66.0.1:22", "--timeout", "5",
+    ]
+
+
+@pytest.mark.parametrize("script", ["exit 1\n", 'printf "HTTP/1.1 400\\r\\n"\nexit 0\n', "exec sleep 30\n"],
+                         ids=["fails", "not-ssh", "silent"])
+def test_the_probe_through_the_tunnel_is_false_without_an_ssh_server(tmp_path, script):
+    helper = _helper(tmp_path, script)
+    assert ovm.tunnel_ssh_answers(helper, tmp_path / "t.json", "10.66.0.1", 22, timeout=1) is False
+
+
+def test_the_tunnel_network_holds_both_addresses():
+    assert ovm._tunnel_network("10.66.0.2", "10.66.0.1") == "10.66.0.0/30"
+    assert ovm._tunnel_network("10.66.0.9", "10.66.0.1") == "10.66.0.0/28"
+    assert ovm._tunnel_network("10.66.0.1", "10.66.0.1") == "10.66.0.1/32"

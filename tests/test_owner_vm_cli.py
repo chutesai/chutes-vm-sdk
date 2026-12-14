@@ -310,7 +310,7 @@ def test_owner_connect_unlocks_then_tunnels_and_runs_ssh(make_site, monkeypatch)
             command=command, notice=notice
         ) or 7,
     )
-    outcome = run("vm", "connect", VM_ID, "--", "id -u;", "echo ok")
+    outcome = run("vm", "connect", VM_ID, "--wg-quick", "--", "id -u;", "echo ok")
     assert outcome.exit_code == 7, outcome.output
     assert seen["command"] == "id -u; echo ok"
     assert callable(seen["notice"])  # the wait for the VM's sshd is announced on stderr
@@ -345,7 +345,7 @@ def test_owner_connect_runs_the_command_once_when_the_session_drops(make_site, m
         return type("Completed", (), {"returncode": 255})()
 
     monkeypatch.setattr(ovm.subprocess, "run", ssh)
-    outcome = run("vm", "connect", VM_ID, "--", "docker", "run", "--name", "web", "nginx")
+    outcome = run("vm", "connect", VM_ID, "--wg-quick", "--", "docker", "run", "--name", "web", "nginx")
     assert outcome.exit_code == 255, outcome.output
     assert commands == ["docker run --name web nginx"]
     assert sleeps == [ovm.SSH_RETRY_SECONDS] * 2
@@ -605,3 +605,130 @@ def test_owner_delete_without_a_pending_erase_asks_nothing(make_site):
     site.status_after_delete = "deleted"
     outcome = run("vm", "delete", VM_ID, "--yes")
     assert outcome.exit_code == 0 and "Forget this VM's keys" not in outcome.output and not st.exists(VM_ID)
+
+
+# --- vm connect through the tunnel in user space ---------------------------------------------------
+
+
+def _unlocked(monkeypatch, wg_private=None):
+    def fake_run(self, rescue=False, accept_reinitialise=False):
+        state = st.load(VM_ID)
+        state["boot"] = {"boot_id": "b", "launch_generation": 1, "rescue": False,
+                         "server_public_key": st.b64(b"s" * 32), "listen_port": 51820,
+                         "overlay_server_ip": "10.66.0.1", "client_address": "10.66.0.2/32",
+                         "result_sha256": "a" * 64}
+        state["ssh"]["host_key"] = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey"
+        return ovm.Outcome("unlocked", state, {"endpoint": {"host": "203.0.113.7", "wg_port": 40123}})
+
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
+
+
+@pytest.fixture
+def wg_dir(monkeypatch, tmp_path):
+    from chutes.entrypoint import confidential
+
+    home = tmp_path / "home"
+    monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: home))
+    directory = home / ".config" / "chutes" / "wg"
+    monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: directory.mkdir(parents=True, exist_ok=True) or directory)
+    return directory
+
+
+def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_site, monkeypatch, wg_dir):
+    from chutes.entrypoint import confidential
+
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    wgquick, seen = [], {}
+    monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
+    monkeypatch.setattr(ovm, "tunnel_ssh_answers", lambda helper, tunnel, host, port: True)
+
+    def ssh(argv, check, **kwargs):
+        seen.update(argv=argv, env=kwargs.get("env"))
+        return type("Completed", (), {"returncode": 3})()
+
+    monkeypatch.setattr(ovm.subprocess, "run", ssh)
+    outcome = run("vm", "connect", VM_ID, "--", "uname", "-a")
+    assert outcome.exit_code == 3, outcome.output
+    assert wgquick == [] and not (wg_dir / f"{ovm.WG_IFACE}.conf").exists()
+    tunnel, known_hosts = ovm.userspace_tunnel_paths(VM_ID, wg_dir)
+    config = json.loads(tunnel.read_text())
+    state = st.load(VM_ID)
+    assert config["private_key"] == state["keys"]["wireguard_private_key"]
+    assert config["peer_public_key"] == st.b64(b"s" * 32) and config["endpoint"] == "203.0.113.7:40123"
+    assert config["address"] == "10.66.0.2" and config["allowed_ips"] == "10.66.0.0/30"
+    assert oct(tunnel.stat().st_mode & 0o777) == "0o600"
+    assert known_hosts.read_text() == "10.66.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey\n"
+    assert any(value.startswith("ProxyCommand=") and str(tunnel) in value for value in seen["argv"])
+    assert seen["argv"][-1] == "uname -a" and seen["env"]["SHELL"] == "/bin/sh"
+    assert "Tunnel: in user space -> 10.66.0.1" in outcome.stderr and "Tunnel" not in outcome.stdout
+    # The VM's delete forgets its tunnel files with the rest.
+    removed = ovm.forget(st.load(VM_ID))
+    assert tunnel in removed and known_hosts in removed and not tunnel.exists()
+
+
+def test_owner_connect_tunnel_only_prints_the_ssh_line_through_vms_tunnel(make_site, monkeypatch, wg_dir):
+    import shlex
+
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    outcome = run("vm", "connect", VM_ID, "--tunnel-only", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    result = json.loads(outcome.stdout.splitlines()[-1])
+    tunnel, known_hosts = ovm.userspace_tunnel_paths(VM_ID, wg_dir)
+    assert result["mode"] == "userspace" and result["interface"] is None and result["tunnel_file"] == str(tunnel)
+    words = shlex.split(result["ssh"])
+    assert words[0] == "ssh" and words[-1] == "root@10.66.0.1" and f"UserKnownHostsFile={known_hosts}" in words
+    proxy = shlex.split(next(w for w in words if w.startswith("ProxyCommand=")).removeprefix("ProxyCommand="))
+    assert proxy[1:] == ["proxy", "--config", str(tunnel), "--target", "10.66.0.1:22", "--timeout", "20"]
+
+
+def test_owner_connect_wg_quick_keeps_the_interface(make_site, monkeypatch, wg_dir):
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    tunnels = []
+    monkeypatch.setattr(ovm, "tunnel_up", lambda state, conn, use_sudo=True: tunnels.append(use_sudo))
+    monkeypatch.setattr(ovm, "ssh_run", lambda state, command=None, identity=None, notice=None: 0)
+    outcome = run("vm", "connect", VM_ID, "--wg-quick", "--no-sudo", "--", "id")
+    assert outcome.exit_code == 0, outcome.output
+    assert tunnels == [False] and "Tunnel: chutesovm0 -> 10.66.0.1" in outcome.stderr
+    assert not ovm.userspace_tunnel_paths(VM_ID, wg_dir)[0].exists()
+
+
+def test_owner_connect_without_vms_tunnel_brings_up_the_interface(make_site, monkeypatch, wg_dir):
+    from chutes.entrypoint import vms_tunnel
+
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    monkeypatch.delenv(vms_tunnel.HELPER_ENV)
+    monkeypatch.setattr(vms_tunnel.shutil, "which", lambda name: None)
+    monkeypatch.setattr(vms_tunnel.sys, "executable", "/nonexistent/python/bin/python3.12")
+    tunnels = []
+    monkeypatch.setattr(ovm, "tunnel_up", lambda state, conn, use_sudo=True: tunnels.append(conn))
+    monkeypatch.setattr(ovm, "ssh_run", lambda state, command=None, identity=None, notice=None: 0)
+    outcome = run("vm", "connect", VM_ID, "--", "id")
+    assert outcome.exit_code == 0, outcome.output
+    assert len(tunnels) == 1 and "vms-tunnel is not installed" in outcome.stderr
+
+
+def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_site, monkeypatch, wg_dir):
+    """vms vm create gives root this computer's profile key unless told another: connect offers
+    it alone. Another root key leaves ssh's own choice (--identity names one)."""
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    monkeypatch.setattr(ovm, "tunnel_ssh_answers", lambda helper, tunnel, host, port: True)
+    seen = []
+    monkeypatch.setattr(ovm.subprocess, "run", lambda argv, check, **kwargs: seen.append(argv) or
+                        type("Completed", (), {"returncode": 0})())
+    assert run("vm", "connect", VM_ID, "--", "id").exit_code == 0
+    assert "-i" not in seen[-1]
+    public, private = auth.profile_ssh_identity("vms")
+
+    def root_key(value):
+        value["ssh"]["authorized_keys"]["root"] = [public]
+
+    st.update(VM_ID, root_key)
+    outcome = run("vm", "connect", VM_ID, "--", "id")
+    assert outcome.exit_code == 0, outcome.output
+    argv = seen[-1]
+    assert argv[argv.index("-i") + 1] == private and "IdentitiesOnly=yes" in argv

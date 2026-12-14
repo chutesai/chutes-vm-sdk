@@ -126,8 +126,11 @@ def print_connection_summary(tunnel, iface):
     typer.echo(f"Environment: {_inert(value['profile'])}")
     typer.echo(f"Trust policy: {value['policy']}")
     if tunnel.get("tunnel_file"):
-        # The user-space tunnel (vms-tunnel) lives as long as this ssh: nothing to disconnect.
+        # The user-space tunnel (vms-tunnel) lives as long as each ssh through it: `chutes ssh`
+        # leaves nothing to disconnect; `chutes connect` keeps its file until --down.
         typer.echo(f"Tunnel: in user space → {_inert(tunnel['overlay_server_ip'])}")
+        if tunnel.get("persistent"):
+            typer.echo(f"Disconnect: chutes connect --iface {_inert(iface)} --down")
     else:
         typer.echo(f"Tunnel: {_inert(iface)} → {_inert(tunnel['overlay_server_ip'])}")
         typer.echo(f"Disconnect: chutes connect --iface {_inert(iface)} --down")

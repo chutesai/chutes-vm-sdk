@@ -2821,6 +2821,51 @@ def tunnel_config(state, connection) -> str:
     )
 
 
+def userspace_tunnel_paths(vm_id: str, directory: Optional[Path] = None) -> tuple:
+    """The VM's files of the tunnel in user space, in the tunnel directory: its ``vms-tunnel``
+    file and the pinned known_hosts (each VM its own, so several connect at once)."""
+    directory = directory if directory is not None else wireguard_config_path().parent
+    return directory / f"ovm-{vm_id}.tunnel.json", directory / f"ovm-{vm_id}.known_hosts"
+
+
+def _tunnel_network(client: str, server: str) -> str:
+    """The smallest IPv4 network holding both tunnel addresses (``vms-tunnel`` routes it to the
+    VM and requires this side's address inside it)."""
+    import ipaddress
+
+    first, second = int(ipaddress.IPv4Address(client)), int(ipaddress.IPv4Address(server))
+    prefix = 32
+    while prefix > 0 and (first >> (32 - prefix)) != (second >> (32 - prefix)):
+        prefix -= 1
+    return str(ipaddress.IPv4Network((first, prefix), strict=False))
+
+
+def userspace_tunnel(state, connection) -> Path:
+    """The VM's tunnel in user space (``vms-tunnel``, no root, no interface): its file (mode 0600)
+    from this boot's peer, which stage 0 reported and the unlock checked, and the pinned
+    known_hosts beside it. Nothing comes up until ssh runs ``vms-tunnel`` with the file."""
+    from chutes.entrypoint import vms_tunnel
+    from chutes.entrypoint.confidential import _wg_conf_dir
+
+    boot, endpoint = state["boot"], connection["endpoint"]
+    client = boot["client_address"].split("/", 1)[0]
+    server = boot["overlay_server_ip"]
+    key = state["ssh"]["rescue_host_key"] if boot["rescue"] else state["ssh"]["host_key"]
+    if not key:
+        raise OwnerVmRefusal("host_key_missing", "no pinned host key for this boot")
+    tunnel_file, known_hosts = userspace_tunnel_paths(state["vm_id"], _wg_conf_dir())
+    vms_tunnel.write_private(tunnel_file, vms_tunnel.config_text({
+        "private_key": state["keys"]["wireguard_private_key"],
+        "server_pubkey": boot["server_public_key"],
+        "endpoint_host": endpoint["host"],
+        "endpoint_port": endpoint["wg_port"],
+        "overlay_client_ip": client,
+        "overlay_cidr": _tunnel_network(client, server),
+    }))
+    vms_tunnel.write_private(known_hosts, f"{server} {key}\n")
+    return tunnel_file
+
+
 def tunnel_up(state, connection, *, use_sudo=True) -> Path:
     """One owner VM connected per client machine (every VM is 10.66.0.1)."""
     from chutes.entrypoint.confidential import _wg_conf_dir, _wgquick
@@ -2842,18 +2887,66 @@ SSH_PROBE_TIMEOUT_SECONDS = 15
 SSH_PROBE_MAX_BYTES = 8192
 
 
-def ssh_argv(state, known_hosts: str, command=None, identity=None) -> list:
+def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None) -> list:
+    """ssh as root to the VM, pinned to ``known_hosts``; with ``proxy`` (the ``vms-tunnel``
+    ProxyCommand) through the tunnel in user space, never through a shared connection of the
+    user's ssh configuration (every VM's overlay address is the same)."""
     argv = [
         "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=15", "-p", str(SSH_PORT),
     ]
+    if proxy:
+        argv += ["-o", f"ProxyCommand={proxy}", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if identity:
         argv += ["-o", "IdentitiesOnly=yes", "-i", identity]
     argv.append(f"root@{state['boot']['overlay_server_ip']}")
     if command:
         argv.append(command)
     return argv
+
+
+def tunnel_ssh_answers(helper: str, tunnel_file, host: str, port: int = SSH_PORT,
+                       timeout: float = SSH_PROBE_TIMEOUT_SECONDS, *, popen=subprocess.Popen,
+                       clock=time.monotonic) -> bool:
+    """:func:`ssh_server_answers` through the tunnel in user space: ``vms-tunnel proxy`` to
+    ``host:port`` and the server's identification line on its output within ``timeout``. Nothing
+    is sent (its input stays open and empty) and the helper is stopped after."""
+    import selectors
+
+    argv = [helper, "proxy", "--config", str(tunnel_file), "--target", f"{host}:{port}",
+            "--timeout", str(max(1, int(timeout)))]
+    try:
+        process = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,  # nosec B603 - fixed argv
+                        stderr=subprocess.DEVNULL)
+    except OSError:
+        return False
+    # The helper's own --timeout bounds the connection; the identification line follows at once.
+    deadline = clock() + timeout + 2
+    received, pending = 0, b""
+    try:
+        with selectors.DefaultSelector() as selector:
+            selector.register(process.stdout, selectors.EVENT_READ)
+            while received < SSH_PROBE_MAX_BYTES:
+                remaining = deadline - clock()
+                if remaining <= 0 or not selector.select(remaining):
+                    return False
+                chunk = os.read(process.stdout.fileno(), 512)
+                if not chunk:
+                    return False
+                received += len(chunk)
+                *lines, pending = (pending + chunk).split(b"\n")
+                if any(line.startswith(b"SSH-") for line in lines):
+                    return True
+        return False
+    finally:
+        with contextlib.suppress(OSError):
+            process.kill()
+        with contextlib.suppress(OSError, subprocess.SubprocessError):
+            process.wait(timeout=5)
+        for stream in (process.stdin, process.stdout):
+            with contextlib.suppress(OSError):
+                stream.close()
 
 
 def ssh_server_answers(host: str, port: int = SSH_PORT, timeout: float = SSH_PROBE_TIMEOUT_SECONDS,
@@ -2884,8 +2977,10 @@ def ssh_server_answers(host: str, port: int = SSH_PORT, timeout: float = SSH_PRO
 
 
 def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers=None,
-            notice=None, attempts=SSH_ATTEMPTS) -> int:
-    """SSH as root to 10.66.0.1 with the pinned host key (the rescue host key in rescue).
+            notice=None, attempts=SSH_ATTEMPTS, tunnel=None) -> int:
+    """SSH as root to 10.66.0.1 with the pinned host key (the rescue host key in rescue); with
+    ``tunnel`` (the VM's ``vms-tunnel`` file, :func:`userspace_tunnel`) through the tunnel in
+    user space, else over the tunnel interface.
 
     The only retry is the wait for the VM's sshd (``answers``, up to ``attempts`` tries
     ``SSH_RETRY_SECONDS`` apart; ``notice`` is told once). ssh then runs exactly once and its exit
@@ -2893,12 +2988,23 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
     at all is ``ssh_unreachable``, with nothing run."""
     run = run or subprocess.run
     sleep = sleep or time.sleep
-    answers = answers or ssh_server_answers
     boot = state["boot"]
     key = state["ssh"]["rescue_host_key"] if boot["rescue"] else state["ssh"]["host_key"]
     if not key:
         raise OwnerVmRefusal("host_key_missing", "no pinned host key for this boot")
     host = boot["overlay_server_ip"]
+    proxy, options = None, {}
+    if tunnel is not None:
+        from chutes.entrypoint import vms_tunnel
+
+        helper = vms_tunnel.helper_path()
+        proxy = vms_tunnel.proxy_command(helper, Path(tunnel), host, SSH_PORT)
+        # ssh runs the ProxyCommand with $SHELL; a POSIX shell reads its quoting.
+        options = {"env": {**os.environ, "SHELL": "/bin/sh"}}
+        if answers is None:
+            def answers(address, port):
+                return tunnel_ssh_answers(helper, tunnel, address, port)
+    answers = answers or ssh_server_answers
     for attempt in range(attempts):
         if answers(host, SSH_PORT):
             break
@@ -2915,7 +3021,7 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
     try:
         with os.fdopen(descriptor, "w") as stream:
             stream.write(f"{host} {key}\n")
-        return run(ssh_argv(state, path, command, identity), check=False).returncode
+        return run(ssh_argv(state, path, command, identity, proxy=proxy), check=False, **options).returncode
     finally:
         os.unlink(path)
 
@@ -2942,7 +3048,8 @@ def _config_private_key(path: Path) -> Optional[str]:
 
 def forget(state: dict) -> list:
     """Remove every file this computer holds for the VM: its WireGuard config (only
-    when it is this VM's: one owner VM connects per computer), the owner state (overwritten,
+    when it is this VM's: one owner VM connects per computer through the interface), its
+    user-space tunnel file and known_hosts, the owner state (overwritten,
     fsynced, unlinked), its lock files and leftover temp files, and its trust file. Image records
     stay (an image may serve other VMs; ``chutes vm image delete`` removes one). Returns the
     removed paths."""
@@ -2954,6 +3061,11 @@ def forget(state: dict) -> list:
         st.shred(config)
         removed.append(config)
     vm_id = state["vm_id"]
+    # The tunnel in user space: this VM's own files.
+    for path in userspace_tunnel_paths(vm_id):
+        if os.path.lexists(path):
+            st.shred(path)
+            removed.append(path)
     path = st.state_path(vm_id)
     st.delete(vm_id)
     removed.append(path)

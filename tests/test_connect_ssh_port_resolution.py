@@ -118,9 +118,15 @@ def test_hostile_discovered_ssh_port_is_refused_before_any_connection(
     assert not list(tmp_path.glob("*.known_hosts"))
 
 
-def test_connect_hint_is_shell_quoted_and_printed_without_markup(monkeypatch, tmp_path):
+@pytest.mark.parametrize("mode", ["userspace", "interface"])
+def test_connect_hint_is_shell_quoted_and_printed_without_markup(monkeypatch, tmp_path, mode):
     """The hint is one shlex-quoted command printed verbatim (no Rich markup) and the known_hosts
-    line carries the validated port; the overlay address the guest answered is quoted, not run."""
+    line carries the validated port; the overlay address the guest answered is quoted, not run
+    (in the vms-tunnel ProxyCommand too)."""
+    import os
+
+    from chutes.entrypoint import vms_tunnel
+
     overlay_ip = "10.66.0.1 $(id) [bold]x[/bold]"
 
     def guest(request):
@@ -145,10 +151,20 @@ def test_connect_hint_is_shell_quoted_and_printed_without_markup(monkeypatch, tm
     unchecked_wg_answer(monkeypatch)
     out = io.StringIO()
     monkeypatch.setattr(confidential, "console", Console(file=out, width=4000, color_system=None))
-    result = harness.run("connect")
+    result = harness.run("connect", *(["--wg-quick"] if mode == "interface" else []))
     assert result.exit_code == 0, result.output
     (known_hosts,) = tmp_path.glob("*.known_hosts")
     assert known_hosts.read_text().startswith(f"[{overlay_ip}]:2202 ssh-ed25519 ")
+    proxy = []
+    if mode == "userspace":
+        proxy = [
+            "-o",
+            "ProxyCommand=" + vms_tunnel.proxy_command(
+                os.environ[vms_tunnel.HELPER_ENV], tmp_path / "chutes0.tunnel.json", overlay_ip, 2202
+            ),
+            "-o",
+            "ControlPath=none",
+        ]
     expected = shlex.join(
         [
             "ssh",
@@ -158,6 +174,7 @@ def test_connect_hint_is_shell_quoted_and_printed_without_markup(monkeypatch, tm
             f"UserKnownHostsFile={known_hosts}",
             "-o",
             "StrictHostKeyChecking=yes",
+            *proxy,
             f"chutes@{overlay_ip}",
         ]
     )

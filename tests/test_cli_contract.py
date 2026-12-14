@@ -364,3 +364,25 @@ def test_a_result_never_overwrites_the_envelope(monkeypatch):
         cli_contract._session.reset(token)
     document = json.loads(session.stdout.getvalue())
     assert document["schema"] == cli_contract.SCHEMA and document["ok"] is True
+
+
+def test_the_serial_number_warning_of_a_gcp_snp_check_is_not_shown():
+    """cryptography's warning at each load of the GCP SEV-SNP certificate table's certificate whose
+    serial number is not positive (both of its wordings); every other warning still shows."""
+    import warnings
+
+    from cryptography.utils import CryptographyDeprecationWarning
+
+    with warnings.catch_warnings(record=True) as seen:
+        warnings.simplefilter("always")
+        cli.quiet_known_warnings()
+        for text in (
+            "Parsed a serial number which wasn't positive (i.e., it was negative or zero), which is "
+            "disallowed by RFC 5280. Loading this certificate will cause an exception in a future "
+            "release of cryptography.",
+            "Parsed a negative serial number, which is disallowed by RFC 5280. Loading this certificate "
+            "will cause an exception in the next release of cryptography.",
+        ):
+            warnings.warn(text, CryptographyDeprecationWarning)
+        warnings.warn("another deprecation", CryptographyDeprecationWarning)
+    assert [str(item.message) for item in seen] == ["another deprecation"]

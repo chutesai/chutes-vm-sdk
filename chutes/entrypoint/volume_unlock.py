@@ -251,8 +251,11 @@ def unlock(
     trust_file=None,
     timeout: float = 30.0,
     details: bool = False,
+    phrase: Optional[str] = None,
 ) -> str:
-    """Steps 2 to 5 for one waiting deployment; the outcome's kind (``OUTCOMES``)."""
+    """Steps 2 to 5 for one waiting deployment; the outcome's kind (``OUTCOMES``). The key is the
+    phrase this computer keeps, or ``phrase`` when given (``vms run --volume-phrase-file``); either
+    must be the volume's key check."""
     from chutes.entrypoint import confidential as c
     from chutes.entrypoint import website_auth as auth
 
@@ -261,7 +264,12 @@ def unlock(
     if volume["custody"] != "owner":
         raise UnlockRefusal("volume_key_held_by_chutes", "Chutes holds this volume's key")
     try:
-        key = volume_keys.key_for(profile, volume["id"], volume["key_check"])
+        if phrase is None:
+            key = volume_keys.key_for(profile, volume["id"], volume["key_check"])
+        else:
+            key, check = volume_keys.phrase_check(volume["id"], phrase)
+            if volume["key_check"] is None or check != volume["key_check"]:
+                raise broker.VolumeRefusal(f"This phrase is not the key of volume {volume['name']}.")
     except (broker.VolumeRefusal, ValueError) as exc:
         raise UnlockRefusal("volume_key_not_held", str(exc)) from None
     trust = trust if trust is not None else _trust(profile, job_id, trust_file)

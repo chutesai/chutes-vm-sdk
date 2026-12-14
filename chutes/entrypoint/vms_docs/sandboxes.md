@@ -44,16 +44,16 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.7.1-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.3-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
 
 Install:
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
-python -m pip install ./chutes_sandboxes-0.7.1-py3-none-any.whl
+python -m pip install ./chutes_sandboxes-0.8.3-py3-none-any.whl
 ```
 
-Client 0.7.1 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+Client 0.8.3 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
 
 ## Check a model first
 
@@ -89,6 +89,70 @@ What AMD SEV-SNP’s attestation rests on:
 - The image's measurements come from the VM's virtual TPM, which Google provides, and Google's attestation key signs them. The AMD report proves the confidential VM and its firmware, not the image.
 - The instance's identity is Google's attestation key certificate for that instance (project, zone and instance id), the one recorded at its first enrollment.
 - On N2D (AMD Milan) the times in its records come from the VM’s own clock. Sequence numbers and the hash chain prove their order.
+
+## OpenShell variant
+
+A sandbox created with `sandbox_variant: "openshell"` runs its workload under OpenShell v0.1.10, NVIDIA’s agent sandbox, inside an Isolated VM on Intel TDX of image 1.25.3-os1, behind this site’s egress fence. Its signed records carry OpenShell’s binary digests, its network policy with every live revision, and OpenShell’s allow, deny and audit decisions. Make, seal and check one with the client and its `verify` extra:
+
+Create an OpenShell variant sandbox:
+
+```
+python -m chutes_sandboxes.openshell create --policy POLICY.yaml --provider github=PROFILE.json
+```
+
+POLICY.yaml:
+
+```
+version: 1
+filesystem_policy:
+  include_workdir: true
+  read_only: [/usr, /lib, /lib64, /bin, /sbin, /etc, /proc, /opt, /dev/urandom, /dev/zero]
+  read_write: [/dev/null, /dev/tty, /tmp]
+landlock:
+  compatibility: hard_requirement
+process:
+  run_as_user: "1000"
+  run_as_group: "1000"
+network_policies:
+  pypi:
+    name: pypi-ro
+    endpoints:
+      - {host: pypi.org, port: 443, protocol: rest, enforcement: enforce, access: read-only}
+    binaries: [{path: /usr/local/bin/python3.12}]
+```
+
+PROFILE.json:
+
+```
+{
+  "id": "github",
+  "display_name": "GitHub",
+  "description": "read-only GitHub API with a token",
+  "category": "other",
+  "binaries": ["/usr/bin/curl"],
+  "credentials": [{"name": "token", "description": "a GitHub token", "env_vars": ["GITHUB_TOKEN"], "auth_style": "bearer", "header_name": "authorization", "required": true}],
+  "endpoints": [{"host": "api.github.com", "port": 443, "protocol": "rest", "access": "read-only", "enforcement": "enforce"}]
+}
+```
+
+OpenShell refuses any field it does not know; the full schema is OpenShell v0.1.10’s.
+
+A provider credential’s `env_vars` may use only names of uppercase words (letters and digits, each starting with a letter) joined by underscores, at most 64 characters, ending in `_API_KEY`, `_KEY`, `_TOKEN`, `_SECRET`, `_PASSWORD`, `_ACCESS_KEY`, `_SECRET_KEY`, `_ACCESS_TOKEN`, `_AUTH_TOKEN`, `_KEY_ID`, `_ACCESS_KEY_ID` or `_PAT`, as provider names such as `GITHUB_TOKEN`, `OPENAI_API_KEY` and `AWS_SECRET_ACCESS_KEY` do. A name starting with `LD_`, `GCONV`, `GLIBC_`, `MALLOC_`, `OPENSHELL_`, `SSL_`, `XDG_`, `PYTHON`, `NODE_` or `RUST` is refused even in that form. A refused name gets `openshell_policy_invalid`, reason `credential_env_name_not_allowed`.
+
+It is an Isolated VM on Intel TDX only (`tee` `tdx` or `any`): a Shared VM is refused with `variant_isolated_only`, AMD SEV-SNP with `variant_not_offered`. The workload runs as the policy’s `process` identity (`run_as_user` and `run_as_group`, never root), so a create names no `user`; a policy naming the `sandbox` user or group is refused (`openshell_policy_invalid`, reason `identity_reserved`). The sandbox’s page shows that identity as `uid:gid`. Commands run with exec: a background process is refused (`invalid_request`, reason `not_offered`). The client compiles the policy before anything is sent, with the same code the service and the VM run; a refusal is `openshell_policy_invalid`, with its `reason` and `path`.
+
+File operations on an OpenShell sandbox (reading and writing files, the directory download `GET /tar` and the upload `PUT /tar`) run alongside its processes: nothing is paused. Paths resolve inside the sandbox, as the workload sees them: a link into `/sandbox` reaches `/sandbox`, an absolute link starts at the sandbox’s root, and `..` stops there. `/.openshell` is refused by its path and through any link to it (`reserved_path`), left out of every directory download, and refused as a member of an upload. An upload member whose path passes through an existing link is refused (`link_in_path`); links in an archive are made, never followed. A path through more than 40 links is refused (`link_loop`), and so is a path on another file system, such as `/proc` or `/sys` (`not_workload_files`; in a directory download such a mount is an empty directory). Each refusal is `invalid_request` with its `reason`. A read stops at 120 s, and a directory download of more than 65,536 entries is refused rather than sent incomplete, each with `payload_too_large` and a message naming the limit.
+
+The outer fence is derived from the policy’s endpoints and the providers’ profile endpoints, one egress rule per host, fixed at the create and never widened. A live revision of the network policy (`python -m chutes_sandboxes.openshell policy`) may add, narrow or remove endpoints inside it; the filesystem, Landlock and process sections cannot change. Audit endpoints are allowed and labelled “Audit, not enforced” in every record, view and export.
+
+Provider credentials are sealed to the VM by the client, never through this site: no browser verifies an attestation. Before it seals, the client checks the running sandbox’s attestation itself against its own pin table, not the service’s pins: it seals to the variant’s members of image 1.25.3-os1 on the five Google Cloud Intel TDX firmware builds this release admits. Values come from named environment variables (`--from-env`) or an inherited file descriptor (`--from-fd`), never from the command line. The workload sees placeholders only; OpenShell substitutes a value only on the endpoints, binaries and placements its profile binds it to.
+
+Seal a provider credential to the VM:
+
+```
+python -m chutes_sandboxes.openshell seal --sandbox ID --policy POLICY.yaml \
+    --provider github=PROFILE.json --seal github --from-env GITHUB_TOKEN
+```
 
 ## Images
 

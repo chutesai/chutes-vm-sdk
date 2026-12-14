@@ -93,25 +93,26 @@ python -m chutes_sandboxes.verify EXPORT [--environment vms]
 - Pass `--runner-digest sha256:<hex>` (repeatable) with the runner image manifest digests you accept; a run’s export on any other runner image is not verified.
 - Pass `--min-release-sequence <n>` to fail a TD whose release statement has a sequence below `<n>`.
 - For each VM it checks the session’s signature, that the TEE evidence binds the session, the hardware signature, the TEE policy, Google’s endorsement of the firmware, the image against the pinned values, and that the pins are the ones the release provenance signs and the release statement names. For a run, also the runner chain, the one-for-one match, the signed catalog, and that the run ran on the TEE it asked for.
-- For a Chutes TEE model run, client 0.7.1 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
+- For a Chutes TEE model run, client 0.8.3 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
 - A trial cut by Harbor’s agent timeout during a model call is decided by its verifier’s reward, which the check re-derives from the runner’s signed records.
 - `--online-measurements` reports whether each matched measurement is still in Chutes’ list today, and `--online-gpu` asks NVIDIA again. Both report today’s state, not proof for the run’s time, and never change the verdict or the exit status.
 - Exit status: 0 verified, 1 not verified, 2 a usage or input error.
+- An OpenShell variant sandbox’s export adds the OpenShell checks OS1 to OS7 to those every sandbox takes: OpenShell’s pinned release and binaries, its policy, compile and fence, every revision and decision, the credential records, the workload’s confinement and the captured decision log. `--openshell` prints them, audit endpoints marked “Audit, not enforced”. They show that OpenShell ran inside the attested variant VM with these binaries: code identity, not behaviour. The bound that does not depend on OpenShell is the fence.
 - The line names each sandbox’s boundary (“Isolated VM”, or “Shared VM (trust domain `<name>`)” with how many other sandboxes ran in its VM) and a run’s boundary, with “grader shared a VM with the agent, not for leaderboard claims” where that applies.
 - Pass `--expect-cotenants FILE`, a JSON list of your own sandbox ids, and every sandbox that ran in a Shared VM before or during a sandbox’s life must be in it, else the check fails. Without it, that they are your account’s rests on the service’s word, except in a run’s export, whose own trust domains the check covers.
 
 The values for this site’s stack, `--environment vms`:
 
-- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:7f3820ba3defc45a326511e90efde6c238be0c5b866c912804b663a3fd44f1ec` from 2026-12-10 (08:53 UTC).
-- The release sequence for `--min-release-sequence`: 12 from 2026-12-08 (16:03 UTC). The sequence 12 releases are `17301897-50b1-4ce5-9623-adf2d06951fd` (Intel TDX) and `8edd0e65-54bd-4f81-a7f7-f906d1d1ade3` (AMD SEV-SNP).
-- The signed task list in force is catalog sequence 10 from 2026-12-10 (08:53 UTC), valid until 2027-03-10 (06:33 UTC): statement sha256 `1515c68c3efe0ac90c5fcbae8324d1ba6abde03eacaa982447632267bb66ce08`, task list sha256 `d7fb314f43e3038179e88fd7ca41cfb0306af403c18d3e65844d529ff3b66dcd`. It lists 2,333 of 2,424 tasks: swebench-verified 485, terminal-bench-2 81, swebench-pro-v2 638, terminal-bench-2-1 80, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600 and cwe-bench-2 78, and the QA set gpqa (gpqa-diamond).
+- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:0780b9fb679373eba788f134a31449fb04bb8daaac59197ff3769e29fb859503` from 2026-12-14 (08:40 UTC).
+- The release sequence for `--min-release-sequence`: 14 from 2026-12-13 (23:54 UTC). The sequence 14 releases are `4ba02ac9-bdd4-476b-9f07-a5dc198259a1` (Intel TDX), `02f7ec85-4a9e-4400-8b1c-a7800dd76be3` (AMD SEV-SNP) and `5f34a1b5-db1d-4c6b-84c3-b00e729a1b5f` (Intel TDX, the OpenShell variant).
+- The signed task list in force is catalog sequence 12 from 2026-12-14 (05:01 UTC), valid until 2027-03-14 (04:57 UTC): statement sha256 `d6748f166774d9a77130c664ee93c2be8e20073dc7dd3c183e8cb7bdd0c0e11e`, task list sha256 `4a9913e06c0956835ca5eb042e5f920fe28dc5d6404362bab40d5fe094ebfcca`. It lists 2,334 of 2,424 tasks: swebench-verified 485, terminal-bench-2 82, swebench-pro-v2 638, terminal-bench-2-1 80, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600 and cwe-bench-2 78, and the QA set gpqa (gpqa-diamond).
 
 The TEE checks need the client’s `verify` extra with chutes-attest 0.8.5. chutes-attest is not on PyPI: download `chutes_attest-0.8.5-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install both wheels with one command in Python 3.12 (not 3.13):
 
 Install with the verify extra:
 
 ```
-python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.7.1-py3-none-any.whl[verify]'
+python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.3-py3-none-any.whl[verify]'
 ```
 
 Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-attest/tree/68b8c85979fdb11b3ae6ed6123fee9a864116ed2), the commit tagged v0.8.5.

@@ -223,6 +223,18 @@ vms run alpine-3.24 --json
   `--root`, `--volume ID[:PATH]` (Traditional Cloud, with `--egress`; for a volume with a
   Chutes-managed key it also signs the volume's approval of this image and this client's SSH key),
   `--endpoint owner|isolated` with `--endpoint-port` and `--route`.
+- **A volume whose key you hold** (`volume create --key owner`): once the machine is verified,
+  `vms run` sends it the volume's key itself (as `vms container unlock` does), from the recovery
+  phrase this computer keeps, or from `--volume-phrase-file FILE` (`-` for standard input) or
+  `--volume-phrase-fd N` for this launch only; it never asks. The phrase is checked against the
+  volume's key before anything is launched: a volume with no key yet is exit 6
+  (`volume_key_unset`), no phrase here is exit 2 (`volume_key_not_held`). With `--no-wait`, or with
+  Easy connect, it launches without one and the container waits for its key.
+- **Easy connect:** `--easy-connect SSH_KEY` (a saved key's name or id, `vms ssh-key list`), as the
+  site's Deploy page offers it: the container accepts that key, and plain `ssh` reaches it through
+  Chutes' SSH gateway, which checks the machine. The launch waits for Chutes to save the review's
+  trust file; `vms run` still saves and verifies with its own. The result's `easy_connect` names
+  the host (`JOB_ID.ssh.chutes.ai`); `vms exec ID --via gateway` uses it.
 - **No prompts:** it accepts the reviewed price and base-image policy and names both in the result
   (`price`, `policy`); `--policy-sha256` launches only on a Traditional Cloud offer with that exact
   policy, and a saved trust file naming another policy stops before the launch (exit 6).
@@ -237,7 +249,14 @@ vms run alpine-3.24 --json
 
 `vms ps [--all]`, `vms get ID`, `vms wait ID --for running|verified|stopped|deleted`, `vms stop ID
 [--wait]`, `vms start ID` and `vms rm ID… --yes` (stop, then delete its definition) manage
-containers. `vms vm create --backup-dir DIR --passphrase-file FILE` reviews an owner VM, saves its
+containers. A starting container that waits for something of yours says so: `waiting` in `--json`
+(`{"for": "volume_key"|"volume_approval"|"image_key", "text", "since", "deadline"}`, else null),
+and "waiting for volume key" on its `ps` and `get` line.
+
+A TTL's end stops a container and deletes its machine; its definition stays until it is removed.
+`vms ps --label` lists running and starting containers; `vms ps --all --label` and
+`vms rm --label K=V --yes` also take the ended ones with that label, so the clean-up step removes
+them too. `vms vm create --backup-dir DIR --passphrase-file FILE` reviews an owner VM, saves its
 trust file (its keys are made on this computer), writes and verifies the key backup into `DIR`,
 launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too).
 `vms volume create` uses a Chutes-managed key by default (`--key owner` to hold it yourself).
@@ -289,17 +308,31 @@ did not before:
   needs `sh` and `tar` in the container. `logs` reads the container's output from the log files
   the machine keeps for it.
 - `--via gateway` uses Easy connect instead (the container must have been launched with it):
-  Chutes' SSH gateway checks the machine, and the result says `"verified_by": "chutes"`.
+  Chutes' SSH gateway checks the machine, and the result says `"verified_by": "chutes"`. While
+  Chutes is still saving the review's trust file or checking the machine (a minute or two after
+  the container runs), it asks again every 10 seconds, for up to `--timeout` (default 300 seconds),
+  then exits 125 with `easy_connect_not_ready`. The gateway's own sshd prints "Could not chdir to
+  home directory /nonexistent" at the start of each session, on standard error (in `--json`, the
+  start of `stderr`): its user has no home directory, and the session goes on unchanged.
 
-They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client ships it). `chutes ssh`
-uses `vms-tunnel` too when it is installed, else a `wg-quick` interface as before (`--wg-quick`
-asks for that).
+They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client ships it). `chutes ssh`,
+`chutes connect` and `vms vm connect` use `vms-tunnel` too, so none of them needs root:
+
+- `chutes connect` verifies the machine, writes the tunnel's file (`~/.config/chutes/wg/IFACE.tunnel.json`,
+  mode 0600) and the pinned known_hosts, and prints an `ssh` line that runs `vms-tunnel` as its
+  `ProxyCommand`; `chutes connect --iface IFACE --down` removes them. A job's application ports are
+  at the overlay address, which only a tunnel interface routes.
+- `vms vm connect ID [-- COMMAND]` unlocks the VM if it waits, then runs ssh as root through
+  `vms-tunnel`, pinned to the host key its boot stage reported; `--tunnel-only` prints that `ssh`
+  line instead.
+- `--wg-quick` on each (or a client installed without `vms-tunnel`) brings the tunnel up as a
+  network interface with `wg-quick` instead, which needs root for the tun device.
 
 ## Check the computer first
 
 `chutes doctor` checks, without changing anything: the client and Python version, the platform,
 the verifier (chutes-attest), `vms-tunnel` (it runs), `ssh`, the tunnel interface tools for
-`chutes connect` (`wg`, `wg-quick`, `wireguard-go`, `ip`, `sudo`), the site this client uses, the CLI session on this computer (present and not expired;
+`--wg-quick` (`wg`, `wg-quick`, `wireguard-go`, `ip`, `sudo`), the site this client uses, the CLI session on this computer (present and not expired;
 nothing is sent with it) and whether the site answers (`GET /api/health`). Each check is `ok`,
 `warn` or `fail`, with what to do. It exits 1 when a check fails.
 

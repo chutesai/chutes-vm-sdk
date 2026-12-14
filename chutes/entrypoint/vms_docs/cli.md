@@ -65,7 +65,24 @@ vms auth login
 - The client prints a code and opens this site’s approval page. Check that the code matches your terminal, then approve it. Add `--no-browser` on a computer without a browser.
 - The pairing runs the client’s commands, such as connections, volumes, images and endpoint keys, and ends with the browser session that approved it. It is kept in `~/.chutes/profiles/vms.json`.
 - Revoke a terminal in [Account](https://vms.chutes.ai/account/#cli) under Paired terminals, or run `chutes auth logout` on it.
-- Run the client as your regular user, never with sudo. `vms exec`, `vms cp`, `vms logs` and `chutes ssh` need no root: they reach the machine through the client’s own tunnel in user space. `chutes connect`, which brings the tunnel up for your other tools, runs sudo itself for WireGuard and may ask for your password. Use one such tunnel at a time.
+- Run the client as your regular user, never with sudo. `vms exec`, `vms cp`, `vms logs`, `chutes ssh`, `chutes connect` and `chutes vm connect` need no root: they reach the machine through the client’s own tunnel in user space. With `--wg-quick`, the tunnel comes up as a network interface for your other tools instead: the client runs sudo itself for WireGuard, which may ask for your password. Use one such interface at a time.
+
+## Sign with a Bittensor hotkey
+
+A Bittensor hotkey with a Chutes gamma account can use the client, `vms mcp` and this site’s API without a browser or an API key: the client signs each request with the hotkey (btauth/1). The hotkey’s account is the one its own gamma spends opened at Chutes, or the Chutes account it is linked to. Fund it with gamma at Chutes first: the services document at https://api.chutes.ai/gamma/services.json says how.
+
+Sign in with a hotkey:
+
+```
+vms auth gamma --wallet my-wallet --hotkey default
+```
+
+- It reads the hotkey file in `~/.bittensor/wallets` (`--wallet-path` for another directory) and saves only which wallet and hotkey to use, never the key. The hotkey must be an sr25519 hotkey stored without a password.
+- For an agent, set the wallet and hotkey in its environment instead: `export CHUTES_VMS_GAMMA_WALLET=my-wallet CHUTES_VMS_GAMMA_HOTKEY=default`. A vms API key in `CHUTES_VMS_API_KEY` is used before a hotkey.
+- A signed request acts as the account with every scope: containers, VMs, volumes, endpoints, images and sandboxes, charged to the account’s Chutes balance as any request is. It never carries staff access, never starts hosted runs on Chutes models, and never makes or revokes API keys: those stay with a signed-in browser session.
+- A hotkey without a Chutes account gets HTTP 402 `insufficient_balance`. Requests to this site are signed for its own receiver, published at `https://vms.chutes.ai/api/v1/gamma`, so a signature made for this site is not accepted by api.chutes.ai, and one made for api.chutes.ai is not accepted here.
+- Each signed request also carries the hotkey’s signed read of its own account at api.chutes.ai (`GET /users/me`). This site passes it to api.chutes.ai once to learn which account the hotkey acts as; it can’t be used for anything else. Clients before 0.7.1-vms.8 don’t send it and get `gamma_whoami_required`: update the client.
+- A hotkey’s access is listed in [Account](https://vms.chutes.ai/account/) under API keys, where you can end it: that also stops work it started from launching. Its next signed request signs it in again while it is linked to the account at Chutes, so unlink it there to stop it for good. `vms auth logout` forgets the hotkey on your computer.
 
 ## Trust files
 
@@ -103,7 +120,7 @@ ssh -i ~/.chutes/profiles/vms.ssh-ed25519 -o IdentitiesOnly=yes -p 2202 chutes@T
 chutes connect --iface chutes0 --down
 ```
 
-`chutes ssh` opens a shell through the same tunnel in user space. `chutes connect` brings the tunnel up as a network interface (with sudo); while it is up, plain `ssh` works over it at the address it printed. `--details` prints the verification checks and measurements.
+`chutes ssh` opens a shell through the same tunnel in user space. `chutes connect` checks the machine and prints an `ssh` line that goes through that tunnel. `chutes connect --wg-quick` brings the tunnel up as a network interface (with sudo) instead: while it is up, plain `ssh` and your other tools reach the address it printed. `--details` prints the verification checks and measurements.
 
 ## VMs
 

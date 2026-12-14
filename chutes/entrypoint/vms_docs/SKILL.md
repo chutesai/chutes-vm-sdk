@@ -46,7 +46,7 @@ Chutes balance until it is deleted.
   or exit 12, run the same command with the same key: it returns the first result.
 - Clean up: give what you make `--ttl` (after that long the site stops it and deletes its machine)
   and a label such as `--label run=$RUN_ID`. In a final step, also after a failure, run
-  `vms rm --label run=$RUN_ID --yes --json`.
+  `vms rm --label run=$RUN_ID --yes --json` (it also removes containers whose TTL ended).
 - Commands that delete (`vms rm`, `vms vm rm`, `vms volume delete`, `vms image rm`,
   `vms endpoint rm`) need `--yes`. Pass it for what you made in this task, or once the user agrees.
 - Exit 4 and exit 7: ask the user. Do not work around a key's scope or budget.
@@ -69,6 +69,11 @@ vms rm ID --yes --json                  # stop it and delete its definition
   `--tee tdx|snp`, `--region`, `--offer ID`, `--vcpus`, `--memory`.
 - `--no-wait` returns after the launch; then `vms wait ID --for verified --json`.
 - `vms ps --label run=$RUN_ID --json` lists what one run made.
+- `--volume ID` on a volume whose key the user holds: `vms run` sends the key itself once the
+  machine verifies (the phrase kept on this computer, or `--volume-phrase-file FILE`). A container
+  that waits for a key shows `waiting` in `vms get --json` and `vms ps --json`.
+- `--easy-connect SSH_KEY` (a saved key's name, `vms ssh-key list`): plain `ssh` through Chutes' SSH
+  gateway; `vms exec ID --via gateway -- COMMAND` waits for its route, up to `--timeout`.
 
 ## A VM
 
@@ -82,6 +87,7 @@ vms vm rm ID --yes --json
 
 The VM's keys are made on this computer and backed up into the backup directory (the passphrase is
 read from the file). Run the VM commands on the computer that created it.
+`vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
 
 ## The account
 

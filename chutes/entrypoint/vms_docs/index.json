@@ -2,7 +2,7 @@
   "schema": "chutes.vms-docs.v1",
   "site": {
     "origin": "https://vms.chutes.ai",
-    "date": "2026-12-13"
+    "date": "2026-12-14"
   },
   "topics": [
     {
@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "38300f2e91a8ca6c09a0768312867b4378b92bdcec6aa17d8a72ec89bbd0e57d"
+      "sha256": "474df0de68e3348e39e896b56e4848773f454d764ef356d4eb8ae53d4c3f149b"
     },
     {
       "id": "mcp",
@@ -24,7 +24,7 @@
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "f0284d53165e914afade2f51f3d212723b1e253ed42b302d074b8ee2537d08b8"
+      "sha256": "4e4d54f0078946eff4d623162cafa2df37c1e6eff3227afa0d18b30a1c22a702"
     },
     {
       "id": "start",
@@ -52,7 +52,7 @@
       "title": "VMs",
       "file": "vms.md",
       "source": "https://vms.chutes.ai/docs/vms.md",
-      "sha256": "eccdf5655c036e5d4a8ab57613991999b8e7933c579548ce3de7703c643590ed"
+      "sha256": "b7bc4cac32c5c8fc284fec1bc4729c9a08ffd690b8161de9a02fe71881d8f6de"
     },
     {
       "id": "volumes",
@@ -66,7 +66,7 @@
       "title": "The command-line client",
       "file": "cli.md",
       "source": "https://vms.chutes.ai/docs/cli.md",
-      "sha256": "d32e6b720cd898408c4b6417cef677521295ee9e94746b92f1eea00be6e1b14f"
+      "sha256": "e6e31565979db5b4b44002cd10775e713c04723c495b658feee7d7c414c0897e"
     },
     {
       "id": "verified",
@@ -87,14 +87,14 @@
       "title": "Start here",
       "file": "sandboxes.md",
       "source": "https://vms.chutes.ai/sandboxes/docs.md",
-      "sha256": "3f1ed428810378338a4eb3f83cc56c5442d328fc2297e4477a7a5d5f8a806795"
+      "sha256": "4e19b3a66d494862e8c131da14c86afe9b85b65057e246d2afe7a331934dbd4d"
     },
     {
       "id": "sandbox-harbor",
       "title": "Harbor",
       "file": "sandbox-harbor.md",
       "source": "https://vms.chutes.ai/sandboxes/docs/harbor.md",
-      "sha256": "5682525290c0142a5c01c9a3979e73af8b9235d212cc074cb6766290e6026332"
+      "sha256": "017fa5c4af25de8ebf2dfb73c9f65e5ac96d9c59d84a89c4f208944b4c24a093"
     },
     {
       "id": "sandbox-verifiers",
@@ -115,14 +115,14 @@
       "title": "Evidence",
       "file": "sandbox-evidence.md",
       "source": "https://vms.chutes.ai/sandboxes/docs/evidence.md",
-      "sha256": "0ef1204012bf4b576dd72c8e5c30b9c4010dc3f6dfa70963229e323390c2a749"
+      "sha256": "3d3d805f4d6ef5a9e8ff07c29dea642fd07bba5bb6ce1a1cd77b568ca3dc7f11"
     },
     {
       "id": "vm-commands",
       "title": "Owner VM commands",
       "file": "vm-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/vm.md",
-      "sha256": "ef106ee30c28b2f5397632e5eeefc737ed8243221701ba29732b6c52cd56fc1d"
+      "sha256": "9958f39bff92c4b26fb029ed9830039c75894cde492225cc1ea34e4a718551e3"
     },
     {
       "id": "endpoint-commands",

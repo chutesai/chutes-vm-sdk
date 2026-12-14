@@ -20,7 +20,7 @@ verified it and released the disk keys; until then the VM does not boot your OS.
 | Command | What it does |
 |---|---|
 | `chutes vm unlock VM_ID` | Verifies the boot stage and releases the VM's keys to it. `--watch` checks every 15 seconds and unlocks after every cold boot; `--rescue` unlocks into a root shell in the boot stage, outside your OS, to repair it. |
-| `chutes vm connect VM_ID [-- COMMAND]` | Unlocks if needed, brings up the WireGuard tunnel and runs SSH as root (the command, or a shell). `--tunnel-only` stops after the tunnel. |
+| `chutes vm connect VM_ID [-- COMMAND]` | Unlocks if needed, then runs SSH as root (the command, or a shell) through the client's WireGuard tunnel in user space (`vms-tunnel`: no root), pinned to the host key the boot stage reported. `--tunnel-only` prints that `ssh` line instead. `--wg-quick` brings the tunnel up as a network interface with `wg-quick` (root for the tun device), as a client without `vms-tunnel` does. |
 | `chutes vm start VM_ID` | Starts a stopped VM, which then waits for your unlock. `chutes vm stop` keeps the OS volume; `chutes vm delete` deletes a stopped VM with its OS volume, then this computer's state for it. |
 | `chutes vm key-backup VM_ID --out FILE` | Writes the offline key backup (scrypt and AES-256-GCM) and verifies it by decrypting it once. The first unlock is refused until a backup is verified; after it, make the backup again (it then holds the volume's pins) or `connect` refuses. `--status` reports whether the backup restores access. |
 | `chutes vm key-restore FILE` | Restores or merges an owner VM's state from its key backup. |

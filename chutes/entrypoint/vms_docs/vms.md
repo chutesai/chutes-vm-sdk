@@ -61,7 +61,7 @@ Key backup:
 chutes vm key-backup VM_ID --out BACKUP_FILE
 ```
 
-Then unlock and connect. Your client checks the VM and the boot stage you approved, sends the key only to it, then opens a root shell. It runs sudo for WireGuard, which may ask for your password.
+Then unlock and connect. Your client checks the VM and the boot stage you approved, sends the key only to it, then opens a root shell through its own WireGuard tunnel, which needs no sudo.
 
 Unlock and connect:
 

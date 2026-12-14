@@ -15,6 +15,8 @@ import shlex
 import subprocess
 import sys
 import tarfile
+import threading
+import time
 import uuid
 from pathlib import Path
 
@@ -325,13 +327,25 @@ def test_vms_mcp_help_is_the_command_lines():
 
 
 class Process:
-    """ssh, faked: its output, its status and what it was sent; with ``hang`` it runs until killed."""
+    """ssh, faked: its output (pipes), its status and what it was sent. With ``hang`` it runs until
+    killed, and something else holds the write ends of its pipes, killed or not, as the session's
+    ssh master does while the remote command runs on."""
 
     def __init__(self, stdout=b"", stderr=b"", code=0, hang=False):
-        self.stdout, self.stderr = io.BytesIO(stdout), io.BytesIO(stderr)
+        self.held, pipes = [], []
+        for data in (stdout, stderr):
+            read, write = os.pipe()
+            os.write(write, data)
+            if hang:
+                self.held.append(write)
+            else:
+                os.close(write)
+            pipes.append(os.fdopen(read, "rb"))
+        self.stdout, self.stderr = pipes
         self.returncode, self.hang, self.killed = code, hang, False
         self.sent = io.BytesIO()
         self.stdin = self
+        self.started = time.monotonic()
 
     def write(self, data):
         return self.sent.write(data)
@@ -349,6 +363,23 @@ class Process:
 
     def kill(self):
         self.killed, self.returncode = True, -9
+
+    def let_go(self) -> bool:
+        """Whether nothing reads either held pipe any more (a write finds no reader); ends them."""
+        unread = []
+        for write in self.held:
+            try:
+                os.write(write, b"more")
+            except BrokenPipeError:
+                unread.append(write)
+        let_go = bool(self.held) and unread == self.held
+        self.end()
+        return let_go
+
+    def end(self):
+        for write in self.held:
+            os.close(write)
+        self.held = []
 
 
 class Tunnel:
@@ -394,7 +425,10 @@ class Tunnel:
 
 @pytest.fixture
 def tunnel(api, saved, monkeypatch):
-    return Tunnel(monkeypatch)
+    faked = Tunnel(monkeypatch)
+    yield faked
+    for process in faked.processes:
+        process.end()
 
 
 def _running(api):
@@ -438,11 +472,19 @@ def test_exec_answers_what_vms_exec_json_prints(api, tunnel):
 
 def test_exec_stops_waiting_at_its_timeout(api, tunnel):
     container = _running(api)
-    tunnel.stdout, tunnel.hang = b"partial output", True
+    tunnel.stdout, tunnel.stderr, tunnel.hang = b"partial output", b"partial error", True
+    before = set(threading.enumerate())
     is_error, answer = call("container_exec", {"id": container, "argv": ["sleep", "100"], "timeout": "2"})
+    process = tunnel.processes[-1]
+    answered = time.monotonic() - process.started
     assert is_error is True and answer["ok"] is False
     assert answer["exit_code"] == vms_access.EXIT_TIMED_OUT and answer["timed_out"] is True
-    assert answer["stdout"] == "partial output" and tunnel.processes[-1].killed
+    assert answer["stdout"] == "partial output" and answer["stderr"] == "partial error" and process.killed
+    # The session's ssh master keeps the pipes open while the remote command runs on: the answer
+    # does not wait for them, and no thread is left reading them.
+    assert 2 <= answered < 3
+    assert [thread for thread in threading.enumerate() if thread not in before] == []
+    assert process.let_go()
 
 
 @pytest.mark.parametrize(

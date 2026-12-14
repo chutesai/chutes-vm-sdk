@@ -8,6 +8,7 @@ import os
 import shlex
 import stat
 import tarfile
+import threading
 import time
 from types import SimpleNamespace
 
@@ -24,6 +25,15 @@ SERVER = "srv-0001"
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
 WG_KEY = "c" * 43 + "="
 OWNER = "c00fcd19-a647-559f-a4e0-6466853840d7"
+
+
+def _ended(data):
+    """A pipe's read end holding ``data`` (at most what a pipe buffers), its write end closed: ssh's
+    output, ended."""
+    read, write = os.pipe()
+    os.write(write, data)
+    os.close(write)
+    return os.fdopen(read, "rb")
 
 
 def _facts(server=SERVER, token_exp=None):
@@ -92,7 +102,7 @@ class World:
             # No real ssh in the tests: a process with no output and the world's exit status.
             self.ran.append((argv, kwargs))
             process = FakeProcess(b"", code=self.code)
-            process.stderr = io.BytesIO(b"")
+            process.stdout, process.stderr = _ended(b""), _ended(b"")
             return process
 
         monkeypatch.setattr(vms_tunnel, "popen", popen)
@@ -150,12 +160,13 @@ def test_exec_json_result(world, monkeypatch):
         returncode = 3
 
         def __init__(self):
-            self.stdout, self.stderr = io.BytesIO(b"out\n"), io.BytesIO(b"err\n")
+            self.stdout, self.stderr = _ended(b"out\n"), _ended(b"err\n")
 
-        def wait(self):
+        def wait(self, timeout=None):
+            waits.append(timeout)
             return self.returncode
 
-    seen = []
+    seen, waits = [], []
     monkeypatch.setattr(vms_tunnel, "popen", lambda argv, **kwargs: seen.append(kwargs) or Process())
     outcome = _invoke("exec", "--json", CONTAINER, "--", "sh", "-c", "exit 3")
     assert outcome.exit_code == 3, outcome.output
@@ -164,7 +175,11 @@ def test_exec_json_result(world, monkeypatch):
     assert document["exit_code"] == 3 and document["stdout"] == "out\n" and document["stderr"] == "err\n"
     assert document["verified"] is True and document["session"] == "new" and document["via"] == "client"
     assert isinstance(document["duration_ms"], int) and document["timed_out"] is False
-    assert seen[0]["stdin"] is vms_access.subprocess.DEVNULL
+    assert seen[0]["stdin"] is vms_access.subprocess.DEVNULL and waits == [None]
+    # A command that ends within its --timeout: waited for with what is left of it.
+    outcome = _invoke("exec", "--json", "--timeout", "2m", CONTAINER, "--", "sh", "-c", "exit 3")
+    assert outcome.exit_code == 3 and json.loads(outcome.stdout)["timed_out"] is False
+    assert 110 < waits[1] <= 120
 
 
 def test_exec_workdir_and_env_run_the_command_through_sh(world):
@@ -206,11 +221,20 @@ def test_the_exec_script_runs_in_the_directory_with_the_variables(tmp_path):
 
 
 class _Hanging:
-    """ssh that runs until it is killed, having written some output."""
+    """ssh through the session's master, running until it is killed, having written some output.
+    As the master does while the remote command runs on, something else holds the write ends of
+    its pipes, killed or not."""
 
     def __init__(self):
-        self.stdout, self.stderr = io.BytesIO(b"partial"), io.BytesIO(b"")
+        self.held, pipes = [], []
+        for data in (b"partial", b"partial error"):
+            read, write = os.pipe()
+            os.write(write, data)
+            self.held.append(write)
+            pipes.append(os.fdopen(read, "rb"))
+        self.stdout, self.stderr = pipes
         self.returncode, self.killed, self.waits = None, False, []
+        self.started = time.monotonic()
 
     def wait(self, timeout=None):
         self.waits.append(timeout)
@@ -221,32 +245,80 @@ class _Hanging:
     def kill(self):
         self.killed, self.returncode = True, -9
 
+    def let_go(self) -> bool:
+        """Whether nothing reads either pipe any more (a write finds no reader); ends the pipes."""
+        unread = []
+        for write in self.held:
+            try:
+                os.write(write, b"more")
+            except BrokenPipeError:
+                unread.append(write)
+        let_go = bool(self.held) and unread == self.held
+        self.end()
+        return let_go
 
-def test_exec_timeout_with_json_keeps_the_output_so_far(world, monkeypatch):
-    process = _Hanging()
-    monkeypatch.setattr(vms_tunnel, "popen", lambda argv, **kwargs: process)
-    outcome = _invoke("exec", "--json", "--timeout", "90s", CONTAINER, "--", "sleep", "1000")
+    def end(self):
+        for write in self.held:
+            os.close(write)
+        self.held = []
+
+
+@pytest.fixture
+def hanging(world, monkeypatch):
+    """Each ssh a command starts hangs (:class:`_Hanging`); their pipes end after the test."""
+    started = []
+
+    def popen(argv, **kwargs):
+        world.ran.append((argv, kwargs))
+        started.append(_Hanging())
+        return started[-1]
+
+    monkeypatch.setattr(vms_tunnel, "popen", popen)
+    yield started
+    for process in started:
+        process.end()
+
+
+def test_exec_timeout_with_json_keeps_the_output_so_far(world, hanging):
+    outcome = _invoke("exec", "--json", "--timeout", "1", CONTAINER, "--", "sleep", "1000")
     assert outcome.exit_code == vms_access.EXIT_TIMED_OUT, outcome.output
     document = json.loads(outcome.stdout)
     assert document["timed_out"] is True and document["exit_code"] == 124 and document["ok"] is False
-    assert document["stdout"] == "partial" and process.killed and process.waits[0] == 90
+    assert document["stdout"] == "partial" and document["stderr"] == "partial error" and hanging[0].killed
     assert "may still run in the container" in outcome.stderr
 
 
-def test_exec_timeout_without_json(world, monkeypatch):
-    seen = []
-
-    def run(argv, **kwargs):
-        seen.append(kwargs)
-        if "timeout" in kwargs:
-            raise vms_access.subprocess.TimeoutExpired(argv, kwargs["timeout"])
-        return SimpleNamespace(returncode=0)
-
-    monkeypatch.setattr(vms_tunnel, "run", run)
-    outcome = _invoke("exec", "--timeout", "2m", CONTAINER, "--", "sleep", "1000")
-    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT and seen[0]["timeout"] == 120
+def test_exec_timeout_without_json(world, hanging):
+    outcome = _invoke("exec", "--timeout", "1", CONTAINER, "--", "sleep", "1000")
+    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT and hanging[0].killed
+    # The output is passed on through pipes of the command's own, not handed to ssh.
+    assert outcome.stdout == "partial" and outcome.stderr.startswith("partial error")
     assert "may still run in the container" in outcome.stderr
-    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0 and "timeout" not in seen[1]
+    _, kwargs = world.ran[0]
+    assert kwargs["stdout"] is vms_access.subprocess.PIPE and kwargs["stderr"] is vms_access.subprocess.PIPE
+    assert kwargs["stdin"] is vms_access.subprocess.DEVNULL
+    # Without --timeout ssh writes to the command's own standard output and error.
+    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
+    assert world.ran[1][1] == {"stdin": vms_access.subprocess.DEVNULL}
+
+
+@pytest.mark.parametrize("output", [["--json"], []], ids=["json", "text"])
+def test_exec_answers_within_a_second_of_its_timeout(world, hanging, output):
+    """The session's ssh master keeps ssh's pipes open while the remote command runs on after the
+    timeout: the answer does not wait for them."""
+    outcome = _invoke("exec", *output, "--timeout", "1", CONTAINER, "--", "sleep", "1000")
+    answered = time.monotonic() - hanging[0].started
+    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT, outcome.output
+    assert 1 <= answered < 2
+
+
+@pytest.mark.parametrize("output", [["--json"], []], ids=["json", "text"])
+def test_exec_timeout_leaves_no_thread_and_lets_go_of_the_pipes(world, hanging, output):
+    before = set(threading.enumerate())
+    outcome = _invoke("exec", *output, "--timeout", "1", CONTAINER, "--", "sleep", "1000")
+    assert outcome.exit_code == vms_access.EXIT_TIMED_OUT, outcome.output
+    assert [thread for thread in threading.enumerate() if thread not in before] == []
+    assert hanging[0].let_go()
 
 
 def test_exec_interactive_passes_standard_input(world):
@@ -706,8 +778,8 @@ def test_exec_via_gateway(world, monkeypatch):
         proxy = next(value for value in argv if value.startswith("ProxyCommand="))
         known = argv[argv.index("-o", argv.index("/dev/null")) + 1].removeprefix("UserKnownHostsFile=")
         seen.update(argv=argv, proxy=proxy, known=open(known).read())
-        process = FakeProcess(b"uid=0(root)\n")
-        process.stderr = io.BytesIO(b"")
+        process = FakeProcess()
+        process.stdout, process.stderr = _ended(b"uid=0(root)\n"), _ended(b"")
         return process
 
     monkeypatch.setattr(vms_tunnel, "popen", popen)

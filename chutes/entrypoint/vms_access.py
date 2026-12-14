@@ -26,6 +26,7 @@ import io
 import os
 import posixpath
 import re
+import selectors
 import shlex
 import shutil
 import subprocess  # nosec B404 - the user's own ssh client, fixed argv
@@ -46,8 +47,9 @@ from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profil
 EXIT_NOT_STARTED = 125
 # `vms exec --timeout`: the command ran that long (as timeout(1) exits).
 EXIT_TIMED_OUT = 124
-# How long the output of a command ended by --timeout is still read once ssh is stopped.
-DRAIN_SECONDS = 5
+# How long the output of a command ended by --timeout is still read once ssh is stopped (what was
+# already on its way); its pipes are closed then.
+DRAIN_SECONDS = 0.5
 ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 GATEWAY = "ssh.chutes.ai"
 GATEWAY_USER = "gw"
@@ -506,44 +508,71 @@ def gateway_argv(profile: str, container_id: str, remote: Optional[str], *, iden
 # --- running a remote command -------------------------------------------------------------------------
 
 
-def _capture(process, limit: int = MAX_CAPTURE, timeout: Optional[float] = None) -> tuple:
-    """Read a process's standard output and error to their ends (each kept up to ``limit`` bytes):
-    ``((stdout, cut), (stderr, cut), timed_out)``. With ``timeout`` the process is killed once it
-    has run that long, and what it wrote by then is kept."""
-    import threading
+def _capture(process, limit: int = MAX_CAPTURE, timeout: Optional[float] = None,
+             relay: Optional[tuple] = None) -> tuple:
+    """Read a process's standard output and error (pipes) to their ends, in this thread:
+    ``((stdout, cut), (stderr, cut), timed_out)``, each kept up to ``limit`` bytes; with ``relay``
+    (two binary streams) each is written on to its stream as it arrives instead, and nothing is
+    kept.
 
+    With ``timeout`` the process is killed once it has run that long. What reached this computer
+    by then, or within :data:`DRAIN_SECONDS` after, is kept, and the pipes are closed then: the
+    session's ssh master, which ssh hands them to, holds them open while the remote command runs
+    on. The master itself is left as it is."""
     names = ("stdout", "stderr")
     kept = {name: [] for name in names}
     totals = dict.fromkeys(names, 0)
+    streams = {name: getattr(process, name) for name in names}
+    outputs = dict(zip(names, relay)) if relay is not None else None
+    selector = selectors.DefaultSelector()
 
-    def drain(name, stream):
-        read = getattr(stream, "read1", stream.read)
-        while True:
-            chunk = read(CHUNK)
-            if not chunk:
-                break
-            if totals[name] < limit:
-                kept[name].append(chunk[: limit - totals[name]])
-            totals[name] += len(chunk)
+    def read(until: Optional[float]) -> None:
+        """Read until both pipes end, or until the monotonic time ``until``."""
+        while selector.get_map():
+            wait = None if until is None else until - time.monotonic()
+            if wait is not None and wait <= 0:
+                return
+            for key, _ in selector.select(wait):
+                name, chunk = key.data, os.read(key.fd, CHUNK)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                elif outputs is None:
+                    if totals[name] < limit:
+                        kept[name].append(chunk[: limit - totals[name]])
+                    totals[name] += len(chunk)
+                else:
+                    try:
+                        outputs[name].write(chunk)
+                        outputs[name].flush()
+                    except (OSError, ValueError):
+                        # Nothing reads that output any more: it is no longer passed on.
+                        selector.unregister(key.fileobj)
 
-    threads = [threading.Thread(target=drain, args=(name, getattr(process, name)), daemon=True)
-               for name in names]
-    for thread in threads:
-        thread.start()
     timed_out = False
-    if timeout is None:
-        process.wait()
-    else:
-        try:
-            process.wait(timeout=timeout)
-        except subprocess.TimeoutExpired:
-            timed_out = True
-            with contextlib.suppress(OSError):
-                process.kill()
+    try:
+        for name in names:
+            selector.register(streams[name], selectors.EVENT_READ, name)
+        deadline = None if timeout is None else time.monotonic() + timeout
+        read(deadline)
+        if deadline is None:
             process.wait()
-    for thread in threads:
-        # Once ssh is gone its pipes close; a pipe something else still holds is read no longer.
-        thread.join(None if not timed_out else DRAIN_SECONDS)
+        else:
+            try:
+                process.wait(timeout=max(0.0, deadline - time.monotonic()))
+            except subprocess.TimeoutExpired:
+                timed_out = True
+                with contextlib.suppress(OSError):
+                    process.kill()
+                process.wait()
+                read(time.monotonic() + DRAIN_SECONDS)
+    except BaseException:
+        with contextlib.suppress(OSError):
+            process.kill()
+        raise
+    finally:
+        selector.close()
+        for stream in streams.values():
+            stream.close()
     return (
         *((b"".join(kept[name]), totals[name] > limit) for name in names),
         timed_out,
@@ -636,12 +665,15 @@ def exec_command(
                 code = process.returncode
             else:
                 options = {} if interactive else {"stdin": subprocess.DEVNULL}
-                if seconds is not None:
-                    options["timeout"] = seconds
-                try:
+                if seconds is None:
                     code = vms_tunnel.run(argv, **options).returncode
-                except subprocess.TimeoutExpired:
-                    timed_out = True
+                else:
+                    # Through pipes of this command's own, passed on as the output arrives: the
+                    # session's ssh master would hold this command's standard output and error
+                    # open while the remote command runs on after the timeout.
+                    process = vms_tunnel.popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, **options)
+                    *_, timed_out = _capture(process, timeout=seconds, relay=(sys.stdout.buffer, sys.stderr.buffer))
+                    code = process.returncode
                 out = err = None
             duration = int((time.monotonic() - started) * 1000)
             if timed_out:

@@ -253,7 +253,8 @@ LabelFilter = Annotated[
 Labels = Annotated[Optional[Dict[str, str]], Field(description="Labels k: v on what this makes (at most 16).")]
 Ttl = Annotated[
     Optional[str],
-    Field(description="Stop and delete it after this long: 60s to 90d, e.g. 90m, 2h (the site enforces it)."),
+    Field(description="End it after this long: 60s to 90d, e.g. 90m, 2h (the site enforces it): a "
+                      "container is stopped and its machine deleted, a VM is stopped and deleted."),
 ]
 Where = Annotated[
     Optional[Literal["bare-metal", "cloud"]],

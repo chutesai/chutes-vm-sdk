@@ -44,8 +44,8 @@ Chutes balance until it is deleted.
 
 - Creates: pass `--idempotency-key K`, one key per resource you mean to make. After a lost answer
   or exit 12, run the same command with the same key: it returns the first result.
-- Clean up: give what you make `--ttl` (the site deletes it after that long) and a label such as
-  `--label run=$RUN_ID`. In a final step, also after a failure, run
+- Clean up: give what you make `--ttl` (after that long the site stops it and deletes its machine)
+  and a label such as `--label run=$RUN_ID`. In a final step, also after a failure, run
   `vms rm --label run=$RUN_ID --yes --json`.
 - Commands that delete (`vms rm`, `vms vm rm`, `vms volume delete`, `vms image rm`,
   `vms endpoint rm`) need `--yes`. Pass it for what you made in this task, or once the user agrees.

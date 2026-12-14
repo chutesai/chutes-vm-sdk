@@ -71,7 +71,10 @@ def _echo(text) -> None:
 
 LABEL_KEY = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?")
 LABEL_VALUE = re.compile(r"[A-Za-z0-9._:/@+-]{0,128}")
-TTL_HELP = "Stop and delete it after this long: 60s to 90d, e.g. 90m, 2h, 7d (the server enforces it)."
+TTL_HELP = (
+    "End it after this long: 60s to 90d, e.g. 90m, 2h, 7d (the server enforces it): a container is "
+    "stopped and its machine deleted (vms rm also removes its record), a VM is stopped and deleted."
+)
 LABEL_HELP = "A label k=v on what this makes (repeat, at most 16)."
 
 

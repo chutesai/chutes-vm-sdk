@@ -285,6 +285,12 @@ def test_a_vm_delete_refused_while_running_says_to_stop_it_first(code):
     assert "stop it first" in error.message
 
 
+def test_an_unlock_over_ssh_reviews_trust_save_says_chutes_saves_it():
+    error = cli_contract.classify(auth.TrustBrokerRefusal("trust", 409, "trust_saved_by_chutes"))
+    assert error.code == "trust_saved_by_chutes" and error.exit_code == 6
+    assert "unlocks over SSH" in error.message
+
+
 def test_a_volume_without_egress_names_the_flag():
     error = cli_contract.classify(auth.BrokerRefusal("containers", 422, "volume_egress_required"))
     assert "--egress" in error.hint

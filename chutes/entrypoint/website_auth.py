@@ -451,6 +451,11 @@ _TRUST_PROBLEMS = {
         "This website needs a newer program client to save this review's trust "
         "file: install the program client the website serves, then run the same command again."
     ),
+    # An owner-VM review with unlock over SSH: Chutes' gateway saves its trust file.
+    "trust_saved_by_chutes": (
+        "This VM unlocks over SSH: Chutes saves its trust file, so it needs no trust save here. "
+        "Launch it as it is, or review it again with your client unlocking it."
+    ),
 }
 _TRUST_PATHS = ("trust", "trust-saved")
 # Capabilities a website network's requests also name: pool-receipt-log/v1 reads a bare-metal pool

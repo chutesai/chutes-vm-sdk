@@ -17,8 +17,8 @@ from chutes import cli, cli_contract, vms_api, vms_gamma
 from chutes.entrypoint import vms_containers
 from chutes.entrypoint import website_auth as auth
 from vms_api_support import (
-    GAMMA_HOTKEY, GAMMA_SEED, KEY, OTHER_RECEIVER, RECEIVER, USER, VECTORS, ApiV1, Refusal, Response,
-    btauth_payload, gamma_keyfile,
+    GAMMA_HOTKEY, GAMMA_SEED, KEY, OTHER_RECEIVER, RECEIVER, USER, VECTORS, WHOAMI_RECEIVER, ApiV1,
+    Refusal, Response, btauth_payload, gamma_keyfile,
 )
 
 
@@ -121,6 +121,79 @@ def test_every_signature_has_a_fresh_nonce(wallets):
     assert "seed" not in repr(signer).lower() and SEED_TEXT not in repr(signer).lower()
 
 
+def test_the_whoami_is_the_hotkeys_own_users_me_for_api_chutes_ai(wallets):
+    from bittensor_wallet import Keypair
+
+    signer = vms_gamma.load_signer("ci-wallet", "ci-hotkey", str(wallets))
+    headers = signer.headers("POST", "/api/v1/containers", b"{}", RECEIVER, whoami=WHOAMI_RECEIVER)
+    assert headers["X-Gamma-Whoami-Receiver"] == WHOAMI_RECEIVER
+    nonce = int(headers["X-Gamma-Whoami-Nonce"])
+    payload = btauth_payload("GET", "/users/me", b"", nonce, signer.ss58, WHOAMI_RECEIVER)
+    signature = bytes.fromhex(headers["X-Gamma-Whoami-Signature"].removeprefix("0x"))
+    verifier = Keypair(ss58_address=signer.ss58)
+    assert verifier.verify(payload, signature)
+    # For that one read at api.chutes.ai only: not the request's, not for the site's receiver.
+    request = btauth_payload("POST", "/api/v1/containers", b"{}", nonce, signer.ss58, RECEIVER)
+    assert not verifier.verify(request, signature)
+    site = btauth_payload("GET", "/users/me", b"", nonce, signer.ss58, RECEIVER)
+    assert not verifier.verify(site, signature)
+    # Never for the site's own receiver; and none without a whoami receiver.
+    with pytest.raises(ValueError):
+        signer.headers("GET", "/api/v1/whoami", b"", RECEIVER, whoami=RECEIVER)
+    assert "X-Gamma-Whoami-Signature" not in signer.headers("GET", "/api/v1/whoami", b"", RECEIVER)
+    # Each attempt's whoami has a fresh nonce too.
+    nonces = {
+        signer.headers("GET", "/api/v1/whoami", b"", RECEIVER, whoami=WHOAMI_RECEIVER)["X-Gamma-Whoami-Nonce"]
+        for _ in range(20)
+    }
+    assert len(nonces) == 20
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"receiver": OTHER_RECEIVER},
+        {"receiver": RECEIVER},
+        {"url": "https://api.chutes.ai/users/me/keys"},
+        {"method": "POST"},
+        {"headers": {"receiver": "X-Other"}},
+        "not a description",
+    ],
+    ids=["not-a-publisher", "the-sites-receiver", "another-url", "another-method", "other-headers", "junk"],
+)
+def test_a_whoami_the_client_would_not_sign_stops_before_anything_is_signed(api, wallets, monkeypatch, change):
+    original = api.handle
+
+    def described(method, url, body, params, headers, data=None):
+        answer = original(method, url, body, params, headers, data)
+        if url.endswith("/api/v1/gamma"):
+            site = json.loads(answer._raw)
+            whoami = change if isinstance(change, str) else {**site["whoami"], **change}
+            answer = Response(200, {**site, "whoami": whoami})
+        return answer
+
+    monkeypatch.setattr(api, "handle", described)
+    outcome = run("auth", "gamma", "--wallet", "ci-wallet", "--hotkey", "ci-hotkey",
+                  "--wallet-path", str(wallets), "--profile", "vms", "--json")
+    assert outcome.exit_code == cli_contract.EXIT_PLATFORM
+    assert error(outcome)["code"] == "gamma_discovery_invalid"
+    assert api.signed == [] and not vms_gamma.config_path("vms").exists()
+
+
+def test_a_config_saved_without_a_whoami_receiver_reads_the_sites(api, wallets):
+    assert run("auth", "gamma", "--wallet", "ci-wallet", "--hotkey", "ci-hotkey",
+               "--wallet-path", str(wallets), "--profile", "vms", "--json").exit_code == 0
+    path = vms_gamma.config_path("vms")
+    saved = json.loads(path.read_text())
+    del saved["whoami"]
+    path.write_text(json.dumps(saved))
+    os.chmod(path, 0o600)
+    vms_gamma.forget()
+    api.whoamis.clear()
+    assert document(run("whoami", "--profile", "vms", "--json"))["credential"] == "gamma"
+    assert [receiver for receiver, _ in api.whoamis] == [WHOAMI_RECEIVER]
+
+
 # --- the hotkey file ------------------------------------------------------------------------------------
 
 
@@ -176,7 +249,7 @@ def test_auth_gamma_checks_the_hotkey_and_saves_where_it_is_not_the_key(api, wal
                   "--wallet-path", str(wallets), "--profile", "vms", "--json")
     result = document(outcome)
     assert result["kind"] == "gamma" and result["id"] == GAMMA_HOTKEY
-    assert result["user_id"] == USER and result["credential"] == "gamma" and result["gamma_only"] is True
+    assert result["user_id"] == USER and result["credential"] == "gamma" and "gamma_only" not in result
     assert result["receiver"] == RECEIVER and result["wallet"] == "ci-wallet" and result["hotkey_name"] == "ci-hotkey"
     # The receiver is read without a credential; whoami is signed, with no Authorization.
     assert api.calls()[:2] == [("GET", "/api/v1/gamma"), ("GET", "/api/v1/whoami")]
@@ -185,15 +258,18 @@ def test_auth_gamma_checks_the_hotkey_and_saves_where_it_is_not_the_key(api, wal
     (whoami,) = api.headers("/api/v1/whoami")
     assert "Authorization" not in whoami and whoami["X-Bittensor-Hotkey"] == GAMMA_HOTKEY
     assert api.signed == [("GET", "/api/v1/whoami", b"", int(whoami["X-Bittensor-Nonce"]))]
+    # With the hotkey's own GET https://api.chutes.ai/users/me, for api.chutes.ai's receiver.
+    assert api.whoamis == [(WHOAMI_RECEIVER, int(whoami["X-Gamma-Whoami-Nonce"]))]
     path = vms_gamma.config_path("vms")
     assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
     saved = json.loads(path.read_text())
     assert saved == {"schema": "chutes.vms-gamma.v1", "profile": "vms", "wallet": "ci-wallet",
-                     "hotkey": "ci-hotkey", "path": str(wallets), "ss58": GAMMA_HOTKEY, "receiver": RECEIVER}
+                     "hotkey": "ci-hotkey", "path": str(wallets), "ss58": GAMMA_HOTKEY, "receiver": RECEIVER,
+                     "whoami": WHOAMI_RECEIVER}
     assert_no_secret(path.read_text(), outcome.stdout, outcome.stderr)
     # The saved hotkey signs the next command.
     result = document(run("whoami", "--profile", "vms", "--json"))
-    assert result["credential"] == "gamma" and result["gamma"] == {"hotkey": GAMMA_HOTKEY, "gamma_only": True}
+    assert result["credential"] == "gamma" and result["gamma"] == {"hotkey": GAMMA_HOTKEY}
     assert result["key"] is None
     assert "Authorization" not in api.headers("/api/v1/whoami")[-1]
 
@@ -384,7 +460,7 @@ def test_status_and_logout(api, wallets):
                "--wallet-path", str(wallets), "--profile", "vms", "--json").exit_code == 0
     result = document(run("auth", "status", "--profile", "vms", "--json"))
     assert result["kind"] == "auth_status" and result["credential"] == "gamma" and result["hotkey"] == GAMMA_HOTKEY
-    assert result["user_id"] == USER and result["gamma_only"] is True
+    assert result["user_id"] == USER and "gamma_only" not in result
     before = (wallets / "ci-wallet" / "hotkeys" / "ci-hotkey").read_bytes()
     result = document(run("auth", "logout", "--profile", "vms", "--json"))
     assert result["credentials"] == [{"kind": "gamma", "id": GAMMA_HOTKEY}]

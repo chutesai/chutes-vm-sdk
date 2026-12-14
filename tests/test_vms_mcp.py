@@ -594,7 +594,7 @@ def test_the_tools_sign_with_a_hotkey_the_same_way(api, monkeypatch, tmp_path):
     api.gamma = {GAMMA_HOTKEY: False}
     is_error, answer = call("whoami")
     assert not is_error and answer["credential"] == "gamma"
-    assert answer["gamma"] == {"hotkey": GAMMA_HOTKEY, "gamma_only": False}
+    assert answer["gamma"] == {"hotkey": GAMMA_HOTKEY}
     is_error, answer = call("offers")
     assert not is_error
     signed = [headers for _, template, _, headers in api.requests if template != "/api/v1/gamma"]

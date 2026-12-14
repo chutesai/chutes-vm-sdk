@@ -433,9 +433,12 @@ class _Signed:
         self.data = json.dumps(body, separators=(",", ":")).encode() if body is not None else None
         self.profile, self.found, self.method = profile, found, method
         self.receiver = vms_gamma.receiver(profile, found.gamma)
+        self.whoami = vms_gamma.whoami_receiver(profile, found.gamma)
 
     def headers(self) -> dict:
-        return self.found.signer.headers(self.method, self.target, self.data or b"", self.receiver)
+        return self.found.signer.headers(
+            self.method, self.target, self.data or b"", self.receiver, whoami=self.whoami
+        )
 
 
 
@@ -454,7 +457,8 @@ def gamma_headers(profile: str, method: str, url: str, data: Optional[bytes], to
     if not url.startswith(origin + "/"):
         raise ValueError("A signed request goes only to the profile's own origin.")
     return found.signer.headers(
-        method, url[len(origin):], data or b"", vms_gamma.receiver(profile, found.gamma)
+        method, url[len(origin):], data or b"", vms_gamma.receiver(profile, found.gamma),
+        whoami=vms_gamma.whoami_receiver(profile, found.gamma),
     )
 
 

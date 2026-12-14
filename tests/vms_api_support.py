@@ -39,6 +39,9 @@ RECEIVER = VECTORS["receiver_ss58"]
 OTHER_RECEIVER = VECTORS["other_receiver_ss58"]
 GAMMA_HEADERS = ("X-Bittensor-Version", "X-Bittensor-Hotkey", "X-Bittensor-Receiver",
                  "X-Bittensor-Nonce", "X-Bittensor-Signature")
+# api.chutes.ai's gamma service hotkey the site names for the whoami (a throwaway address here).
+WHOAMI_RECEIVER = "5CS3g6nVJM6ouns8n9buN9CzFf2C1YDHVcVGRcxoirKs2xbV"
+WHOAMI_HEADERS = ("X-Gamma-Whoami-Receiver", "X-Gamma-Whoami-Nonce", "X-Gamma-Whoami-Signature")
 
 
 def gamma_keyfile(directory, wallet="ci-wallet", hotkey="ci-hotkey", *, seed=GAMMA_SEED, address=GAMMA_HOTKEY,
@@ -278,12 +281,14 @@ class ApiV1:
 
     def __init__(self, user=USER, keys=(KEY,), gamma=None):
         self.user, self.keys = user, set(keys)
-        # Hotkeys this site admits (address -> gamma_only), its receiver, the nonces it has seen
-        # and each signed request as received (method, target, body bytes, nonce).
+        # Hotkeys this site admits, its receiver, the nonces it has seen, each signed request as
+        # received (method, target, body bytes, nonce) and each whoami (receiver, nonce).
         self.gamma = dict(gamma or {})
         self.receiver = RECEIVER
+        self.whoami_receiver = WHOAMI_RECEIVER
         self.nonces = set()
         self.signed = []
+        self.whoamis = []
         self.scopes = {KEY: ["compute"]}
         self.requests = []  # (method, path template, body, headers)
         self.params = []
@@ -334,8 +339,8 @@ class ApiV1:
         from chutes import vms_gamma
 
         monkeypatch.setattr(requests, "Session", self.session())
-        # api.chutes.ai's gamma service hotkeys: none of this site's receivers.
-        monkeypatch.setattr(vms_gamma, "production_publishers", lambda: frozenset())
+        # api.chutes.ai's gamma service hotkeys: the whoami's receiver, none of this site's.
+        monkeypatch.setattr(vms_gamma, "production_publishers", lambda: frozenset({WHOAMI_RECEIVER}))
         return self
 
     def handle(self, method, url, body, params, headers, data=None):
@@ -360,6 +365,14 @@ class ApiV1:
             return Response(200, {"kind": "gamma", "protocol": "btauth/1", "receiver": self.receiver,
                                   "max_age_seconds": 10, "allowed_skew_seconds": 2,
                                   "schemes": ["sr25519", "ed25519", "hashed", "hashed-ed25519"],
+                                  "whoami": {
+                                      "method": "GET", "url": "https://api.chutes.ai/users/me",
+                                      "receiver": self.whoami_receiver,
+                                      "headers": {"receiver": "X-Gamma-Whoami-Receiver",
+                                                  "nonce": "X-Gamma-Whoami-Nonce",
+                                                  "signature": "X-Gamma-Whoami-Signature",
+                                                  "crypto": "X-Gamma-Whoami-Crypto"},
+                                  },
                                   "services": "https://api.chutes.ai/gamma/services.json",
                                   "balance": "https://api.chutes.ai/gamma/balance"})
         found = [
@@ -436,6 +449,18 @@ class ApiV1:
             raise Refusal(401, "gamma_replayed", "Replayed btauth/1 request.")
         self.nonces.add((hotkey, nonce))
         self.signed.append((method, target, raw, nonce))
+        # The hotkey's own GET https://api.chutes.ai/users/me, which the site relays there.
+        if any(headers.get(name) is None for name in WHOAMI_HEADERS):
+            raise Refusal(401, "gamma_whoami_required", "Update the vms client.")
+        whoami_receiver = headers["X-Gamma-Whoami-Receiver"]
+        whoami_nonce = int(headers["X-Gamma-Whoami-Nonce"])
+        whoami_payload = btauth_payload("GET", "/users/me", b"", whoami_nonce, hotkey, whoami_receiver)
+        whoami_signature = bytes.fromhex(headers["X-Gamma-Whoami-Signature"].removeprefix("0x"))
+        if whoami_receiver != self.whoami_receiver or not Keypair(ss58_address=hotkey).verify(
+            whoami_payload, whoami_signature
+        ):
+            raise Refusal(401, "gamma_whoami_invalid", "Invalid whoami.")
+        self.whoamis.append((whoami_receiver, whoami_nonce))
         if hotkey not in self.gamma:
             raise Refusal(402, "insufficient_balance", "Spend gamma at a Chutes service hotkey first.")
 
@@ -468,7 +493,7 @@ class ApiV1:
             hotkey = headers["X-Bittensor-Hotkey"]
             return 200, {"kind": "whoami", "id": self.user, "user_id": self.user, "username": USERNAME,
                          "credential": "gamma", "key": None,
-                         "gamma": {"hotkey": hotkey, "gamma_only": self.gamma[hotkey]},
+                         "gamma": {"hotkey": hotkey},
                          "access": {"compute": True, "sandboxes": True, "staff": False},
                          "balance": {"available_usd": self.balance, "launch_minimum_usd": None}}
         token = headers["Authorization"].removeprefix("Bearer ")

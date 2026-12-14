@@ -7,7 +7,11 @@ protocol, the scheme, the method, the request target (path and query exactly as 
 of the body exactly as sent, a nanosecond nonce, the hotkey and the site's receiver. Every attempt,
 retries included, is signed again with a fresh nonce.
 
-The receiver is the site's own (``GET /api/v1/gamma``). The hotkey is read from a wallet's keyfile
+The receiver is the site's own (``GET /api/v1/gamma``). Beside each request the hotkey also signs
+its own ``GET https://api.chutes.ai/users/me`` for the api.chutes.ai gamma service hotkey the site
+names (``whoami``), sent in the ``X-Gamma-Whoami-*`` headers: the site's validator relays it to
+api.chutes.ai, once, to learn the account the hotkey acts as. That signature acts at api.chutes.ai
+for that one read only, within its ten seconds. The hotkey is read from a wallet's keyfile
 (``<wallet path>/<wallet>/hotkeys/<hotkey>``, unencrypted, sr25519), only its ``secretSeed``, and
 only in memory; this client never prints, logs or stores key material. ``vms auth gamma`` saves
 where the hotkey is (``<profile dir>/<profile>.gamma.json``, mode 0600), never the key itself;
@@ -38,6 +42,19 @@ HEADER_RECEIVER = "X-Bittensor-Receiver"
 HEADER_NONCE = "X-Bittensor-Nonce"
 HEADER_SIGNATURE = "X-Bittensor-Signature"
 HEADER_CRYPTO = "X-Bittensor-Crypto"
+HEADER_WHOAMI_RECEIVER = "X-Gamma-Whoami-Receiver"
+HEADER_WHOAMI_NONCE = "X-Gamma-Whoami-Nonce"
+HEADER_WHOAMI_SIGNATURE = "X-Gamma-Whoami-Signature"
+HEADER_WHOAMI_CRYPTO = "X-Gamma-Whoami-Crypto"
+WHOAMI_METHOD = "GET"
+WHOAMI_URL = "https://api.chutes.ai/users/me"
+WHOAMI_TARGET = "/users/me"
+WHOAMI_HEADERS = {
+    "receiver": HEADER_WHOAMI_RECEIVER,
+    "nonce": HEADER_WHOAMI_NONCE,
+    "signature": HEADER_WHOAMI_SIGNATURE,
+    "crypto": HEADER_WHOAMI_CRYPTO,
+}
 
 PROFILE = "vms"
 WALLET_ENV = "CHUTES_VMS_GAMMA_WALLET"
@@ -113,21 +130,37 @@ class Signer:
     _keypair: object = field(repr=False, compare=False, default=None)
 
     def headers(self, method: str, target: str, body: bytes, receiver: str,
-                nonce: Optional[int] = None) -> dict:
-        """The btauth/1 headers of one request (a fresh nanosecond nonce unless one is given)."""
+                nonce: Optional[int] = None, whoami: Optional[str] = None) -> dict:
+        """The btauth/1 headers of one request (a fresh nanosecond nonce unless one is given), and
+        with ``whoami`` (an api.chutes.ai gamma service hotkey) the hotkey's own signed
+        ``GET https://api.chutes.ai/users/me`` for it, with a fresh nonce of its own."""
         nonce = time.time_ns() if nonce is None else int(nonce)
         payload = build_payload(
             scheme=SCHEME, method=method, target=target, body=body, nonce=nonce,
             hotkey=self.ss58, receiver=receiver,
         )
         signature = self._keypair.sign(payload)
-        return {
+        headers = {
             HEADER_VERSION: VERSION,
             HEADER_HOTKEY: self.ss58,
             HEADER_RECEIVER: receiver,
             HEADER_NONCE: str(nonce),
             HEADER_SIGNATURE: "0x" + bytes(signature).hex(),
         }
+        if whoami is not None:
+            if whoami == receiver:
+                raise ValueError("The whoami is signed for api.chutes.ai, never for the site.")
+            whoami_nonce = time.time_ns()
+            whoami_payload = build_payload(
+                scheme=SCHEME, method=WHOAMI_METHOD, target=WHOAMI_TARGET, body=b"",
+                nonce=whoami_nonce, hotkey=self.ss58, receiver=whoami,
+            )
+            headers.update({
+                HEADER_WHOAMI_RECEIVER: whoami,
+                HEADER_WHOAMI_NONCE: str(whoami_nonce),
+                HEADER_WHOAMI_SIGNATURE: "0x" + bytes(self._keypair.sign(whoami_payload)).hex(),
+            })
+        return headers
 
 
 def _name(value, what: str) -> str:
@@ -226,6 +259,7 @@ class Config:
     ss58: Optional[str] = None
     receiver: Optional[str] = None
     path: Optional[str] = None
+    whoami: Optional[str] = None
 
 
 def env_config(profile: str) -> Optional[Config]:
@@ -269,17 +303,20 @@ def read_config(profile: str) -> Optional[Config]:
         or not isinstance(value.get("hotkey"), str)
         or not (value.get("path") is None or isinstance(value.get("path"), str))
         or not (value.get("receiver") is None or valid_ss58(value.get("receiver")))
+        or not (value.get("whoami") is None or valid_ss58(value.get("whoami")))
     ):
         raise _refusal(CONFIG_INVALID, f"{path} is not a hotkey config this client wrote.",
                        hint="Run vms auth gamma again.")
     ss58 = value.get("ss58") if isinstance(value.get("ss58"), str) else None
     return Config(profile, _name(value["wallet"], "wallet"), _name(value["hotkey"], "hotkey"),
                   value.get("path"), "file", ss58=ss58, receiver=value.get("receiver"),
-                  path=str(path))
+                  path=str(path), whoami=value.get("whoami"))
 
 
-def write_config(profile: str, signer: Signer, wallet_path: Optional[str], receiver: str) -> str:
-    """Save where ``signer``'s hotkey is for ``profile`` (mode 0600; no key material)."""
+def write_config(profile: str, signer: Signer, wallet_path: Optional[str], receiver: str,
+                 whoami: Optional[str] = None) -> str:
+    """Save where ``signer``'s hotkey is for ``profile``, and the site's receiver and whoami
+    receiver (mode 0600; no key material)."""
     path = config_path(profile)
     document = {
         "schema": CONFIG_SCHEMA,
@@ -289,6 +326,7 @@ def write_config(profile: str, signer: Signer, wallet_path: Optional[str], recei
         "path": wallet_path,
         "ss58": signer.ss58,
         "receiver": receiver,
+        "whoami": whoami,
     }
     descriptor, temporary = tempfile.mkstemp(prefix=".gamma-", dir=path.parent)
     try:
@@ -385,8 +423,41 @@ def discover(profile: str, *, fresh: bool = False) -> dict:
                 "nothing was signed.",
                 exit_code=cli_contract.EXIT_PLATFORM,
             )
+        site_whoami(answer)
         _receivers[profile] = answer
     return _receivers[profile]
+
+
+def site_whoami(answer: dict) -> Optional[str]:
+    """The api.chutes.ai gamma service hotkey the site asks the whoami to be signed for (its
+    ``whoami``), or None when it asks for none. It must be one api.chutes.ai publishes, so the
+    whoami acts nowhere but there, and only as ``GET /users/me``."""
+    whoami = answer.get("whoami")
+    if whoami is None:
+        return None
+    if (
+        not isinstance(whoami, dict)
+        or whoami.get("method") != WHOAMI_METHOD
+        or whoami.get("url") != WHOAMI_URL
+        or whoami.get("headers") != WHOAMI_HEADERS
+        or not valid_ss58(whoami.get("receiver"))
+        or whoami["receiver"] == answer.get("receiver")
+        or whoami["receiver"] not in production_publishers()
+    ):
+        raise cli_contract.CliError(
+            "gamma_discovery_invalid",
+            "The site's whoami description is not one this client signs: nothing was signed.",
+            exit_code=cli_contract.EXIT_PLATFORM,
+        )
+    return whoami["receiver"]
+
+
+def whoami_receiver(profile: str, config: Config, *, fresh: bool = False) -> Optional[str]:
+    """The api.chutes.ai gamma service hotkey this profile's whoami names: the saved one, else
+    the site's (``GET /api/v1/gamma``); None when the site asks for none."""
+    if config.whoami and not fresh:
+        return config.whoami
+    return site_whoami(discover(profile, fresh=fresh))
 
 
 def receiver(profile: str, config: Config, *, fresh: bool = False) -> str:

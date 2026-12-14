@@ -1191,8 +1191,9 @@ def gamma(
 ):
     """Sign this computer's vms requests with a Bittensor hotkey (btauth/1): the hotkey acts as
     its Chutes account, the one its gamma funded. The hotkey is checked, the site's receiver read
-    and a signed whoami made; then where the hotkey is (not the key) is saved here, mode 0600.
-    Key management stays with a signed-in browser session."""
+    and a signed whoami made (each request also carries the hotkey's signed GET /users/me for
+    api.chutes.ai, which the site relays there once); then where the hotkey is (not the key) is
+    saved here, mode 0600. Key management stays with a signed-in browser session."""
     from chutes import vms_api, vms_gamma
 
     try:
@@ -1200,10 +1201,11 @@ def gamma(
         if wallet_path is not None:
             wallet_path = os.path.abspath(os.path.expanduser(wallet_path))
         signer = vms_gamma.load_signer(wallet, hotkey, wallet_path)
-        receiver = vms_gamma.discover(profile, fresh=True)["receiver"]
+        site = vms_gamma.discover(profile, fresh=True)
+        receiver, whoami = site["receiver"], vms_gamma.site_whoami(site)
         config = vms_gamma.Config(
             profile, signer.wallet, signer.hotkey, wallet_path, "file", ss58=signer.ss58,
-            receiver=receiver,
+            receiver=receiver, whoami=whoami,
         )
         found = vms_api.Credential(
             key="", source="file", profile=profile, kind=vms_api.GAMMA, signer=signer, gamma=config,
@@ -1215,7 +1217,7 @@ def gamma(
         gamma_view = answer.get("gamma") if isinstance(answer.get("gamma"), dict) else {}
         if gamma_view.get("hotkey") not in (None, signer.ss58):
             raise ValueError("The website's whoami answer names another hotkey.")
-        path = vms_gamma.write_config(profile, signer, wallet_path, receiver)
+        path = vms_gamma.write_config(profile, signer, wallet_path, receiver, whoami)
         username = _inert(answer.get("username") or "?")
         typer.echo(
             f"Hotkey {signer.ss58} signs as {username} ({_inert(answer['user_id'])}); saved in {path}."
@@ -1234,7 +1236,6 @@ def gamma(
             hotkey=signer.ss58,
             wallet=signer.wallet,
             hotkey_name=signer.hotkey,
-            gamma_only=gamma_view.get("gamma_only"),
             receiver=receiver,
             path=path,
         )
@@ -1254,7 +1255,6 @@ def status(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
         if key is not None and key.kind == vms_api.GAMMA:
             answer = vms_api.request(profile, "GET", "/whoami", credential=key)
             answer = answer if isinstance(answer, dict) else {}
-            gamma_view = answer.get("gamma") if isinstance(answer.get("gamma"), dict) else {}
             where = (
                 "CHUTES_VMS_GAMMA_WALLET/HOTKEY" if key.source == "environment" else key.path
             )
@@ -1267,8 +1267,7 @@ def status(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
                 "auth_status", key.hotkey, profile=profile, credential="gamma",
                 source=key.source, path=key.path, hotkey=key.hotkey, wallet=key.signer.wallet,
                 hotkey_name=key.signer.hotkey, username=answer.get("username"),
-                user_id=answer.get("user_id"), gamma_only=gamma_view.get("gamma_only"),
-                access=answer.get("access"),
+                user_id=answer.get("user_id"), access=answer.get("access"),
             )
             return
         if key is not None:

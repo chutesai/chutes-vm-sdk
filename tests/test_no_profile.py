@@ -7,6 +7,7 @@ a ``--profile`` naming another is refused before any request.
 from __future__ import annotations
 
 import importlib
+import json
 import shlex
 import time
 
@@ -444,17 +445,26 @@ def test_owner_stop_and_start_follow_the_state_whatever_the_default(installed, o
     ]
 
 
-def test_a_byovm_verb_refuses_a_profile(monkeypatch, tmp_path):
+def test_a_vm_verb_without_owner_state_and_a_profile_acts_on_that_website(monkeypatch, tmp_path):
+    """Without owner state a --profile names the website of the VM: vm stop and rm act through it,
+    never through the Chutes API."""
+    from chutes.entrypoint import owner_vm as ovm
     from chutes.entrypoint import vm
 
     monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
-    calls = []
+    calls, website = [], []
     monkeypatch.setattr(vm, "request", lambda *args, **kwargs: calls.append(args) or {})
+    monkeypatch.setattr(
+        auth,
+        "owner_vm_request",
+        lambda profile, op, body: website.append((profile, op))
+        or {"schema": ovm.VM_SCHEMA, "vm_id": body["vm_id"], "state": "deleting"},
+    )
     other = "12345678-1234-4234-8234-123456789abc"
-    for verb in ("stop", "delete"):
-        outcome = run("vm", verb, other, "--profile", "other")
-        assert outcome.exit_code == 2 and "owner-administered VM" in outcome.output
-    assert calls == []
+    for arguments in (["stop"], ["delete", "--yes"]):
+        outcome = run("vm", *arguments, other, "--profile", "other")
+        assert outcome.exit_code == 0, outcome.output
+    assert calls == [] and website == [("other", "stop"), ("other", "delete"), ("other", "status")]
 
 
 def test_a_key_backup_of_another_profile_is_refused_before_anything_is_written(
@@ -511,6 +521,39 @@ def test_inspect_reads_an_owner_vm_through_its_states_website(installed, owner_v
     outcome = run("vm", "inspect", VM_ID, "--profile", "other")
     assert outcome.exit_code == 2 and "state_other_profile" in outcome.output
     assert len(owner_vm.requests) == 1
+
+
+def test_stop_start_and_delete_without_owner_state_use_the_default_website(installed, monkeypatch, tmp_path):
+    """A VM that unlocks over SSH (or whose keys another computer holds) has no owner state here:
+    its Stop, Start and Delete are the website's, never the Chutes API's."""
+    from chutes.entrypoint import owner_vm as ovm
+    from chutes.entrypoint import vm
+
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
+    other = "12345678-1234-4234-8234-123456789abc"
+    states = {"stop": "stopping", "start": "starting", "delete": "deleting", "status": "deleting"}
+    website = []
+    monkeypatch.setattr(
+        auth,
+        "owner_vm_request",
+        lambda profile, op, body: website.append((profile, op, body))
+        or {"schema": ovm.VM_SCHEMA, "vm_id": body["vm_id"], "state": states[op]},
+    )
+    monkeypatch.setattr(vm, "request", lambda *args, **kwargs: pytest.fail("no Chutes API call"))
+    installed("other")
+    outcome = run("vm", "stop", other, "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert json.loads(outcome.stdout)["state"] == "stopping"
+    assert run("vm", "start", other).exit_code == 0
+    outcome = run("vm", "delete", other, "--json")
+    assert outcome.exit_code != 0 and website[-1][1] == "start"  # Delete asks for --yes first
+    outcome = run("vm", "rm", other, "--yes", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert json.loads(outcome.stdout)["state"] == "deleting"
+    assert [op for _, op, _ in website] == ["stop", "start", "delete", "status"]
+    assert all(profile == "other" and body == {"vm_id": other} for profile, _, body in website)
+    outcome = run("vm", "stop", "not-a-uuid", "--json")
+    assert outcome.exit_code != 0 and "vm_id_invalid" in outcome.output
 
 
 def test_inspect_without_owner_state_uses_the_default_website_else_the_chutes_api(

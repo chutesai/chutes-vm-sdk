@@ -274,11 +274,46 @@ def _native_vm(profile):
         )
 
 
+def _site_vm(vm_id, profile):
+    """A VM this computer holds no owner state for, on the website this client uses (one that
+    unlocks over SSH, or whose keys another computer holds): ``(site, VM id)``; None without a
+    website (the Chutes API's VM)."""
+    from chutes.entrypoint import owner_vm, owner_vm_state
+
+    site = resolve_profile(profile)
+    if site is None:
+        return None
+    canonical = owner_vm_state.canonical_uuid(vm_id)
+    if canonical is None:
+        raise owner_vm.OwnerVmRefusal("vm_id_invalid", "a VM id is a UUID")
+    return site, canonical
+
+
+def _site_action(site, vm_id, op):
+    """Stop, Start or Delete of a website VM without owner state here: the website's own action
+    for the account that launched it; no key leaves or is forgotten on this computer."""
+    from chutes.entrypoint import owner_vm
+
+    answer = owner_vm.BrokerPlatform(site).act({"vm_id": vm_id}, op)
+    if op == "delete":
+        answer = owner_vm.BrokerPlatform(site).act({"vm_id": vm_id}, "status")
+    cli_contract.result("vm", vm_id, state=answer["state"], vm=answer)
+    typer.echo(f"{op}: the VM is {answer['state']}")
+    line = owner_vm.stop_line(answer)
+    if line:
+        typer.echo(line)
+    return answer
+
+
 @vm_app.command("stop")
 def stop(vm_id: str, profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP)):
     """Stop a VM (an owner-administered VM keeps its OS volume)."""
     if _owner_vm(vm_id):
         return _owner_action(vm_id, "stop", profile)
+    with _owner_errors():
+        found = _site_vm(vm_id, profile)
+        if found is not None:
+            return _site_action(*found, "stop")
     _native_vm(profile)
     _print(request("POST", f"/vm/workloads/{_id(vm_id)}/stop", {}))
 
@@ -308,6 +343,12 @@ def delete(
             _owner_state(vm_id, profile)  # this computer's state and its website, before asking
         _destructive(prompt, yes, "Deleting a VM")
         return _owner_delete(vm_id, profile, forget_keys=forget_keys)
+    with _owner_errors():
+        found = _site_vm(vm_id, profile)
+    if found is not None:
+        _destructive(prompt, yes, "Deleting a VM")
+        with _owner_errors():
+            return _site_action(*found, "delete")
     _native_vm(profile)
     _destructive(prompt, yes, "Deleting a VM")
     _print(request("DELETE", f"/vm/workloads/{_id(vm_id)}"))
@@ -1117,6 +1158,10 @@ def _owner_action(vm_id, op, profile=None, **body):
 def start(vm_id: str, profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP)):
     """Start a stopped owner-administered VM (it then waits for your unlock)."""
     if not _owner_vm(vm_id):
+        with _owner_errors():
+            found = _site_vm(vm_id, profile)
+            if found is not None:
+                return _site_action(*found, "start")
         raise typer.BadParameter("start is for owner-administered VMs; a BYOVM uses relaunch")
     _owner_action(vm_id, "start", profile)
 

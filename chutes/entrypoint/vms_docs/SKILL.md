@@ -107,6 +107,9 @@ vms whoami --json                                         # "credential": "gamma
   key; never print or copy the wallet's files.
 - The hotkey acts as its Chutes account. Making or revoking vms API keys still needs a signed-in
   browser session. An account with no gamma behind it is exit 7 (`insufficient_balance`).
+- Each signed request also carries the hotkey's signed `GET https://api.chutes.ai/users/me`, which
+  the site passes on once to learn the account (it can't be used for anything else). Clients before
+  0.7.1-vms.8 don't send it (`gamma_whoami_required`): update the client.
 
 ## MCP
 

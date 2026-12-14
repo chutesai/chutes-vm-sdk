@@ -323,6 +323,9 @@ def whoami(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
             f"Key: {_inert(key.get('id'))} ({', '.join(_inert(s) for s in key.get('scopes') or [])}), "
             f"expires {_inert(key.get('expires_at'))}"
         )
+        if isinstance(key.get("budget_usd"), (int, float)):
+            spent = key.get("spent_usd") if isinstance(key.get("spent_usd"), (int, float)) else 0.0
+            typer.echo(f"Budget: ${key['budget_usd']:.2f} (spent ${spent:.2f})")
     if gamma:
         typer.echo(f"Hotkey: {_inert(gamma.get('hotkey'))} (signs each request)")
     typer.echo("Access: " + ", ".join(f"{item}={'yes' if value else 'no'}" for item, value in access.items()))

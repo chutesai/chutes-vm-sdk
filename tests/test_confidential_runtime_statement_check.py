@@ -996,6 +996,27 @@ def test_a_starting_answers_retry_after_is_honoured_within_the_window(
     assert site.requests == [] and site.captures == []
 
 
+def test_the_vms_apis_lower_case_starting_code_is_a_starting_machine(site, monkeypatch):
+    """/api/v1 names the validator's codes in lower case: the same wait, the same text."""
+    headers = {"X-Compute-Problem": "evidence_placement_starting", "Retry-After": "45"}
+    sleeps = _starting(site, monkeypatch, lambda url, body: FakeResponse(409, headers=headers), 99)
+    clock = [0.0]
+
+    def sleep(seconds):
+        sleeps.append(seconds)
+        clock[0] += seconds
+
+    monkeypatch.setattr(check.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(check.time, "sleep", sleep)
+    outcome = site.run("connect")
+    assert outcome.exit_code == 6, outcome.output
+    assert (
+        "The machine is still starting (HTTP 409, EVIDENCE_PLACEMENT_STARTING). Connect again in "
+        "a minute." in outcome.output.splitlines()
+    )
+    assert sleeps == [45, 45]
+
+
 def test_a_retry_after_on_another_answer_changes_nothing(site, monkeypatch):
     """Only EVIDENCE_PLACEMENT_STARTING's Retry-After lengthens a wait."""
     def answer(url, body):

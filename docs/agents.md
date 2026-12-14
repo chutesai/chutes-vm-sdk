@@ -220,8 +220,9 @@ vms run alpine-3.24 --json
   `--tee tdx|snp`, `--region`, `--offer ID` (from `vms offers`), `--vcpus`, `--memory`.
 - **What:** an OS card (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a
   public image (imported first, or reused), or an image id; `--command`, `--port`, `--egress`,
-  `--root`, `--volume ID[:PATH]` (Traditional Cloud), `--endpoint owner|isolated` with
-  `--endpoint-port` and `--route`.
+  `--root`, `--volume ID[:PATH]` (Traditional Cloud, with `--egress`; for a volume with a
+  Chutes-managed key it also signs the volume's approval of this image and this client's SSH key),
+  `--endpoint owner|isolated` with `--endpoint-port` and `--route`.
 - **No prompts:** it accepts the reviewed price and base-image policy and names both in the result
   (`price`, `policy`); `--policy-sha256` launches only on a Traditional Cloud offer with that exact
   policy, and a saved trust file naming another policy stops before the launch (exit 6).

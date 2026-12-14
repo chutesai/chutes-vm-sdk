@@ -76,8 +76,11 @@ class Saved:
         self.saves, self.verifications = [], []
         self.policy = policy
 
+        self.approvals = []
+
         def ensure_saved(profile, review_id, approve=False):
             self.saves.append(review_id)
+            self.approvals.append(approve)
             return {"review_id": review_id}, False
 
         def saved_result(trust, existed):
@@ -112,6 +115,25 @@ def test_the_key_from_the_environment_goes_to_the_fixed_origin_as_a_bearer(api):
     (headers,) = api.headers("/api/v1/whoami")
     assert headers["Authorization"] == "Bearer " + KEY
     assert KEY not in outcome.stdout + outcome.stderr
+
+
+def test_whoami_text_names_the_keys_budget_and_spend(api, monkeypatch):
+    original = api.op_whoami
+
+    def with_budget(*args):
+        status, body = original(*args)
+        body["key"].update(budget_usd=2.0, spent_usd=0.5)
+        return status, body
+
+    monkeypatch.setattr(api, "op_whoami", with_budget)
+    outcome = run("whoami", "--profile", "vms")
+    assert outcome.exit_code == 0, outcome.output
+    assert "Budget: $2.00 (spent $0.50)" in outcome.output
+
+
+def test_whoami_text_without_a_budget_names_none(api):
+    outcome = run("whoami", "--profile", "vms")
+    assert outcome.exit_code == 0 and "Budget:" not in outcome.output
 
 
 def test_a_key_in_the_environment_names_the_vms_site_without_a_profile(api):
@@ -357,6 +379,20 @@ def test_run_on_traditional_cloud_accepts_the_cheapest_offers_policy(api, monkey
     assert saved.verifications == [(result["job_id"], result["trust_file"])]
 
 
+def test_run_with_a_volume_signs_its_approval_at_the_save(api, monkeypatch, tmp_path):
+    saved = Saved(monkeypatch, tmp_path, policy=POLICY)
+    volume = str(uuid.uuid4())
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud", "--egress",
+                  "--volume", volume, "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert saved.approvals == [True]
+    (body,) = api.bodies("/api/v1/containers/reviews")
+    assert body["volume"]["volume_id"] == volume
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert saved.approvals == [True, False]
+
+
 def test_run_pins_a_policy_with_policy_sha256(api, monkeypatch, tmp_path):
     Saved(monkeypatch, tmp_path, policy=TDX_POLICY)
     outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--policy-sha256", TDX_POLICY, "--json")
@@ -414,6 +450,36 @@ def test_a_container_that_does_not_verify_is_exit_10_and_left_running(api, monke
     assert outcome.exit_code == 10
     assert error(outcome)["code"] == "verification_failed"
     assert not any(method == "POST" and path.endswith("{action}") for method, path in api.calls())
+
+
+def test_a_machine_still_starting_is_verified_again_until_it_answers(api, monkeypatch, tmp_path):
+    answers = iter([
+        cli_contract.CliError("conflict", "The runtime statement is unavailable (HTTP 409, conflict).",
+                              exit_code=cli_contract.EXIT_CONFLICT, http_status=409, retry_after=5),
+        cli_contract.CliError("EVIDENCE_PLACEMENT_STARTING", "The machine is still starting.",
+                              exit_code=cli_contract.EXIT_CONFLICT, http_status=409, retry_after=5),
+    ])
+
+    def starting(job):
+        answer = next(answers, None)
+        if answer is not None:
+            raise cli_contract.CliExit(answer)
+        return {"verified": True, "job_id": job, "tee": "tdx", "checks": []}
+
+    saved = Saved(monkeypatch, tmp_path, verify=starting)
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert document(outcome)["verified"] is True and len(saved.verifications) == 3
+
+
+def test_a_conflict_without_retry_after_is_not_retried(api, monkeypatch, tmp_path):
+    def refuse(job):
+        raise cli_contract.CliExit(cli_contract.CliError(
+            "conflict", "refused", exit_code=cli_contract.EXIT_CONFLICT, http_status=409))
+
+    saved = Saved(monkeypatch, tmp_path, verify=refuse)
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--json")
+    assert outcome.exit_code == 6 and len(saved.verifications) == 1
 
 
 def test_an_os_not_offered_where_chosen_is_exit_9(api, monkeypatch, tmp_path):
@@ -654,6 +720,8 @@ def test_a_spent_key_budget_is_exit_4(api, monkeypatch, tmp_path):
     assert outcome.exit_code == 4
     failure = error(outcome)
     assert failure["code"] == "key_budget_exceeded" and "budget" in failure["hint"]
+    # The refusal also comes before anything is spent (the launch's hour is over the budget).
+    assert "is spent" not in failure["hint"] and "another key" in failure["hint"]
 
 
 # --- the live smoke script ------------------------------------------------------------------------

@@ -181,10 +181,14 @@ _CODE_HINTS = {
     "endpoint_key_invalid": "Use a live key of this endpoint (chutes endpoint keys create).",
     "confirmation_required": "Add --yes, or run the command in a terminal.",
     "key_scope_missing": "Use a vms API key with the scope this command needs (vms auth login --scope).",
+    "operator_cloud_owner_vm_not_stopped": "Stop the VM first: vms vm stop ID, then vms vm wait ID --for stopped.",
+    "vm_not_stopped": "Stop the VM first: vms vm stop ID, then vms vm wait ID --for stopped.",
+    "volume_egress_required": "A container with a volume needs outbound internet access: add --egress (vms mcp: egress true).",
     "idempotency_key_reused": "This idempotency key was used for a different request: use a new one.",
     "idempotency_unresolved": "Check the resource first; send a new idempotency key if it is still needed.",
     "wait_timeout": "The resource still exists: wait again (vms wait ID) or remove it (vms rm ID --yes).",
-    "key_budget_exceeded": "This key's budget is spent: ask the account's owner to raise it on the Account page.",
+    "key_budget_exceeded": "This key's budget does not cover this launch: raise it on the Account page, or use "
+    "another key.",
     "insufficient_balance": "Fund the hotkey's Chutes account with gamma (see "
     "https://api.chutes.ai/gamma/services.json), then run the command again.",
     "gamma_stale": "Check this computer's clock, then run the command again.",

@@ -277,6 +277,19 @@ def test_refusals_map_to_codes_and_exit_codes(exc, code, expected):
     assert (error.code, error.exit_code) == (code, expected)
 
 
+@pytest.mark.parametrize("code", ["operator_cloud_owner_vm_not_stopped", "vm_not_stopped"])
+def test_a_vm_delete_refused_while_running_says_to_stop_it_first(code):
+    error = cli_contract.classify(auth.BrokerRefusal("owner-vm", 409, code))
+    assert (error.code, error.exit_code) == (code, 6)
+    assert "vms vm stop" in error.hint
+    assert "stop it first" in error.message
+
+
+def test_a_volume_without_egress_names_the_flag():
+    error = cli_contract.classify(auth.BrokerRefusal("containers", 422, "volume_egress_required"))
+    assert "--egress" in error.hint
+
+
 def test_a_retry_after_is_kept_in_the_error():
     error = cli_contract.classify(auth.RuntimeEvidenceUnavailable("HTTP 429", None, 429, 30))
     assert error.retry_after == 30 and error.retryable is True

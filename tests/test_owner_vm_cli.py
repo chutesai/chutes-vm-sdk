@@ -315,6 +315,9 @@ def test_owner_connect_unlocks_then_tunnels_and_runs_ssh(make_site, monkeypatch)
     assert seen["command"] == "id -u; echo ok"
     assert callable(seen["notice"])  # the wait for the VM's sshd is announced on stderr
     assert "Unlocked" in outcome.output and "chutesovm0 -> 10.66.0.1" in outcome.output
+    # Standard output is the command's own: the unlock and tunnel lines are on stderr.
+    assert "Unlocked" in outcome.stderr and "chutesovm0 -> 10.66.0.1" in outcome.stderr
+    assert "Unlocked" not in outcome.stdout and "Tunnel" not in outcome.stdout
 
 
 def test_owner_connect_runs_the_command_once_when_the_session_drops(make_site, monkeypatch):

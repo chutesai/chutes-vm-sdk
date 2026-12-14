@@ -392,6 +392,10 @@ class RuntimeEvidenceUnavailable(ValueError):
     ``X-Compute-Problem``) and ``retry_after`` are kept for a website refusal, else None."""
 
     def __init__(self, reason, code=None, status=None, retry_after=None):
+        if isinstance(code, str) and code not in _EVIDENCE_PROBLEMS and code.upper() in _EVIDENCE_PROBLEMS:
+            # The vms API (/api/v1) names the validator's codes in lower case.
+            code = code.upper()
+            reason = reason.replace(code.lower(), code)
         template = _EVIDENCE_PROBLEMS.get(
             code, "The runtime statement is unavailable ({reason}); refusing to connect."
         )
@@ -546,6 +550,8 @@ def _retry_after(response):
 SESSION_ENDED_STATUS = 401
 # Owner-VM refusal codes with their own fixed text.
 OWNER_VM_PROBLEMS = {
+    "operator_cloud_owner_vm_not_stopped": "the VM is not stopped: stop it first",
+    "vm_not_stopped": "the VM is not stopped: stop it first",
     "owner_vm_volume_operation_pending": (
         "a data volume attach or detach of this VM is still in progress; try again once it ends"
     ),

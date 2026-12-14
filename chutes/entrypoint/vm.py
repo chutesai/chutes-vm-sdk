@@ -860,14 +860,14 @@ def _owner_state(vm_id, profile=None):
     return state
 
 
-def _describe_outcome(outcome):
+def _describe_outcome(outcome, err=False):
     texts = {
         "unlocked": "Unlocked: stage 0 handed over to your OS.",
         "rescue": "Rescue: a root shell in the boot stage, outside your OS, is starting.",
         "already_unlocked": "Already unlocked by this client (its own completion).",
         "rescue_running": "Rescue is running (this client's own rescue claim).",
     }
-    typer.echo(texts.get(outcome.kind, outcome.kind))
+    typer.echo(texts.get(outcome.kind, outcome.kind), err=err)
 
 
 def _backup_current_or_refuse(state, *, after_unlock):
@@ -964,21 +964,27 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
         options = _volume_options(*(volume_flags or (False, None, None, None)), yes=yes)
         state = _owner_state(vm_id, profile)
         backups = _guided_backups(backup_dir, passphrase)
+        # With -- COMMAND, standard output is the command's: the client's own lines go to stderr.
+        status_err = bool(command)
+
+        def status(text):
+            typer.echo(text, err=status_err)
+
         if state["volume"]["state"] == "initialised":
             if backups is not None and not owner_vm_state.backup_current(state):
                 state["backup"] = backups.vm(state["vm_id"])["backup"]
             _backup_current_or_refuse(state, after_unlock=False)
-        client = owner_vm.OwnerVmClient(state["vm_id"], echo=typer.echo, timeout=timeout, volumes=options,
+        client = owner_vm.OwnerVmClient(state["vm_id"], echo=status, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if _interactive() else None, backups=backups)
         outcome = client.run(accept_reinitialise=accept_reinitialise)
-        _describe_outcome(outcome)
+        _describe_outcome(outcome, err=status_err)
         if backups is not None:
             _guided_after_unlock(backups, outcome, options)
         _backup_current_or_refuse(outcome.state, after_unlock=True)
         _volumes_current_or_refuse(outcome, options)
         owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
         overlay = outcome.state['boot']['overlay_server_ip']
-        typer.echo(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
+        status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
         fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "overlay_server_ip": overlay}
         if tunnel_only:
             typer.echo(f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}")

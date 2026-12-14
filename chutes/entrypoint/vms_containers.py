@@ -585,8 +585,12 @@ def _verify_running(profile: str, resource: dict, trust_path: str, deadline: flo
             return verify_job(job=resource["job_id"], profile=profile, trust_file=trust_path)
         except cli_contract.CliExit as exc:
             error = exc.error
+            # A starting machine's evidence refusal is a 409 with Retry-After, whatever code the
+            # API names it (an older vms API answers "conflict" for EVIDENCE_PLACEMENT_STARTING).
+            starting = error.http_status == 409 and error.retry_after is not None
             transient = error.exit_code != cli_contract.EXIT_VERIFICATION and (
-                error.retryable or error.code in ("EVIDENCE_PLACEMENT_STARTING", "connection_refused")
+                error.retryable or starting
+                or error.code in ("EVIDENCE_PLACEMENT_STARTING", "connection_refused")
             )
             if not transient or _monotonic() + delay > deadline:
                 raise
@@ -689,7 +693,10 @@ def create_container(
     _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on "
           f"{'Traditional Cloud ' + str(offer.get('machine_type')) if offer else 'bare metal'}"
           + (f", about ${hourly:.3f}/hr" if isinstance(hourly, float) else ""))
-    trust, existed = owner_trust.ensure_saved(profile, review_id)
+    # A volume with a Chutes-managed key opens only for the images (and SSH keys) its approval
+    # names: --volume with this image is the owner's choice of both, so the save signs that
+    # approval (the reviewed digest and this client's key) before the launch, as `trust save --yes`.
+    trust, existed = owner_trust.ensure_saved(profile, review_id, approve=volume_choice is not None)
     saved = owner_trust.saved_result(trust, existed)
     if place["where"] == "cloud":
         pinned = saved.get("policy_sha256")

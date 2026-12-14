@@ -13,7 +13,7 @@ from packaging.version import Version
 from chutes import _version
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.7.1+vms.10"
+VERSION = "0.7.1+vms.11"
 PACKAGE_DATA = (
     "vms-publisher.pem",
     "vms-receipt-anchors.json",
@@ -55,7 +55,7 @@ def test_the_distribution_version_is_the_base_version_with_the_release_label():
     assert version == VERSION
     parsed = Version(version)
     assert parsed.public == _version.version
-    assert parsed.local == "vms.10"
+    assert parsed.local == "vms.11"
 
 
 def test_the_wheel_installs_the_command_as_chutes_and_as_vms(tmp_path):

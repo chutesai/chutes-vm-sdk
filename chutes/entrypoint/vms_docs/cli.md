@@ -13,7 +13,7 @@ curl -fsSL https://vms.chutes.ai/install.sh | sh
 This installs the `vms` command, the program client with its own Python, on Linux on x86-64 or arm64 (glibc 2.34 or later) and on macOS on Apple silicon. It needs no system packages and no sudo, and it checks the download’s SHA-256 before anything in it runs.
 
 - The script downloads this platform’s archive from the client’s GitHub release, [github.com/chutesai/chutes-vm-client](https://github.com/chutesai/chutes-vm-client), checks its SHA-256 against the value the script pins, and only then unpacks it into `~/.chutes-vms`.
-- It links `vms` in `~/.local/bin`, adds that directory to PATH in your shell’s startup file when it is missing, and runs `vms doctor`. It never replaces another program’s `vms`.
+- It links `vms` in `~/.local/bin`, and `chutes` to the same client for older scripts where no other program has that name. It adds that directory to PATH in your shell’s startup file when it is missing, and runs `vms doctor`. It never replaces another program’s `vms` or `chutes`.
 - Run the same line again to repair the install, or to update it when this site names a new release.
 - Ubuntu 22.04, Debian 12, Fedora 36, RHEL 9 and later have glibc 2.34 or later.
 

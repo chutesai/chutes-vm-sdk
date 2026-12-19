@@ -24,14 +24,14 @@ Every account can run a VM from its own disk image instead of Ubuntu 26.04, on T
 Import a VM image:
 
 ```
-chutes vm image import ./disk.img --name my-image
+vms vm image import ./disk.img --name my-image
 ```
 
 List or delete your VM images:
 
 ```
-chutes vm image list
-chutes vm image delete <image id>
+vms vm image list
+vms vm image delete <image id>
 ```
 
 - Your client unlocks such a VM. Unlock over SSH starts from Ubuntu 26.04.
@@ -48,7 +48,7 @@ chutes vm image delete <image id>
 Trust file and keys:
 
 ```
-chutes trust save --review REVIEW_ID
+vms trust save --review REVIEW_ID
 ```
 
 ## Back up the keys, then unlock
@@ -58,7 +58,7 @@ Back up the keys to a file you keep offline. You choose a passphrase, and the cl
 Key backup:
 
 ```
-chutes vm key-backup VM_ID --out BACKUP_FILE
+vms vm key-backup VM_ID --out BACKUP_FILE
 ```
 
 Then unlock and connect. Your client checks the VM and the boot stage you approved, sends the key only to it, then opens a root shell through its own WireGuard tunnel, which needs no sudo.
@@ -66,7 +66,7 @@ Then unlock and connect. Your client checks the VM and the boot stage you approv
 Unlock and connect:
 
 ```
-chutes vm connect VM_ID
+vms vm connect VM_ID
 ```
 
 After the first unlock, make a new backup: Connect refuses while your backup is out of date. `--status` says whether your backup restores access.
@@ -74,7 +74,7 @@ After the first unlock, make a new backup: Connect refuses while your backup is 
 Check the backup:
 
 ```
-chutes vm key-backup VM_ID --status
+vms vm key-backup VM_ID --status
 ```
 
 Or let the unlock make the backups as it goes: with `--backup-dir`, your client asks for one passphrase and writes and checks each backup it needs as a new file in that directory. The directory must exist and be outside the client’s own files. Keep it offline, on removable media for example.
@@ -82,7 +82,7 @@ Or let the unlock make the backups as it goes: with `--backup-dir`, your client 
 Unlock with backups as it goes:
 
 ```
-chutes vm connect VM_ID --backup-dir BACKUP_DIR
+vms vm connect VM_ID --backup-dir BACKUP_DIR
 ```
 
 If the computer that holds the VM’s keys is lost, restore them on another computer from the backup:
@@ -90,7 +90,7 @@ If the computer that holds the VM’s keys is lost, restore them on another comp
 Restore from the backup:
 
 ```
-chutes vm key-restore BACKUP_FILE
+vms vm key-restore BACKUP_FILE
 ```
 
 > If you lose both your client’s keys and your backup, nobody can recover the data.
@@ -109,12 +109,12 @@ Unlock over SSH is a VM’s Easy connect: you unlock its disk with a recovery ph
 
 ## After every start
 
-A VM waits locked after every start, restart and reboot. Unlock it with `chutes vm connect`, or keep this running on your computer to unlock it after every start:
+A VM waits locked after every start, restart and reboot. Unlock it with `vms vm connect`, or keep this running on your computer to unlock it after every start:
 
 Unlock on every restart:
 
 ```
-chutes vm unlock VM_ID --watch
+vms vm unlock VM_ID --watch
 ```
 
 - A reboot inside the VM keeps your disk and system, not memory or login keys. The VM restarts by itself, up to 5 times an hour, and waits for your unlock. More restarts in an hour stop it.
@@ -129,7 +129,7 @@ If your system no longer boots or its network breaks, this gives you a root shel
 Rescue shell:
 
 ```
-chutes vm unlock VM_ID --rescue
+vms vm unlock VM_ID --rescue
 ```
 
 ## Stop and Start
@@ -144,8 +144,8 @@ Use Stop and Start on the VM’s page in [Instances](https://vms.chutes.ai/insta
 Stop and Start:
 
 ```
-chutes vm stop VM_ID
-chutes vm start VM_ID
+vms vm stop VM_ID
+vms vm start VM_ID
 ```
 
 ## Boot updates
@@ -155,7 +155,7 @@ When Chutes publishes a boot stage whose measurements differ from the ones you a
 Approve a boot update:
 
 ```
-chutes vm boot-update VM_ID
+vms vm boot-update VM_ID
 ```
 
 `--cancel` drops a pending boot update until the platform starts applying it. On Traditional Cloud, a new firmware build Google endorses needs no approval.
@@ -164,12 +164,12 @@ chutes vm boot-update VM_ID
 
 Stop the VM, then Delete on its page removes the machine and the encrypted OS disk. It cannot be undone. A data volume is kept: delete it in [Volumes](https://vms.chutes.ai/volumes/).
 
-On the computer that holds the VM’s keys, `chutes vm delete VM_ID` deletes the VM, if the page has not, and removes those keys. Destroy your backup too: the data is unreadable once every copy of the key is gone.
+On the computer that holds the VM’s keys, `vms vm delete VM_ID` deletes the VM, if the page has not, and removes those keys. Destroy your backup too: the data is unreadable once every copy of the key is gone.
 
 Delete the VM and its keys:
 
 ```
-chutes vm delete VM_ID
+vms vm delete VM_ID
 ```
 
 ## What the internet can reach

@@ -27,7 +27,7 @@ Who can read a container volume:
 | You hold the key (the default) | You, and anyone you give the phrase to. Chutes does not keep the key. Lose the phrase and the data is gone. |
 | Chutes-managed key | Containers running images you approve, and the SSH keys you approve. Approved images open the volume on their own, so the container restarts on its own. |
 
-To open a shell with your own client, approve your SSH key too, after `chutes trust save` and before you deploy: `chutes volume approve NAME --review REVIEW_ID --ssh-key ~/.ssh/id_ed25519.pub`. Then connect with `chutes ssh … --identity ~/.ssh/id_ed25519`. A running container keeps the approvals it started with.
+To open a shell with your own client, approve your SSH key too, after `vms trust save` and before you deploy: `vms volume approve NAME --review REVIEW_ID --ssh-key ~/.ssh/id_ed25519.pub`. Then connect with `vms ssh … --identity ~/.ssh/id_ed25519`. A running container keeps the approvals it started with.
 
 Either way, your container’s code and SSH users can read it while it runs, and it is not a backup.
 
@@ -38,16 +38,16 @@ Either way, your container’s code and SSH users can read it while it runs, and
 The container starts only after you unlock its volume, after every start, restart or move. If nobody unlocks it within 30 minutes, it stops, and the machine is charged while it waits. Then deploy it again.
 
 - With Easy connect, run `ssh JOB_ID.ssh.chutes.ai` with the instance’s stanza. At the first start it shows the volume’s new recovery phrase once and asks for three of its words. Later it asks for the phrase, then continues into the container’s shell.
-- With your client: set the volume’s key before its first use with `chutes volume key init NAME` (it shows the phrase once and keeps it on that computer), then run `chutes container unlock JOB_ID` after each start. Your client checks the machine before it sends the key.
-- For automatic restarts, keep `chutes container unlock --watch` running on a computer that keeps the phrase, or use a volume with a Chutes-managed key.
-- Keep a phrase you set over ssh on a computer with `chutes volume key add NAME`. `chutes volume key show NAME` prints it.
+- With your client: set the volume’s key before its first use with `vms volume key init NAME` (it shows the phrase once and keeps it on that computer), then run `vms container unlock JOB_ID` after each start. Your client checks the machine before it sends the key.
+- For automatic restarts, keep `vms container unlock --watch` running on a computer that keeps the phrase, or use a volume with a Chutes-managed key.
+- Keep a phrase you set over ssh on a computer with `vms volume key add NAME`. `vms volume key show NAME` prints it.
 
 ## Container volumes: create and attach
 
 - In [Deploy](https://vms.chutes.ai/deploy/), for a container on Traditional Cloud, choose New volume or Existing volume, and a mount path such as `/data`, outside `/app`, `/chutes` and the system directories.
 - A new volume made in Deploy is one whose key you hold: turn on Easy connect to set its recovery phrase over ssh at the first start. Review creates it at once, and it stays in [Volumes](https://vms.chutes.ai/volumes/) until you delete it.
-- Or create one first and choose it as an existing volume. Create one whose key you hold in [Volumes](https://vms.chutes.ai/volumes/) or with the client, and set its key with `chutes volume key init NAME`. Create one with a Chutes-managed key with the client: `chutes volume create NAME --key chutes --size SIZE --zone ZONE`.
-- To open a shell with your own client, approve your SSH key too, after `chutes trust save` and before you deploy: `chutes volume approve NAME --review REVIEW_ID --ssh-key ~/.ssh/id_ed25519.pub`. Then connect with `chutes ssh … --identity ~/.ssh/id_ed25519`. A running container keeps the approvals it started with.
+- Or create one first and choose it as an existing volume. Create one whose key you hold in [Volumes](https://vms.chutes.ai/volumes/) or with the client, and set its key with `vms volume key init NAME`. Create one with a Chutes-managed key with the client: `vms volume create NAME --key chutes --size SIZE --zone ZONE`.
+- To open a shell with your own client, approve your SSH key too, after `vms trust save` and before you deploy: `vms volume approve NAME --review REVIEW_ID --ssh-key ~/.ssh/id_ed25519.pub`. Then connect with `vms ssh … --identity ~/.ssh/id_ed25519`. A running container keeps the approvals it started with.
 - A volume is in one zone and attaches to a machine in that zone that is offered with a volume, AMD SEV-SNP or Intel TDX. On Intel TDX, adding or removing a volume changes the machine’s base image policy, so you accept it again.
 - Bare-metal containers take no volume.
 
@@ -59,12 +59,12 @@ The container starts only after you unlock its volume, after every start, restar
 Container volumes with the CLI:
 
 ```
-chutes volume create --name my-data --size 20 --zone us-central1-a
-chutes volume key init my-data
-chutes volume list
-chutes volume get VOLUME_ID
-chutes volume delete VOLUME_ID
-chutes container unlock JOB_ID
+vms volume create --name my-data --size 20 --zone us-central1-a
+vms volume key init my-data
+vms volume list
+vms volume get VOLUME_ID
+vms volume delete VOLUME_ID
+vms container unlock JOB_ID
 ```
 
 `--zone` is the zone of the machine you will deploy on, and `--key chutes` makes a Chutes-managed key instead of one you hold. `delete` asks you to type the volume’s name, and `--yes` skips that. Attaching happens in Deploy.
@@ -85,7 +85,7 @@ The next unlock after you attach a volume is its first use. Your client asks you
 Keyring backup:
 
 ```
-chutes vm volume key-backup --out KEYRING_FILE
+vms vm volume key-backup --out KEYRING_FILE
 ```
 
 The first unlock then formats the volume, about 10 to 15 minutes per 100 GiB. From then on it is mounted at its path at every unlock.
@@ -97,7 +97,7 @@ Or let the unlock make these backups as it goes, in one directory with one passp
 Unlock with backups as it goes:
 
 ```
-chutes vm connect VM_ID --backup-dir BACKUP_DIR
+vms vm connect VM_ID --backup-dir BACKUP_DIR
 ```
 
 The keyring backup is separate from the VM’s own key backup. If the computer that holds the keys is lost, restore both on another computer:
@@ -105,7 +105,7 @@ The keyring backup is separate from the VM’s own key backup. If the computer t
 Restore the volume keys:
 
 ```
-chutes vm volume key-restore KEYRING_FILE
+vms vm volume key-restore KEYRING_FILE
 ```
 
 ## Move a VM data volume to another VM
@@ -117,9 +117,9 @@ chutes vm volume key-restore KEYRING_FILE
 Detach, attach and confirm:
 
 ```
-chutes vm volume detach VM_ID VOLUME
-chutes vm volume attach VM_ID VOLUME --path /data
-chutes vm connect VM_ID --accept-volume VOLUME
+vms vm volume detach VM_ID VOLUME
+vms vm volume attach VM_ID VOLUME --path /data
+vms vm connect VM_ID --accept-volume VOLUME
 ```
 
 To unlock a VM without its data volume, so that no volume key is sent and the volume stays closed:
@@ -127,7 +127,7 @@ To unlock a VM without its data volume, so that no volume key is sent and the vo
 Unlock without the volume:
 
 ```
-chutes vm unlock VM_ID --without-volumes
+vms vm unlock VM_ID --without-volumes
 ```
 
 ## Rescue and repair
@@ -138,16 +138,16 @@ chutes vm unlock VM_ID --without-volumes
 ## Delete a VM data volume
 
 - Delete it in [Volumes](https://vms.chutes.ai/volumes/), or with the CLI, once it is detached. It erases the volume’s disk, which shows as Erasing until it is gone; its files cannot be recovered.
-- Once the volume is gone from [Volumes](https://vms.chutes.ai/volumes/), run `chutes vm volume list --prune` on your computer, make a new keyring backup and destroy the old ones, which still hold its key.
+- Once the volume is gone from [Volumes](https://vms.chutes.ai/volumes/), run `vms vm volume list --prune` on your computer, make a new keyring backup and destroy the old ones, which still hold its key.
 - With the CLI, `--new-backup` writes and checks the new keyring backup at once.
 - When your access to this site ends, your VM data volumes are deleted with your VMs. `forget` removes such a volume’s key from your computer.
 
 Delete and prune:
 
 ```
-chutes vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
-chutes vm volume list --prune
-chutes vm volume forget VOLUME
+vms vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
+vms vm volume list --prune
+vms vm volume forget VOLUME
 ```
 
 ## VM data volumes with the CLI
@@ -155,16 +155,16 @@ chutes vm volume forget VOLUME
 VM data volumes:
 
 ```
-chutes vm volume create my-data --size 20 --zone us-central1-a
-chutes vm volume list
-chutes vm volume get VOLUME
-chutes vm volume attach VM_ID VOLUME --path /data
-chutes vm volume detach VM_ID VOLUME
-chutes vm volume key-backup --out KEYRING_FILE
-chutes vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
-chutes vm volume list --prune
-chutes vm volume forget VOLUME
-chutes vm volume key-restore KEYRING_FILE
+vms vm volume create my-data --size 20 --zone us-central1-a
+vms vm volume list
+vms vm volume get VOLUME
+vms vm volume attach VM_ID VOLUME --path /data
+vms vm volume detach VM_ID VOLUME
+vms vm volume key-backup --out KEYRING_FILE
+vms vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
+vms vm volume list --prune
+vms vm volume forget VOLUME
+vms vm volume key-restore KEYRING_FILE
 ```
 
 VOLUME is a volume’s id, or its name on this computer. `--size` is in GiB, 10 to 1024, and fixed at create.

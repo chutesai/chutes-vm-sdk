@@ -1,9 +1,9 @@
 # chutes-vm-sdk
 
-`chutes` is the Python package and command for vms.chutes.ai: sign in, save trust files, and verify
-and connect to your confidential containers and VMs. The command is also installed as `vms`. Built into the
-[runtime bundle](#runtime-bundle), it is also the runtime inside every Container-kind image Chutes
-runs (imported by digest, built from a Dockerfile or uploaded with `chutes image upload`); chute
+`chutes` is the Python package for vms.chutes.ai, and `vms` its command: sign in, save trust files,
+and verify and connect to your confidential containers and VMs. Built into the
+[runtime bundle](#runtime-bundle), the package is also the runtime inside every Container-kind image Chutes
+runs (imported by digest, built from a Dockerfile or uploaded with `vms image upload`); chute
 images ([docs/chutes.md](docs/chutes.md)) run it from their own Python.
 
 It is a fork of the MIT-licensed [chutesai/chutes](https://github.com/chutesai/chutes) SDK (see
@@ -11,8 +11,8 @@ It is a fork of the MIT-licensed [chutesai/chutes](https://github.com/chutesai/c
 
 ## Install
 
-The usual way is the program client: the `chutes` CLI bundle vms.chutes.ai serves on your Account
-page, with the verifier. It pins every dependency by hash.
+The usual way is the program client: the CLI bundle vms.chutes.ai serves on your Account page,
+with the verifier. It pins every dependency by hash.
 [chutesai/chutes-vm-client](https://github.com/chutesai/chutes-vm-client) rebuilds that bundle
 from public sources and explains how to install it and compare it with the download.
 
@@ -27,11 +27,11 @@ The client runs on Linux x86-64 and arm64 (glibc 2.34 or later) and on macOS arm
 chutesai/chutes-vm-client's self-contained archives. A client installed this way has no default website, so website
 commands need `--profile vms` (the bundle's client uses `vms` by default). Verification needs
 [chutes-attest](https://github.com/chutesai/chutes-attest), which is not on PyPI;
-`chutes connect --help` prints the command that installs the pinned version. `exec`, `cp`, `logs`
+`vms connect --help` prints the command that installs the pinned version. `exec`, `cp`, `logs`
 and `ssh` run OpenSSH's `ssh` through `vms-tunnel`, the client's WireGuard tunnel in user space
 (`tunnel/`, Go; `go build` there, or take it from the self-contained client), and need no root;
-without `vms-tunnel`, `chutes ssh` brings the tunnel up with `wg-quick` as before.
-`chutes connect` (a tunnel interface) runs `wg-quick` through `sudo` and needs `wireguard-tools`,
+without `vms-tunnel`, `vms ssh` brings the tunnel up with `wg-quick` as before.
+`vms connect` (a tunnel interface) runs `wg-quick` through `sudo` and needs `wireguard-tools`,
 `wireguard-go`, `iproute2`, `openresolv` and `sudo` (Debian and Ubuntu package names).
 
 ## Use
@@ -109,7 +109,7 @@ package.
 
 ## Verification
 
-Before `chutes connect` or `chutes ssh` sends a key or opens a tunnel, the client verifies the
+Before `vms connect` or `vms ssh` sends a key or opens a tunnel, the client verifies the
 machine with chutes-attest: fresh Intel TDX or AMD SEV-SNP evidence bound to the instance's
 attested TLS key, checked against the reference values of the signed base image named in your
 trust file. On Google Cloud Intel TDX it also checks Google's provenance of the instance; on bare
@@ -129,8 +129,8 @@ and endpoint paths.
 The runtime bundle is a self-contained `/chutes` directory: CPython, this package and its
 dependencies, OpenSSH and a launcher, built to run on any linux/amd64 image without using the
 image's own libraries. The Chutes validator adds it to Container-kind images as one layer, and the
-client pins that layer in `chutes/entrypoint/runtime_bundle_pins.json`: `chutes image upload`
-and `chutes image unlock` refuse an image whose final manifest or configuration adds anything
+client pins that layer in `chutes/entrypoint/runtime_bundle_pins.json`: `vms image upload`
+and `vms image unlock` refuse an image whose final manifest or configuration adds anything
 else.
 
 Build the bundle (twice, the two builds must be identical) and print its layer pin:

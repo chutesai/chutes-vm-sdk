@@ -2,11 +2,11 @@
 
 An endpoint is a vms.chutes.ai container deployment (or your own TDX VM image, see
 [TDX VM endpoints](#tdx-vm-endpoints)) that also serves declared HTTP routes through the site
-validator. Its id is the deployment's chute id. `chutes endpoint` calls one as a caller
+validator. Its id is the deployment's chute id. `vms endpoint` calls one as a caller
 (isolated mode) or as its owner (owner mode).
 
-Pair the CLI with the site first: `vms auth login`. The program client (the `chutes` CLI
-bundle vms.chutes.ai serves, with the verifier) uses the `vms` profile by default; a client
+Pair the CLI with the site first: `vms auth login`. The program client (the CLI bundle
+vms.chutes.ai serves, with the verifier) uses the `vms` profile by default; a client
 installed from a checkout of this repository needs `--profile vms` on every website command.
 
 ## Save the trust file
@@ -16,7 +16,7 @@ release receipt (bare metal), checked against the keys built into this client, p
 owner, routes and the image digests and code hashes you accept:
 
 ```bash
-chutes endpoint trust save <endpoint id> [--image-digest sha256:...] [--code-sha256 <hex>] [--callers <user id>]
+vms endpoint trust save <endpoint id> [--image-digest sha256:...] [--code-sha256 <hex>] [--callers <user id>]
 ```
 
 Each option takes one value and can be repeated. Without `--image-digest` or `--code-sha256`, the
@@ -30,7 +30,7 @@ Every listed caller is trusted as much as the owner's code. The owner chooses th
 endpoint's code can answer any caller with whatever it received, so a caller the owner controls
 can receive everything the endpoint receives.
 
-Before it verifies an instance, `chutes endpoint call` reads the endpoint's current view through
+Before it verifies an instance, `vms endpoint call` reads the endpoint's current view through
 the website with your paired session; a trust file always uses the website it was saved from. The
 call is refused if the callers, owner, mode or routes differ from the trust file. An endpoint key
 alone cannot read the view.
@@ -40,9 +40,9 @@ alone cannot read the view.
 Create a key. It is shown once; `--out` writes it to a new mode-0600 file instead:
 
 ```bash
-chutes endpoint keys create <endpoint id> --name my-caller --out ~/.chutes/my-endpoint.key
-chutes endpoint keys list <endpoint id>
-chutes endpoint keys revoke <endpoint id> <key id>
+vms endpoint keys create <endpoint id> --name my-caller --out ~/.chutes/my-endpoint.key
+vms endpoint keys list <endpoint id>
+vms endpoint keys revoke <endpoint id> <key id>
 ```
 
 ## Call a route
@@ -50,13 +50,13 @@ chutes endpoint keys revoke <endpoint id> <key id>
 The key comes from `--key-file` or `$CHUTES_ENDPOINT_KEY`, never from the command line:
 
 ```bash
-chutes endpoint call <endpoint id> /v1/generate --data '{"text": "..."}' --key-file ~/.chutes/my-endpoint.key [--details]
-chutes endpoint call <endpoint id> /v1/stream --data @body.json --stream --key-file ~/.chutes/my-endpoint.key
+vms endpoint call <endpoint id> /v1/generate --data '{"text": "..."}' --key-file ~/.chutes/my-endpoint.key [--details]
+vms endpoint call <endpoint id> /v1/stream --data @body.json --stream --key-file ~/.chutes/my-endpoint.key
 ```
 
 Before anything is encrypted, the client verifies the instance's runtime statement, which it
 fetches through the endpoint's evidence route with a fresh nonce. It applies the checks
-`chutes connect` applies to a job:
+`vms connect` applies to a job:
 
 - the hardware quote;
 - on Google Cloud, the signed base image (including its firmware floor) and the instance's
@@ -137,10 +137,10 @@ digest shows that the launch names exactly the trust file's callers.
 
 ## TDX VM endpoints
 
-An endpoint can also run your own Intel TDX VM image on Google Cloud. `chutes endpoint vm` uploads
+An endpoint can also run your own Intel TDX VM image on Google Cloud. `vms endpoint vm` uploads
 the image, adds the boot measurements you sign for it, deploys it and sets its replicas
-(`chutes endpoint vm --help`). Save its trust file with
-`chutes endpoint trust save <endpoint id> --measurement-key-sha256 <hex>`, the SHA-256 of the
+(`vms endpoint vm --help`). Save its trust file with
+`vms endpoint trust save <endpoint id> --measurement-key-sha256 <hex>`, the SHA-256 of the
 owner's measurement key, confirmed with the owner outside the website. Before every call to a new
 VM, and at least every 15 minutes, the client checks the VM's quote with Intel's collateral,
 Google's record of the instance, the boot measurements the owner signed for the image, and that

@@ -4,7 +4,7 @@ Your own client checks the machine before it sends a key or opens a tunnel, unle
 
 ## The trust file
 
-At review, `chutes trust save` reads the review’s launch record and this site’s signed catalog. It checks the catalog under this site’s publisher key, built into the client (environment `vms`, audience https://vms.chutes.ai, current, valid for at most seven days, not revoked). It takes the one signed base-image reference for the machine offer and checks its signature, and it requires the record to name your paired account and the job id your client computes from your account and the review id. Only then does it write the trust file, once.
+At review, `vms trust save` reads the review’s launch record and this site’s signed catalog. It checks the catalog under this site’s publisher key, built into the client (environment `vms`, audience https://vms.chutes.ai, current, valid for at most seven days, not revoked). It takes the one signed base-image reference for the machine offer and checks its signature, and it requires the record to name your paired account and the job id your client computes from your account and the review id. Only then does it write the trust file, once.
 
 Connect checks against that file only. Later catalog publications do not change it, and Connect refuses when the website’s record no longer matches it. The file also records the offer’s name and policy hash, which Connect does not compare.
 
@@ -52,7 +52,7 @@ After your system starts, nothing proves what software it runs: that is yours to
 
 ## Endpoints
 
-A caller’s program client saves the endpoint’s trust file with `chutes endpoint trust save`. Before it encrypts a request to one of the endpoint’s machines, it checks:
+A caller’s program client saves the endpoint’s trust file with `vms endpoint trust save`. Before it encrypts a request to one of the endpoint’s machines, it checks:
 
 - fresh hardware evidence that the machine is a genuine AMD SEV-SNP or Intel TDX confidential machine;
 - that it runs this site’s measured guest: on Traditional Cloud the base image of the signed base-image reference in this site’s catalog, on bare metal the release receipt and the receipt log, as for containers above;
@@ -104,7 +104,7 @@ A VM’s Easy connect is Unlock over SSH: you unlock its disk with a recovery ph
 
 ## Check it yourself
 
-`chutes trust show` prints a trust file’s pins and provenance. `--details` on `chutes connect`, `chutes ssh`, `chutes vm connect` and `chutes endpoint call` prints the checks and measurements. See [CLI](https://vms.chutes.ai/docs/cli.md).
+`vms trust show` prints a trust file’s pins and provenance. `--details` on `vms connect`, `vms ssh`, `vms vm connect` and `vms endpoint call` prints the checks and measurements. See [CLI](https://vms.chutes.ai/docs/cli.md).
 
 The checks of the hardware evidence come from chutes-attest, Chutes’ verifier. To install chutes-attest 0.8.5 on its own, with Python 3.10 to 3.12:
 

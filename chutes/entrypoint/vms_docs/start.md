@@ -10,7 +10,7 @@ Install the client:
 curl -fsSL https://vms.chutes.ai/install.sh | sh
 ```
 
-This installs the `vms` command, the program client with its own Python, on Linux on x86-64 or arm64 (glibc 2.34 or later) and on macOS on Apple silicon. It needs no system packages and no sudo, and it checks the download’s SHA-256 before anything in it runs. `chutes` is the same command under its earlier name, which these pages use.
+This installs the `vms` command, the program client with its own Python, on Linux on x86-64 or arm64 (glibc 2.34 or later) and on macOS on Apple silicon. It needs no system packages and no sudo, and it checks the download’s SHA-256 before anything in it runs.
 
 Check this computer and pair the client:
 
@@ -23,22 +23,9 @@ vms auth login
 
 ## Sign in
 
-Sign in with your Chutes account. There is no separate password.
+Sign in with your Chutes account. There is no separate password. Any Chutes account can sign in; a new one is made on the Chutes sign-in page.
 
-The site is in private beta: it lets in Chutes staff and the people they give beta access.
-
-## Beta access
-
-1. Without access, signing in shows your Chutes user ID.
-2. Choose Request access there, or Request beta access on the sign-in page, with a short note on what you would use the site for if you like. You can withdraw the request.
-3. Or send your Chutes user ID to the Chutes admin or support member who is giving you access.
-4. Once your ID is granted, sign in within 7 days, or the grant expires. Chutes doesn’t email you: try Sign in with Chutes.
-
-If staff revoke your access, you are signed out, and your deployments, VMs with their disks, volumes, images and keys on this site are deleted.
-
-## For staff
-
-Administrators and support staff manage beta access in [Account](https://vms.chutes.ai/account/): grant a Chutes user ID, review the beta list, and revoke a grant. Revoking a used grant signs that person out and deletes what they have on this site. It cannot be undone.
+Usage is charged to your Chutes balance every 5 minutes, and launching needs at least $5 available, plus an hour of what you run and launch. See [Limits and billing](https://vms.chutes.ai/docs/limits.md).
 
 ## What you can run
 
@@ -57,13 +44,13 @@ A Traditional Cloud machine is a dedicated machine from a cloud provider: on thi
 
 1. Install the client and pair it with this site: see [Quickstart](https://vms.chutes.ai/docs.md#quickstart).
 2. In [Deploy](https://vms.chutes.ai/deploy/), choose Container, then an operating system card (Ubuntu 24.04 or 26.04, Debian 13, Alpine 3.24 or Fedora 44) or one of your images, where it runs and its size. On Traditional Cloud, accept the machine’s base image policy.
-3. Review shows a `chutes trust save` command. Run it on the computer you will connect from, then Deploy.
-4. Once it runs, its page in [Instances](https://vms.chutes.ai/instances/) shows `chutes ssh` with its job id and trust file.
+3. Review shows a `vms trust save` command. Run it on the computer you will connect from, then Deploy.
+4. Once it runs, its page in [Instances](https://vms.chutes.ai/instances/) shows `vms ssh` with its job id and trust file.
 
 Save the trust file at review:
 
 ```
-chutes trust save --review REVIEW_ID
+vms trust save --review REVIEW_ID
 ```
 
 ## In these docs

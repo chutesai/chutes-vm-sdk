@@ -58,25 +58,25 @@ A route is an exact path such as `/v1/compress`: up to 16 per endpoint, in lower
 Save the trust file:
 
 ```
-chutes endpoint trust save ENDPOINT_ID
+vms endpoint trust save ENDPOINT_ID
 ```
 
 Create a key:
 
 ```
-chutes endpoint keys create ENDPOINT_ID --name my-key --out ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint keys create ENDPOINT_ID --name my-key --out ~/.chutes/endpoints/ENDPOINT_ID.key
 ```
 
 Call a route:
 
 ```
-chutes endpoint call ENDPOINT_ID /v1/example --data '{"text": "hello"}' --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint call ENDPOINT_ID /v1/example --data '{"text": "hello"}' --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
 ```
 
 Call a streaming route:
 
 ```
-chutes endpoint call ENDPOINT_ID /v1/example --data '{"stream": true, "text": "hello"}' --stream --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint call ENDPOINT_ID /v1/example --data '{"stream": true, "text": "hello"}' --stream --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
 ```
 
 The client checks the machine first (see [What’s verified](https://vms.chutes.ai/docs/verified.md#endpoints)), then encrypts the request to a key made inside your container’s runtime. In owner mode, `--plain` calls without encryption, and Chutes’ relay sees the request and the answer.

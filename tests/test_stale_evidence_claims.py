@@ -62,11 +62,11 @@ VM_DOC = SDK / "docs" / "vm.md"
 
 def test_vm_docs_name_the_validator_minted_token():
     """The VM guide names the validator as the token's minter, the first-provisioning-wins rule
-    and the silent case of ``chutes vm connect``."""
+    and the silent case of ``vms vm connect``."""
     text = _flat(VM_DOC.read_text(encoding="utf-8"))
     assert "The validator mints the provisioning token (signed with its launch key)." in text
     assert "The guest accepts only its first provisioning" in text
-    assert "(`chutes vm connect` does not report it)" in text
+    assert "(`vms vm connect` does not report it)" in text
     assert "If you did not provision the VM, stop it" in text
     # The silent case's shell and the overlay.
     assert (

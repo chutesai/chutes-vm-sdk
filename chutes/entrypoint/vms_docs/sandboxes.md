@@ -44,16 +44,16 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.8.3-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.4-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
 
 Install:
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
-python -m pip install ./chutes_sandboxes-0.8.3-py3-none-any.whl
+python -m pip install ./chutes_sandboxes-0.8.4-py3-none-any.whl
 ```
 
-Client 0.8.3 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+Client 0.8.4 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
 
 ## Check a model first
 

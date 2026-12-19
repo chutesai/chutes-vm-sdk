@@ -11,10 +11,10 @@ Harbor and the client:
 ```
 python3.12 -m venv harbor-venv && . harbor-venv/bin/activate
 python -m pip install harbor==0.25.0
-python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.3-py3-none-any.whl[e2ee]'
+python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.4-py3-none-any.whl[e2ee]'
 ```
 
-The `e2ee` extra, with the chutes-attest wheel served beside the client, is what a Chutes TEE model needs; a run with the reference solution (`-a oracle`) needs only `python -m pip install ./chutes_sandboxes-0.8.3-py3-none-any.whl`. Check the model before a model run: `python -m chutes_sandboxes.models check <model> --e2ee --key-file <file>` ([Start](https://vms.chutes.ai/sandboxes/docs.md)).
+The `e2ee` extra, with the chutes-attest wheel served beside the client, is what a Chutes TEE model needs; a run with the reference solution (`-a oracle`) needs only `python -m pip install ./chutes_sandboxes-0.8.4-py3-none-any.whl`. Check the model before a model run: `python -m chutes_sandboxes.models check <model> --e2ee --key-file <file>` ([Start](https://vms.chutes.ai/sandboxes/docs.md)).
 
 ## Run with the Chutes environment
 

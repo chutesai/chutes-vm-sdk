@@ -24,28 +24,28 @@ The program client encrypts every layer of your image with a key that stays on y
 1. Save the image as an archive, with Docker 25 or later, or as an OCI archive with buildx.
 2. Upload it with the program client. Once it is ready, it appears in [Images](https://vms.chutes.ai/images/).
 3. Deploy it like your other images, on Traditional Cloud or bare metal. Save the review’s trust file on the computer that holds the key.
-4. At every start the machine waits for the key. Run `chutes image unlock <job id>` on that computer, or keep `chutes image unlock --watch` running there to send it at every start.
+4. At every start the machine waits for the key. Run `vms image unlock <job id>` on that computer, or keep `vms image unlock --watch` running there to send it at every start.
 
 Save and upload an encrypted image:
 
 ```
 docker save -o app.tar app
 docker buildx build --output type=oci,dest=app.tar .
-chutes image upload app.tar
+vms image upload app.tar
 ```
 
 Send the key:
 
 ```
-chutes image unlock <job id>
-chutes image unlock --watch
+vms image unlock <job id>
+vms image unlock --watch
 ```
 
 - Chutes adds its runtime layer and a fixed configuration change, which your client checks against the runtime version pinned in it before it sends the key. That runtime code runs with your decrypted files.
 - If no key arrives within 30 minutes of a start, the deployment stops before anything is pulled. A Traditional Cloud machine is charged while it waits.
-- The key stays on the computer that uploaded the image. `chutes image key export` makes a copy, and `chutes image key import` adds it on another computer. If every copy is lost, upload the image again: Chutes cannot recover it.
+- The key stays on the computer that uploaded the image. `vms image key export` makes a copy, and `vms image key import` adds it on another computer. If every copy is lost, upload the image again: Chutes cannot recover it.
 - Chutes does not scan encrypted images: it holds only their ciphertext.
-- Delete one in [Images](https://vms.chutes.ai/images/), or with `chutes image delete`, once no container definition uses it. Delete those first, under Container definitions, once their deployments have stopped. Its layers stay in Chutes’ registry until a maintenance cleanup.
+- Delete one in [Images](https://vms.chutes.ai/images/), or with `vms image delete`, once no container definition uses it. Delete those first, under Container definitions, once their deployments have stopped. Its layers stay in Chutes’ registry until a maintenance cleanup.
 - An image name and tag are used once, even after the image is deleted: to upload an image again, give it a new tag with `--tag`.
 
 ## Where it runs
@@ -75,12 +75,12 @@ Container destinations:
 2. Where and Size: a destination and a size, with its price. On Traditional Cloud, tick the base image policy.
 3. Options: a name, Root or Locked down, a volume on Traditional Cloud (see [Volumes](https://vms.chutes.ai/docs/volumes.md)), outbound internet access (off unless you turn it on, and on with a volume), application ports and, under Advanced, the temporary storage (erased when it stops) and a startup command for one of your images.
 4. Access: you connect with the program client, or with Easy connect (below) and one of your saved SSH keys.
-5. Review: run the `chutes trust save` command it shows on the computer you will connect from, then Deploy. With Easy connect, Chutes saves the trust file for you. A review expires at the time it shows.
+5. Review: run the `vms trust save` command it shows on the computer you will connect from, then Deploy. With Easy connect, Chutes saves the trust file for you. A review expires at the time it shows.
 
 Save the trust file:
 
 ```
-chutes trust save --review REVIEW_ID
+vms trust save --review REVIEW_ID
 ```
 
 One of your images runs its own command unless you set a startup command, and a command that exits ends the job. To keep it up for SSH, set a startup command such as `sleep infinity`.
@@ -92,10 +92,10 @@ Run these with the program client (see [CLI](https://vms.chutes.ai/docs/cli.md))
 Open a shell:
 
 ```
-chutes ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
 ```
 
-`chutes ssh` checks the machine against your trust file, opens the tunnel and a shell, and installs the client’s key `~/.chutes/profiles/vms.ssh-ed25519` in the container. A job keeps the first key it is given: to use your own key, pass `--identity /path/to/private-key` (its .pub beside it) on the first connection.
+`vms ssh` checks the machine against your trust file, opens the tunnel and a shell, and installs the client’s key `~/.chutes/profiles/vms.ssh-ed25519` in the container. A job keeps the first key it is given: to use your own key, pass `--identity /path/to/private-key` (its .pub beside it) on the first connection.
 
 After that, plain SSH works over the tunnel at the address the client printed, as root in a root container and as chutes otherwise:
 
@@ -110,8 +110,8 @@ For other tools, open the tunnel alone with the same checks, and take it down wh
 Tunnel only:
 
 ```
-chutes connect --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
-chutes connect --iface chutes0 --down
+vms connect --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms connect --iface chutes0 --down
 ```
 
 Application ports: up to eight TCP ports from 8003 to 65535, except 8443 to 8445. Each is reachable on the same port number, only through the tunnel. SSH stays on 2202.

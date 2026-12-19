@@ -2,7 +2,7 @@
   "schema": "chutes.vms-docs.v1",
   "site": {
     "origin": "https://vms.chutes.ai",
-    "date": "2026-12-14"
+    "date": "2026-12-18"
   },
   "topics": [
     {
@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "474df0de68e3348e39e896b56e4848773f454d764ef356d4eb8ae53d4c3f149b"
+      "sha256": "66afa269ff585f7d7de8eb4961586d07657a230a9786ee58198d8590c8a01f86"
     },
     {
       "id": "mcp",
@@ -31,49 +31,49 @@
       "title": "Getting started",
       "file": "start.md",
       "source": "https://vms.chutes.ai/docs.md",
-      "sha256": "6afc2aa87f08186685b815a1c3d2251e6e1b50b64cb15691cc67a8f3f4004612"
+      "sha256": "eb43fb1d7f08e5df5ca8c1835ef7202a925cc2721a1f1e908ef94b9d22449221"
     },
     {
       "id": "containers",
       "title": "Containers",
       "file": "containers.md",
       "source": "https://vms.chutes.ai/docs/containers.md",
-      "sha256": "137b5e2caa3d091cca2173def40b8baccf5c41654348b528a71f93760fee60fd"
+      "sha256": "7e6ca7bbf764e821eef936456ea3bbf747e4618a055a119bf63f0a1dee5c5a97"
     },
     {
       "id": "endpoints",
       "title": "Endpoints",
       "file": "endpoints.md",
       "source": "https://vms.chutes.ai/docs/endpoints.md",
-      "sha256": "a3750bed998ba741522c9348a71f8b90342d9bc36b668d634977bd5b84632f64"
+      "sha256": "d44e6a4cb988443d35cbeecfcd4b9a7fdf0d1394c61ab17f7459b7da39364139"
     },
     {
       "id": "vms",
       "title": "VMs",
       "file": "vms.md",
       "source": "https://vms.chutes.ai/docs/vms.md",
-      "sha256": "b7bc4cac32c5c8fc284fec1bc4729c9a08ffd690b8161de9a02fe71881d8f6de"
+      "sha256": "d2e9117f9bf394c484d1e172fb07213176cf4a92a7c691f6b07cdd38f0128717"
     },
     {
       "id": "volumes",
       "title": "Volumes",
       "file": "volumes.md",
       "source": "https://vms.chutes.ai/docs/volumes.md",
-      "sha256": "8c7c575b3bc3b266f1687d5b06d2f0c0bcf3169a8b4bb9656d11eda5d2b278e0"
+      "sha256": "9e9cbb4f1b317f7fe2449e4c8e44f6df90d050706b9a900948a88925fc07ff80"
     },
     {
       "id": "cli",
       "title": "The command-line client",
       "file": "cli.md",
       "source": "https://vms.chutes.ai/docs/cli.md",
-      "sha256": "e6e31565979db5b4b44002cd10775e713c04723c495b658feee7d7c414c0897e"
+      "sha256": "4b099fff27c2e1b405077b304002715a33a637576ef558e63d8a7918a29ce0dd"
     },
     {
       "id": "verified",
       "title": "What\u2019s verified",
       "file": "verified.md",
       "source": "https://vms.chutes.ai/docs/verified.md",
-      "sha256": "d3843ee37850fb7afa13324b4e0b5c7a6a9dfa360196fa97fd555b7899d16961"
+      "sha256": "e5e0705402f707298d419785a76d1fe7816603919c43cf370469c6f0396c0c41"
     },
     {
       "id": "limits",
@@ -87,14 +87,14 @@
       "title": "Start here",
       "file": "sandboxes.md",
       "source": "https://vms.chutes.ai/sandboxes/docs.md",
-      "sha256": "4e19b3a66d494862e8c131da14c86afe9b85b65057e246d2afe7a331934dbd4d"
+      "sha256": "d94741c869dee23feb28742f309651aa5a80b793711211d208b43cdb668a1f3e"
     },
     {
       "id": "sandbox-harbor",
       "title": "Harbor",
       "file": "sandbox-harbor.md",
       "source": "https://vms.chutes.ai/sandboxes/docs/harbor.md",
-      "sha256": "017fa5c4af25de8ebf2dfb73c9f65e5ac96d9c59d84a89c4f208944b4c24a093"
+      "sha256": "c03bbff213c7e2b47c56c2de9c7e9e24c13d85354cc1c0b08ddcb75b490d1728"
     },
     {
       "id": "sandbox-verifiers",
@@ -115,21 +115,21 @@
       "title": "Evidence",
       "file": "sandbox-evidence.md",
       "source": "https://vms.chutes.ai/sandboxes/docs/evidence.md",
-      "sha256": "3d3d805f4d6ef5a9e8ff07c29dea642fd07bba5bb6ce1a1cd77b568ca3dc7f11"
+      "sha256": "84ccbd8ff904394a5a2f5bce67ac619a88d64e32a34cf0dcca3764de416e1504"
     },
     {
       "id": "vm-commands",
       "title": "Owner VM commands",
       "file": "vm-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/vm.md",
-      "sha256": "9958f39bff92c4b26fb029ed9830039c75894cde492225cc1ea34e4a718551e3"
+      "sha256": "dc3e9fba59811dea70870dbecc6e8369ed56113857d2e6c3421388cf1d20df57"
     },
     {
       "id": "endpoint-commands",
       "title": "Endpoints",
       "file": "endpoint-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/endpoints.md",
-      "sha256": "2033e28c725581d13c8d178437ddc1c160908f29ced5e7aacd7dbc72e2f2946c"
+      "sha256": "6ee0dc4d1f776a20eb3cb869b32ca8081f054bbe9b6171b5275f9fa25076f35a"
     }
   ]
 }

@@ -1,6 +1,6 @@
 # The command-line client.
 
-The program client checks a machine before it connects, saves trust files at review, and unlocks VMs, volumes and encrypted images. Its command is `vms`, also installed as `chutes`, the name these pages use. Its commands reach this site without a flag.
+The program client checks a machine before it connects, saves trust files at review, and unlocks VMs, volumes and encrypted images. Its command is `vms`, and its commands reach this site without a flag.
 
 ## Install
 
@@ -10,10 +10,10 @@ Install the client:
 curl -fsSL https://vms.chutes.ai/install.sh | sh
 ```
 
-This installs the `vms` command, the program client with its own Python, on Linux on x86-64 or arm64 (glibc 2.34 or later) and on macOS on Apple silicon. It needs no system packages and no sudo, and it checks the download’s SHA-256 before anything in it runs. `chutes` is the same command under its earlier name, which these pages use.
+This installs the `vms` command, the program client with its own Python, on Linux on x86-64 or arm64 (glibc 2.34 or later) and on macOS on Apple silicon. It needs no system packages and no sudo, and it checks the download’s SHA-256 before anything in it runs.
 
 - The script downloads this platform’s archive from the client’s GitHub release, [github.com/chutesai/chutes-vm-client](https://github.com/chutesai/chutes-vm-client), checks its SHA-256 against the value the script pins, and only then unpacks it into `~/.chutes-vms`.
-- It links `vms` and `chutes` in `~/.local/bin`, adds that directory to PATH in your shell’s startup file when it is missing, and runs `vms doctor`. It never replaces another program’s `vms` or `chutes`.
+- It links `vms` in `~/.local/bin`, adds that directory to PATH in your shell’s startup file when it is missing, and runs `vms doctor`. It never replaces another program’s `vms`.
 - Run the same line again to repair the install, or to update it when this site names a new release.
 - Ubuntu 22.04, Debian 12, Fedora 36, RHEL 9 and later have glibc 2.34 or later.
 
@@ -49,10 +49,10 @@ Pair the client from its environment:
 
 ```
 . "$HOME/.venvs/chutes-vms-program/bin/activate"
-chutes auth login
+vms auth login
 ```
 
-In each new terminal, activate the environment first, so that no other `chutes` command runs.
+In each new terminal, activate the environment first, so that `vms` runs the client installed there.
 
 ## Pair it with this site
 
@@ -64,8 +64,8 @@ vms auth login
 
 - The client prints a code and opens this site’s approval page. Check that the code matches your terminal, then approve it. Add `--no-browser` on a computer without a browser.
 - The pairing runs the client’s commands, such as connections, volumes, images and endpoint keys, and ends with the browser session that approved it. It is kept in `~/.chutes/profiles/vms.json`.
-- Revoke a terminal in [Account](https://vms.chutes.ai/account/#cli) under Paired terminals, or run `chutes auth logout` on it.
-- Run the client as your regular user, never with sudo. `vms exec`, `vms cp`, `vms logs`, `chutes ssh`, `chutes connect` and `chutes vm connect` need no root: they reach the machine through the client’s own tunnel in user space. With `--wg-quick`, the tunnel comes up as a network interface for your other tools instead: the client runs sudo itself for WireGuard, which may ask for your password. Use one such interface at a time.
+- Revoke a terminal in [Account](https://vms.chutes.ai/account/#cli) under Paired terminals, or run `vms auth logout` on it.
+- Run the client as your regular user, never with sudo. `vms exec`, `vms cp`, `vms logs`, `vms ssh`, `vms connect` and `vms vm connect` need no root: they reach the machine through the client’s own tunnel in user space. With `--wg-quick`, the tunnel comes up as a network interface for your other tools instead: the client runs sudo itself for WireGuard, which may ask for your password. Use one such interface at a time.
 
 ## Sign with a Bittensor hotkey
 
@@ -89,14 +89,14 @@ vms auth gamma --wallet my-wallet --hotkey default
 Save and show a trust file:
 
 ```
-chutes trust save --review REVIEW_ID
-chutes trust show ~/.chutes/trust/JOB_ID.json
+vms trust save --review REVIEW_ID
+vms trust show ~/.chutes/trust/JOB_ID.json
 ```
 
-- Run `chutes trust save` when a review shows it, before you deploy. It writes the file once, in `~/.chutes/trust/`, named by the job’s id.
+- Run `vms trust save` when a review shows it, before you deploy. It writes the file once, in `~/.chutes/trust/`, named by the job’s id.
 - A trust file saved from this site works only for this site.
 - For a VM, the same command also creates the VM’s keys on that computer. Unlock the VM from there.
-- `chutes trust show` prints a trust file’s pins, job id, SHA-256 and recorded provenance.
+- `vms trust show` prints a trust file’s pins, job id, SHA-256 and recorded provenance.
 
 ## Containers
 
@@ -114,30 +114,30 @@ vms logs CONTAINER_ID --follow
 Connect to a container:
 
 ```
-chutes ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
-chutes connect --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms ssh --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
+vms connect --job JOB_ID --trust-file ~/.chutes/trust/JOB_ID.json
 ssh -i ~/.chutes/profiles/vms.ssh-ed25519 -o IdentitiesOnly=yes -p 2202 chutes@TUNNEL_IP
-chutes connect --iface chutes0 --down
+vms connect --iface chutes0 --down
 ```
 
-`chutes ssh` opens a shell through the same tunnel in user space. `chutes connect` checks the machine and prints an `ssh` line that goes through that tunnel. `chutes connect --wg-quick` brings the tunnel up as a network interface (with sudo) instead: while it is up, plain `ssh` and your other tools reach the address it printed. `--details` prints the verification checks and measurements.
+`vms ssh` opens a shell through the same tunnel in user space. `vms connect` checks the machine and prints an `ssh` line that goes through that tunnel. `vms connect --wg-quick` brings the tunnel up as a network interface (with sudo) instead: while it is up, plain `ssh` and your other tools reach the address it printed. `--details` prints the verification checks and measurements.
 
 ## VMs
 
 VM commands:
 
 ```
-chutes vm key-backup VM_ID --out BACKUP_FILE
-chutes vm key-backup VM_ID --status
-chutes vm connect VM_ID
-chutes vm connect VM_ID --backup-dir BACKUP_DIR
-chutes vm unlock VM_ID --watch
-chutes vm unlock VM_ID --rescue
-chutes vm stop VM_ID
-chutes vm start VM_ID
-chutes vm boot-update VM_ID
-chutes vm delete VM_ID
-chutes vm key-restore BACKUP_FILE
+vms vm key-backup VM_ID --out BACKUP_FILE
+vms vm key-backup VM_ID --status
+vms vm connect VM_ID
+vms vm connect VM_ID --backup-dir BACKUP_DIR
+vms vm unlock VM_ID --watch
+vms vm unlock VM_ID --rescue
+vms vm stop VM_ID
+vms vm start VM_ID
+vms vm boot-update VM_ID
+vms vm delete VM_ID
+vms vm key-restore BACKUP_FILE
 ```
 
 > Run the VM commands on the computer that saved the VM’s trust file: its keys and state are there.
@@ -149,10 +149,10 @@ See [VMs](https://vms.chutes.ai/docs/vms.md) for when to run each.
 Endpoint commands:
 
 ```
-chutes endpoint trust save ENDPOINT_ID
-chutes endpoint keys create ENDPOINT_ID --name my-key --out ~/.chutes/endpoints/ENDPOINT_ID.key
-chutes endpoint call ENDPOINT_ID /v1/example --data '{"text": "hello"}' --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
-chutes endpoint call ENDPOINT_ID /v1/example --data '{"stream": true, "text": "hello"}' --stream --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint trust save ENDPOINT_ID
+vms endpoint keys create ENDPOINT_ID --name my-key --out ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint call ENDPOINT_ID /v1/example --data '{"text": "hello"}' --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
+vms endpoint call ENDPOINT_ID /v1/example --data '{"stream": true, "text": "hello"}' --stream --key-file ~/.chutes/endpoints/ENDPOINT_ID.key
 ```
 
 See [Endpoints](https://vms.chutes.ai/docs/endpoints.md).
@@ -162,29 +162,29 @@ See [Endpoints](https://vms.chutes.ai/docs/endpoints.md).
 Container volumes:
 
 ```
-chutes volume create --name my-data --size 20 --zone us-central1-a
-chutes volume key init my-data
-chutes volume list
-chutes volume get VOLUME_ID
-chutes volume delete VOLUME_ID
-chutes container unlock JOB_ID
+vms volume create --name my-data --size 20 --zone us-central1-a
+vms volume key init my-data
+vms volume list
+vms volume get VOLUME_ID
+vms volume delete VOLUME_ID
+vms container unlock JOB_ID
 ```
 
 A volume’s recovery phrase:
 
 ```
-chutes volume key add my-data
-chutes volume key show my-data
-chutes container unlock --watch
+vms volume key add my-data
+vms volume key show my-data
+vms container unlock --watch
 ```
 
 Volumes with a Chutes-managed key:
 
 ```
-chutes volume create --name shared-data --key chutes --size 20 --zone us-central1-a
-chutes volume approve shared-data --review REVIEW_ID
-chutes volume approval-key show --phrase
-chutes volume approval-key add
+vms volume create --name shared-data --key chutes --size 20 --zone us-central1-a
+vms volume approve shared-data --review REVIEW_ID
+vms volume approval-key show --phrase
+vms volume approval-key add
 ```
 
 See [Volumes](https://vms.chutes.ai/docs/volumes.md).
@@ -194,26 +194,26 @@ See [Volumes](https://vms.chutes.ai/docs/volumes.md).
 VM data volumes:
 
 ```
-chutes vm volume create my-data --size 20 --zone us-central1-a
-chutes vm volume list
-chutes vm volume get VOLUME
-chutes vm volume attach VM_ID VOLUME --path /data
-chutes vm volume detach VM_ID VOLUME
-chutes vm volume key-backup --out KEYRING_FILE
-chutes vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
-chutes vm volume list --prune
-chutes vm volume forget VOLUME
-chutes vm volume key-restore KEYRING_FILE
+vms vm volume create my-data --size 20 --zone us-central1-a
+vms vm volume list
+vms vm volume get VOLUME
+vms vm volume attach VM_ID VOLUME --path /data
+vms vm volume detach VM_ID VOLUME
+vms vm volume key-backup --out KEYRING_FILE
+vms vm volume delete VOLUME --new-backup NEW_KEYRING_FILE
+vms vm volume list --prune
+vms vm volume forget VOLUME
+vms vm volume key-restore KEYRING_FILE
 ```
 
 Unlock options for data volumes:
 
 ```
-chutes vm connect VM_ID --accept-volume VOLUME
-chutes vm unlock VM_ID --without-volumes
+vms vm connect VM_ID --accept-volume VOLUME
+vms vm unlock VM_ID --without-volumes
 ```
 
-> The unlock options go on `chutes vm connect` or `chutes vm unlock`, on the computer that holds the VM’s keys.
+> The unlock options go on `vms vm connect` or `vms vm unlock`, on the computer that holds the VM’s keys.
 
 See [Volumes](https://vms.chutes.ai/docs/volumes.md#vm-volumes).
 
@@ -222,14 +222,14 @@ See [Volumes](https://vms.chutes.ai/docs/volumes.md#vm-volumes).
 Encrypted images:
 
 ```
-chutes image upload app.tar
-chutes image list
-chutes image unlock <job id>
-chutes image unlock --watch
-chutes image delete IMAGE_ID
+vms image upload app.tar
+vms image list
+vms image unlock <job id>
+vms image unlock --watch
+vms image delete IMAGE_ID
 ```
 
-`chutes image upload` encrypts the image with a key that stays on that computer. `chutes image unlock <job id>` checks the machine and sends it the key, and `--watch` does so at every start.
+`vms image upload` encrypts the image with a key that stays on that computer. `vms image unlock <job id>` checks the machine and sends it the key, and `--watch` does so at every start.
 
 ## Coding agents
 

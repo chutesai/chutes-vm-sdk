@@ -1,6 +1,6 @@
 # Scripts and agents
 
-The `vms` command (also installed as `chutes`) has one contract for scripts and AI agents:
+The `vms` command has one contract for scripts and AI agents:
 `--json` on every command, exit codes that say what kind of failure happened, one error object,
 and no prompt when a flag gives the answer. Verification stays on: `run`, `verify`, `exec`, `cp`,
 `logs`, `connect`, `ssh`, `container unlock` and `endpoint call` check the machine (`exec`, `cp`
@@ -150,7 +150,7 @@ This client adds:
 | `file_not_found` | 2 | A file named on the command line does not exist |
 | `declined` | 1 | You answered no at a prompt |
 | `verification_failed` | 10 | The machine, its runtime statement or the endpoint did not verify |
-| `verifier_unavailable` | 1 | chutes-attest is missing or too old (`chutes doctor` says which) |
+| `verifier_unavailable` | 1 | chutes-attest is missing or too old (`vms doctor` says which) |
 | `verifier_unsupported` | 1 | The installed verifier cannot read what this machine states |
 | `connection_refused` | 1 | Connect or ssh stopped before reaching the machine |
 | `network_error`, `site_unreachable`, `broker_unavailable`, `stage0_unreachable` | 12 | No answer from the website, an owner VM's boot stage or the machine |
@@ -315,12 +315,12 @@ did not before:
   home directory /nonexistent" at the start of each session, on standard error (in `--json`, the
   start of `stderr`): its user has no home directory, and the session goes on unchanged.
 
-They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client ships it). `chutes ssh`,
-`chutes connect` and `vms vm connect` use `vms-tunnel` too, so none of them needs root:
+They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client ships it). `vms ssh`,
+`vms connect` and `vms vm connect` use `vms-tunnel` too, so none of them needs root:
 
-- `chutes connect` verifies the machine, writes the tunnel's file (`~/.config/chutes/wg/IFACE.tunnel.json`,
+- `vms connect` verifies the machine, writes the tunnel's file (`~/.config/chutes/wg/IFACE.tunnel.json`,
   mode 0600) and the pinned known_hosts, and prints an `ssh` line that runs `vms-tunnel` as its
-  `ProxyCommand`; `chutes connect --iface IFACE --down` removes them. A job's application ports are
+  `ProxyCommand`; `vms connect --iface IFACE --down` removes them. A job's application ports are
   at the overlay address, which only a tunnel interface routes.
 - `vms vm connect ID [-- COMMAND]` unlocks the VM if it waits, then runs ssh as root through
   `vms-tunnel`, pinned to the host key its boot stage reported; `--tunnel-only` prints that `ssh`
@@ -330,7 +330,7 @@ They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client shi
 
 ## Check the computer first
 
-`chutes doctor` checks, without changing anything: the client and Python version, the platform,
+`vms doctor` checks, without changing anything: the client and Python version, the platform,
 the verifier (chutes-attest), `vms-tunnel` (it runs), `ssh`, the tunnel interface tools for
 `--wg-quick` (`wg`, `wg-quick`, `wireguard-go`, `ip`, `sudo`), the site this client uses, the CLI session on this computer (present and not expired;
 nothing is sent with it) and whether the site answers (`GET /api/health`). Each check is `ok`,
@@ -349,12 +349,12 @@ vms cp ./src "$ID":/tmp/src --json
 vms cp "$ID":/tmp/out ./out --json
 vms logs "$ID" --tail 100 --json | jq -r .text
 vms rm "$ID" --yes --json
-chutes volume list --json | jq -r '.items[].id'
-chutes trust save --review "$REVIEW_ID" --json | jq -r .path
-chutes ssh --job "$JOB_ID" --trust-file ~/.chutes/trust/"$JOB_ID".json --command 'uname -a' --json
-chutes vm key-backup "$VM_ID" --out vm-keys.bak --passphrase-file pass.txt --json
-printf '%s' "$PASSPHRASE" | chutes vm key-restore vm-keys.bak --passphrase-file - --json
-chutes volume delete "$VOLUME_ID" --yes --json
+vms volume list --json | jq -r '.items[].id'
+vms trust save --review "$REVIEW_ID" --json | jq -r .path
+vms ssh --job "$JOB_ID" --trust-file ~/.chutes/trust/"$JOB_ID".json --command 'uname -a' --json
+vms vm key-backup "$VM_ID" --out vm-keys.bak --passphrase-file pass.txt --json
+printf '%s' "$PASSPHRASE" | vms vm key-restore vm-keys.bak --passphrase-file - --json
+vms volume delete "$VOLUME_ID" --yes --json
 ```
 
 A script reads the exit code first: 0 for the result on standard output, otherwise the last line

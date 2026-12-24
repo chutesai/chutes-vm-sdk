@@ -4,6 +4,7 @@ and the tunnel request go to a machine only once every check has passed."""
 
 import json
 
+import httpx
 import pytest
 import typer
 
@@ -25,6 +26,7 @@ from test_website_gpu_owner_evidence import (  # noqa: F401 - consoles is a fixt
 )
 
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+PROBLEM = confidential.gpu_verifier_problem
 # A refusal of the verifier's (typer's exit) or of the command line's own.
 REFUSALS = (typer.Exit, cli_contract.CliExit, cli_contract.CliError, SystemExit)
 
@@ -126,6 +128,92 @@ def test_a_cpu_machine_is_refused_before_any_contact(
         establish()
     assert contacts == [] and sent == [] and seen["evidence"] == []
     assert "not on a GPU machine" in consoles[1].getvalue()
+
+
+def contacts_of(monkeypatch, attest):
+    """Every read from the machine: its TLS certificate comes first."""
+    found, leaf = [], attest.verifier._fetch_leaf_cert_der
+
+    def fetch(*args):
+        found.append(args)
+        return leaf(*args)
+
+    monkeypatch.setattr(attest.verifier, "_fetch_leaf_cert_der", fetch)
+    return found
+
+
+@pytest.mark.parametrize(
+    "ordered, text",
+    [
+        (8, "ordered with 8 GPUs, but the website names the reference of a machine with 1"),
+        (None, "does not say how many GPUs"),
+        ("1", "does not say how many GPUs"),
+    ],
+)
+def test_the_ordered_number_of_gpus_is_compared_before_any_contact(
+    monkeypatch, tmp_path, attest, consoles, sent, ordered, text
+):
+    machine(monkeypatch, tmp_path, attest)
+    answer, contacts = auth._request, contacts_of(monkeypatch, attest)
+
+    def order(*args):
+        value = json.loads(json.dumps(answer(*args)))
+        value["connection"]["gpu_count"] = ordered
+        return value
+
+    monkeypatch.setattr(auth, "_request", order)
+    with pytest.raises((ValueError, *REFUSALS)) as refused:
+        establish()
+    assert contacts == [] and sent == []
+    assert text in str(refused.value) + consoles[1].getvalue()
+
+
+def test_a_connection_to_another_server_is_refused_before_any_contact(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    machine(monkeypatch, tmp_path, attest)
+    contacts = contacts_of(monkeypatch, attest)
+    with pytest.raises(REFUSALS) as refused:
+        establish(server_id="00000000-0000-4000-8000-0000000000ee")
+    assert refused.value.exit_code == cli_contract.EXIT_VERIFICATION
+    assert contacts == [] and sent == []
+    assert establish(server_id=evidence.SERVER)["server_id"] == evidence.SERVER
+
+
+def test_a_machine_without_evidence_yet_is_asked_again(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    machine(monkeypatch, tmp_path, attest)
+    read, statuses, slept = attest.verifier._fetch_evidence_json, [503, 503], []
+
+    async def busy(*args, **kwargs):
+        if statuses:
+            request = httpx.Request("GET", "https://machine")
+            response = httpx.Response(statuses.pop(0), request=request)
+            raise httpx.HTTPStatusError("busy", request=request, response=response)
+        return await read(*args, **kwargs)
+
+    monkeypatch.setattr(attest.verifier, "_fetch_evidence_json", busy)
+    monkeypatch.setattr(confidential.time, "sleep", slept.append)
+    assert establish()["verification"]["verified"] is True and slept == [10.0, 10.0]
+    # Anything else it answers is final.
+    sent.clear()
+    statuses[:] = [500]
+    with pytest.raises(REFUSALS):
+        establish()
+    assert sent == [] and len(slept) == 2
+
+
+def test_an_older_verifier_checks_no_gpus(monkeypatch, tmp_path, attest, consoles, sent):
+    """It would pass eight GPUs without the evidence of their NVSwitches."""
+    machine(monkeypatch, tmp_path, attest)
+    contacts = contacts_of(monkeypatch, attest)
+    monkeypatch.setattr(confidential, "gpu_verifier_problem", PROBLEM)
+    monkeypatch.setattr("importlib.util.find_spec", lambda name: None)
+    with pytest.raises(REFUSALS):
+        establish()
+    assert contacts == [] and sent == []
+    assert "too old to check GPUs" in consoles[1].getvalue()
 
 
 def test_a_job_with_a_saved_trust_file_is_not_verified_without_it(

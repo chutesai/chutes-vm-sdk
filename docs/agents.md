@@ -292,7 +292,9 @@ did not before:
   none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
 - A container on a GPU machine has no trust file. The client verifies its machine against the
   reference Chutes signs and publishes for the machine's image, with fresh evidence from the
-  processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command.
+  processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command. The
+  reference has to name as many GPUs as you ordered. Which machine runs the container comes from
+  the website, and the evidence does not name the container's image.
 - ssh then runs through `vms-tunnel`, the client's WireGuard tunnel in user space (no tun device,
   no root), to the machine's SSH, pinned to the attested host keys; no system or user ssh
   configuration applies.

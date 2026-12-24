@@ -139,7 +139,9 @@ def test_the_keys_go_out_after_the_gpus_verified(vm):
     # NVIDIA verified every GPU and switch once: the TLS key stayed the same through the unlock.
     assert vm.asked == [(vm.count, 4 if vm.count == 8 else 0)]
     assert requests.count(EVIDENCE) == 1
-    assert f"gpus: {vm.count} × H200 verified (NVIDIA's verdict on fresh evidence, bound to this channel)" in vm.lines
+    gpu = "1 GPU" if vm.count == 1 else "8 GPUs"
+    assert (f"gpus: NVIDIA verified {gpu} on fresh evidence, bound to this channel (the signed release is for H200)"
+            in vm.lines)
     # The next boot has another TLS key, and its GPUs are verified again.
     vm.new_boot()
     vm.boot()
@@ -165,6 +167,7 @@ def test_nothing_is_sent_to_a_vm_whose_gpus_do_not_verify(vm, changes, code, tex
     assert refused.value.code == code and text in refused.value.text
     if code == "evidence_failed":
         assert "this VM's GPUs could not be verified, so no key was sent to it" in refused.value.text
+        assert "Stop the VM, start it again and unlock it." in refused.value.text
     assert sent(vm) == []
 
 
@@ -177,7 +180,7 @@ def test_the_token_is_not_presented_for_gpu_evidence_to_an_unverified_machine(vm
 
 
 def test_evidence_that_is_still_collected_is_asked_for_again(vm):
-    vm.answers = [409, 409]
+    vm.answers = [409, 503]
     assert unlock(vm).kind == "unlocked"
     assert vm.stage0.requests.count(EVIDENCE) == 3
     vm.new_boot()
@@ -268,3 +271,12 @@ def test_a_boot_update_stays_on_the_vms_half_of_the_board(halves):
     plan = rel.plan_boot_update(world.state(), world.selector, catalog(world, other, own, *new))
     assert plan.kind == "release" and plan.target.selector == new[n]["selector"]
     assert plan.target.gpu["shape_id"] == f"h200-1gpu-n{n}"
+
+
+def test_an_expired_claim_token_is_a_refusal_to_try_again(vm):
+    claims = base64.urlsafe_b64encode(json.dumps({"exp": 1}).encode()).decode().rstrip("=")
+    vm.claim_token = f"aaaa.{claims}.cccc"
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm)
+    assert refused.value.code == "claim_token_expired" and refused.value.code in ovm.TRANSIENT
+    assert "run the command again" in refused.value.text and sent(vm) == []

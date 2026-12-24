@@ -34,8 +34,9 @@ directory (new files, one passphrase) instead of refusing until you make them.
 
 For a VM with GPUs, `unlock` and `connect` also have NVIDIA verify every GPU and NVSwitch of the VM,
 with fresh evidence for this VM and this launch, before they send a key. If one does not verify, no key
-is sent. Your approval names the GPUs too: a release with other GPUs needs a new one. The check runs
-NVIDIA's verifier as `chutes-nvattest` from your PATH.
+is sent. Your trust file names the GPUs you ordered: a release for other GPUs is refused, when you save
+the file and at a boot update. The check asks NVIDIA's attestation service, so your computer has to
+reach `nras.attestation.nvidia.com`.
 
 Every passphrase these commands ask for can come from `--passphrase-file FILE` (`-` reads standard
 input) or `--passphrase-fd N` instead; `delete` (of a VM, an image or a volume) asks before it

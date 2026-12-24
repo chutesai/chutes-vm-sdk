@@ -19,6 +19,7 @@ import shlex
 import stat
 import subprocess  # nosec B404 - launches the user's own ssh client with fixed, quoted args
 import tempfile
+import time
 from pathlib import Path
 from typing import Iterator, Optional
 from uuid import UUID
@@ -1077,6 +1078,38 @@ def _firmware_floor_manifest(loaded_manifest, manifest_bytes, manifest_class, ho
 # How long one read from a machine with GPUs may take: it collects NVIDIA's evidence of every GPU and
 # NVSwitch for the owner's request, within 110 seconds.
 GPU_EVIDENCE_SECONDS = 120.0
+GPU_ROW = "nvidia_evidence"  # chutes-attest's check of the GPUs
+# How long to ask again while the machine has no evidence yet, and how often.
+GPU_READY_SECONDS, GPU_READY_INTERVAL = 120.0, 10.0
+_GPU_NOT_READY = re.compile(r": HTTP (?:409|503)$")
+
+
+def gpu_verifier_problem() -> Optional[str]:
+    """Why the installed chutes-attest cannot check GPUs, or None. An older one needs a program that
+    is not published, and passes eight GPUs without the evidence of their NVSwitches."""
+    import importlib.util
+
+    if importlib.util.find_spec("chutes_attest.gpu_nras") is not None:
+        return None
+    return "this client's verifier is too old to check GPUs: install the current client"
+
+
+def gpu_evidence_retryable(result) -> bool:
+    """Whether everything but the GPUs verified and the machine answered that their evidence is not
+    available yet (HTTP 409 or 503)."""
+    failed = [c for c in getattr(result, "checks", None) or [] if getattr(c, "passed", None) is not True]
+    return [c.name for c in failed] == [GPU_ROW] and bool(_GPU_NOT_READY.search(str(failed[0].detail)))
+
+
+def _verify_gpus_when_ready(verify):
+    """``verify()``, and again while the machine still collects the evidence of its GPUs."""
+    deadline = time.monotonic() + GPU_READY_SECONDS
+    result = verify()
+    while gpu_evidence_retryable(result) and time.monotonic() + GPU_READY_INTERVAL < deadline:
+        err_console.print("[dim]The machine has no evidence of its GPUs yet; asking again in 10 s.[/dim]")
+        time.sleep(GPU_READY_INTERVAL)
+        result = verify()
+    return result
 
 
 @_amd_kds_reuse
@@ -1241,6 +1274,10 @@ def _verify_or_exit(
         err_console.print("[red]GPU access requires an explicitly signed GPU measurement manifest[/red]")
         raise _refused()
     if getattr(loaded_manifest, "gpu", None) is not None:
+        problem = gpu_verifier_problem()
+        if problem is not None:
+            err_console.print(f"[red]{problem}[/red]\n{_ATTEST_HELP}")
+            raise _refused()
         timeout = max(timeout, GPU_EVIDENCE_SECONDS)
     # An SNP manifest above the installed chutes-attest's floor is refused before any connection.
     if (getattr(loaded_manifest, "tee_type", "tdx") or "tdx").strip().lower() in _SNP_TEE_TYPES:
@@ -1283,20 +1320,22 @@ def _verify_or_exit(
     try:
         # One verification; only a website-profile connection to a GCP SEV-SNP guest repeats it
         # after a /vtpm/quote 404 or 503, within a bounded window (website_auth).
-        result = asyncio.run(
-            verify_with_vtpm_quote_retry(
-                lambda: verify_instance(
-                    host=host,
-                    port=attest_port,
-                    manifest=loaded_manifest,
-                    nonce=nonce,
-                    allow_advisories=allow_advisories,
-                    timeout=timeout,
-                    expected_gcp_identity=expected_gcp_identity,
-                    **owner_kwargs,
-                    **model_a_kwargs,
-                ),
-                loaded_manifest,
+        result = _verify_gpus_when_ready(
+            lambda: asyncio.run(
+                verify_with_vtpm_quote_retry(
+                    lambda: verify_instance(
+                        host=host,
+                        port=attest_port,
+                        manifest=loaded_manifest,
+                        nonce=nonce,
+                        allow_advisories=allow_advisories,
+                        timeout=timeout,
+                        expected_gcp_identity=expected_gcp_identity,
+                        **owner_kwargs,
+                        **model_a_kwargs,
+                    ),
+                    loaded_manifest,
+                )
             )
         )
     except Exception as exc:  # noqa: BLE001 - only the no-verdict class is mapped

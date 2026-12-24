@@ -19,6 +19,7 @@ from chutes.entrypoint import owner_vm_state as st
 from chutes.entrypoint import website_auth as auth
 from owner_vm_support import OWNER, REVIEW, SSH_KEY, TOKEN, VM_ID, World
 from runtime_statement_support import FakeResponse, fake_session
+from test_owner_vm_gpu import gpus
 
 
 class Site:
@@ -79,8 +80,8 @@ class Site:
 def make_site(tmp_path, monkeypatch):
     worlds = []
 
-    def make(backend="bare-metal", tee="tdx", *, saved=False):
-        world = World(tmp_path / f"w{len(worlds)}", monkeypatch, backend=backend, tee=tee)
+    def make(backend="bare-metal", tee="tdx", *, saved=False, **entry):
+        world = World(tmp_path / f"w{len(worlds)}", monkeypatch, backend=backend, tee=tee, **entry)
         worlds.append(world)
         if not saved:
             st.delete(VM_ID)  # trust save creates the state itself
@@ -127,6 +128,53 @@ def test_trust_save_writes_the_file_creates_the_state_and_confirms_the_key_set(m
     assert outcome.exit_code == 0, outcome.output
     assert [op for op, _ in site.requests].count("trust") == 1
     assert [body for op, body in site.requests if op == "trust-saved"][-1] == saved
+
+
+@pytest.mark.parametrize("count, disk_gb", [(1, 1024), (8, 4096)])
+def test_trust_save_keeps_the_ordered_gpus(make_site, count, disk_gb):
+    site = make_site(gpu=gpus(count))
+    ordered = {"identifier": "h200", "count": count}
+    site.record.update(gpu=ordered, os_volume_gb=disk_gb)
+    outcome = save()
+    assert outcome.exit_code == 0, outcome.output
+    trust = owner_trust.load(owner_trust.trust_dir() / f"{VM_ID}.json")
+    assert trust.value["workload"]["gpu"] == ordered
+    assert f"{count} × H200, {disk_gb} GiB OS volume" in " ".join(outcome.output.split())
+    # The file itself is checked in the same way.
+    changed = copy.deepcopy(trust.value)
+    changed["workload"]["gpu"]["count"] = 2
+    with pytest.raises(owner_trust.TrustFileRefusal, match="you ordered a VM with 2 × H200"):
+        owner_trust.validate(changed)
+    del changed["workload"]["gpu"]
+    with pytest.raises(owner_trust.TrustFileRefusal, match="you ordered a VM with no GPUs"):
+        owner_trust.validate(changed)
+
+
+@pytest.mark.parametrize(
+    "signed, ordered, text",
+    [
+        (None, 8, "you ordered a VM with 8 × H200, but the signed release that the website names for it has no GPUs"),
+        (1, 8, "you ordered a VM with 8 × H200, but the signed release that the website names for it is for one with 1 × H200"),
+        (8, None, "you ordered a VM with no GPUs, but the signed release that the website names for it is for one with 8 × H200"),
+    ],
+)
+def test_trust_save_refuses_a_release_for_other_gpus(make_site, signed, ordered, text):
+    site = make_site(**({"gpu": gpus(signed)} if signed else {}))
+    if ordered:
+        site.record["gpu"] = {"identifier": "h200", "count": ordered}
+    outcome = save()
+    assert outcome.exit_code != 0 and text in " ".join(outcome.output.split())
+    assert not (owner_trust.trust_dir() / f"{VM_ID}.json").exists() and not st.exists(VM_ID)
+
+
+@pytest.mark.parametrize("count, disk_gb", [(0, 513), (1, 1025), (8, 4097)])
+def test_a_disk_larger_than_the_gpus_allow_is_refused(make_site, count, disk_gb):
+    site = make_site(**({"gpu": gpus(count)} if count else {}))
+    site.record["os_volume_gb"] = disk_gb
+    if count:
+        site.record["gpu"] = {"identifier": "h200", "count": count}
+    outcome = save()
+    assert outcome.exit_code != 0 and f"must be 20 to {disk_gb - 1}" in " ".join(outcome.output.split())
 
 
 def test_trust_save_for_gcp_pins_the_signed_project_and_zones(make_site):

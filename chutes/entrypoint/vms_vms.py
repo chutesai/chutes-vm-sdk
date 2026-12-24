@@ -281,7 +281,7 @@ def create(
     size: Optional[str] = typer.Option(None, "--size", help="A size id from vms offers --kind vm."),
     os_name: Optional[str] = typer.Option(None, "--os", help="The seed OS, e.g. ubuntu-26.04 (default: the size's)."),
     image: Optional[str] = typer.Option(None, "--image", help="Your own VM image id (vms vm image list) instead of the seed OS."),
-    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=512, help="The OS disk in GiB (default: the smallest)."),
+    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB, up to 512, with one GPU up to 1024 and with eight up to 4096 (default: the smallest)."),
     ssh_public_key: Optional[Path] = typer.Option(
         None, "--ssh-public-key", help="Root's SSH public key file (default: this computer's profile key, made at first use)."
     ),

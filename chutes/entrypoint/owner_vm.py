@@ -73,7 +73,7 @@ STAGES = ("locked", "claimed", "ready_for_commit", "rescue", "refused", "handing
 LIVE_STATES = ("waiting_for_unlock", "awaiting_owner", "running", "rescue", "starting", "ready")
 # Refusals --watch keeps polling through (nothing to judge yet); every other one stops it.
 TRANSIENT = frozenset(
-    {"stage0_unreachable", "vm_not_running", "broker_unavailable", "verifier_unavailable",
+    {"stage0_unreachable", "vm_not_running", "broker_unavailable", "verifier_unavailable", "claim_token_expired",
      "owner_vm_rate_limited", "tdx_host_registry_unavailable", "launch_unconfirmed"}
 )
 # The website's rate limit: one call waits out a short Retry-After itself (at most
@@ -979,12 +979,18 @@ def chutes_attest_verify(host, port, manifest, *, expected_gcp_identity, timeout
     file-based ``_verify_or_exit`` is not used), with the SDK's AMD KDS reuse. For a manifest with
     GPUs it also reads the GPUs' evidence, with ``owner_token``, once the machine itself verified."""
     from chutes.entrypoint import amd_kds
-    from chutes.entrypoint.confidential import GPU_EVIDENCE_SECONDS, _require_verifier
+    from chutes.entrypoint import confidential as c
 
-    verify_instance = _require_verifier()[0]
+    verify_instance = c._require_verifier()[0]
     gpus = {}
     if getattr(manifest, "gpu", None) is not None:
-        gpus, timeout = {"owner_token": owner_token}, max(timeout, GPU_EVIDENCE_SECONDS)
+        problem = c.gpu_verifier_problem()
+        if problem is not None:
+            raise OwnerVmRefusal("verifier_unsupported", problem)
+        if c._owner_token_problem(owner_token) is not None:
+            raise OwnerVmRefusal("claim_token_expired", "the website's access to this VM has expired: "
+                                 "run the command again")
+        gpus, timeout = {"owner_token": owner_token}, max(timeout, c.GPU_EVIDENCE_SECONDS)
     with amd_kds.reuse():
         return asyncio.run(
             verify_instance(
@@ -1001,18 +1007,12 @@ def chutes_attest_verify(host, port, manifest, *, expected_gcp_identity, timeout
 GPU_ROW = "nvidia_evidence"  # chutes-attest's check of the GPUs
 
 
-def gpu_evidence_retryable(result) -> bool:
-    """Whether everything but the GPUs verified and stage 0 answered that their evidence is not
-    available yet (HTTP 409)."""
-    failed = [c for c in getattr(result, "checks", None) or [] if getattr(c, "passed", None) is not True]
-    return [c.name for c in failed] == [GPU_ROW] and str(failed[0].detail).endswith(": HTTP 409")
-
-
 def gpu_refusal_text(evidence: Evidence) -> str:
-    """Why the GPUs of a VM whose machine verified did not."""
+    """Why the GPUs of a VM whose machine verified did not: what to do, then the check's own words."""
     detail = next((row[2] for row in evidence.rows if row[0] == GPU_ROW), "")
-    return ("this VM's GPUs could not be verified, so no key was sent to it"
-            + (f": {str(detail)[:300]}" if detail else ""))
+    return ("this VM's GPUs could not be verified, so no key was sent to it and its disk stays locked. Stop the VM, "
+            "start it again and unlock it. If this happens again, send us this detail: "
+            + (str(detail)[:300] or "no answer about the GPUs"))
 
 
 def pinned_context(cert_pem: str):
@@ -2211,6 +2211,7 @@ class OwnerVmClient:
     def _verify_with_retry(self, connection, manifest, gcp_identity):
         """One verification; a GCP SEV-SNP vTPM quote 404/503, or GPU evidence that stage 0 is still
         collecting, is retried every 10 s within 120 s."""
+        from chutes.entrypoint.confidential import gpu_evidence_retryable
         from chutes.entrypoint.website_auth import vtpm_quote_retryable
 
         deadline = self.monotonic() + 120
@@ -2814,11 +2815,6 @@ class OwnerVmClient:
                 self.echo(line)
 
 
-def gpus_text(gpu: dict) -> str:
-    """A signed manifest's GPUs for people, e.g. ``8 × H200``."""
-    return f"{gpu.get('count')} × {' or '.join(gpu.get('identifiers') or []).upper()}"
-
-
 def _transcript(obs, state, resolution) -> list:
     entry = obs.entry
     lines = [
@@ -2829,7 +2825,9 @@ def _transcript(obs, state, resolution) -> list:
         + ")",
     ]
     if entry.gpu is not None:
-        lines.append(f"gpus: {gpus_text(entry.gpu)} verified (NVIDIA's verdict on fresh evidence, bound to this channel)")
+        count, names = entry.gpu["count"], " or ".join(entry.gpu["identifiers"]).upper()
+        lines.append(f"gpus: NVIDIA verified {count} GPU{'s' if count > 1 else ''} on fresh evidence, bound to this "
+                     f"channel (the signed release is for {names})")
     if state["backend"] == "bare-metal":
         generation = (obs.identity or {}).get("launch_generation")
         binding = ", HOST_DATA bound" if entry.block["ownership_binding"] == "snp-host-data" else ""
@@ -3280,7 +3278,8 @@ TRUST_RECORD_KEYS = frozenset(
 )
 # Unlock over SSH: the record of a VM reviewed with it also names its access (the document the website
 # confirms the VM with); any other review's record has exactly the keys above.
-TRUST_RECORD_OPTIONAL = frozenset({"access"})
+# ``gpu`` (``owner_vm_release.validate_ordered_gpus``): the ordered GPUs of a VM with GPUs.
+TRUST_RECORD_OPTIONAL = frozenset({"access", "gpu"})
 
 
 def validate_trust_record(value) -> dict:
@@ -3314,8 +3313,11 @@ def validate_trust_record(value) -> dict:
         raise ValueError("record.selector must be this TEE's runtime: vm selector")
     if not isinstance(value["release"], str) or not value["release"]:
         raise ValueError("record.release must name the stage-0 release")
-    if type(value["os_volume_gb"]) is not int or not 20 <= value["os_volume_gb"] <= 512:
-        raise ValueError("record.os_volume_gb must be 20 to 512")
+    if "gpu" in value:
+        rel.validate_ordered_gpus(value["gpu"])
+    most = rel.os_volume_max_gb(value.get("gpu"))
+    if type(value["os_volume_gb"]) is not int or not 20 <= value["os_volume_gb"] <= most:
+        raise ValueError(f"record.os_volume_gb must be 20 to {most}")
     source = value["source"]
     if source == {"type": "seed"}:
         pass

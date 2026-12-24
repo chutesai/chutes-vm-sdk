@@ -157,6 +157,7 @@ def establish(
     nonce: Optional[str] = None,
     allow_advisories: bool = False,
     login_user: Optional[str] = None,
+    server_id: Optional[str] = None,
 ) -> dict:
     """Verify job ``job`` against ``trust_file`` (as ``vms verify``), add the SSH identity when the
     machine holds no key, and ask the machine for a tunnel peer over its attested channel. Returns
@@ -165,12 +166,20 @@ def establish(
 
     Without a trust file the job must be on a GPU machine, verified against the site's signed
     catalog (``website_auth.connection_references``); any other machine is refused before any
-    contact with it. ``login_user`` is the SSH user then: no runtime statement names it."""
+    contact with it. ``login_user`` is the SSH user then: no runtime statement names it.
+    ``server_id`` is the server the website listed for the container: a connection to another one is
+    refused before any contact with it, too."""
     from chutes.entrypoint import confidential as c
     from chutes.entrypoint.website_auth import _presentation, profile_ssh_identity
 
     _, _, pinned_ssl_context, _, _ = c._require_verifier()
     instance = c._lookup_or_exit(c._server_id_from_job, job)
+    if server_id is not None and instance != server_id:
+        c.err_console.print(
+            "[red]the website lists this container on another machine than it connects to: nothing "
+            "was sent. Try again.[/red]"
+        )
+        raise c._verification_failed()
     target = c._lookup_or_exit(
         c._resolve_target, instance, None, attest_port, provision_port, ssh_port, None, manifest, None,
         receipt_mode=False,
@@ -415,6 +424,7 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
         with contextlib.redirect_stdout(sys.stderr):
             facts = establish(
                 job=job_id, profile=profile, trust_file=trust_file, identity=identity, details=details,
+                server_id=resource.get("server_id"),
                 **({"login_user": "root"} if trust_file is None and resource.get("container_root") else {}),
             )
         now = time.time()
@@ -426,12 +436,6 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
             "created_at": now,
             "expires_at": vms_session.expiry(now, facts.get("token_exp")),
         }
-        if resource.get("server_id") is not None and session["server_id"] != resource["server_id"]:
-            raise cli_contract.CliError(
-                "verification_failed",
-                "The verified machine is not the server the website names for this container.",
-                exit_code=cli_contract.EXIT_VERIFICATION,
-            )
         vms_tunnel.write_files(session, paths)
         vms_tunnel.start_master(session, paths, max(1, int(session["expires_at"] - now)))
         if session["expires_at"] - now >= vms_session.MIN_REMAINING and vms_session.ttl() > 0:

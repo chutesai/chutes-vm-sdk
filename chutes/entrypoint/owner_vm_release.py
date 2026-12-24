@@ -500,6 +500,52 @@ class Stage0Entry:
         return variant_values(self.manifest, self.block)
 
 
+# The largest OS disk in GiB, by the GPUs of the VM.
+OS_VOLUME_MAX_GB = {0: 512, 1: 1024}
+OS_VOLUME_MAX_GB_BOARD = 4096
+
+
+def os_volume_max_gb(gpu) -> int:
+    """For a VM with the ordered ``gpu`` (``validate_ordered_gpus``), or None."""
+    return OS_VOLUME_MAX_GB.get(gpu["count"] if gpu else 0, OS_VOLUME_MAX_GB_BOARD)
+
+
+def validate_ordered_gpus(value) -> dict:
+    """The GPUs of an order, ``{"identifier": "h200", "count": 8}``, as a review records them."""
+    if (
+        not isinstance(value, dict)
+        or set(value) != {"identifier", "count"}
+        or not isinstance(value["identifier"], str)
+        or not re.fullmatch(r"[a-z0-9_]{1,64}", value["identifier"])
+        or type(value["count"]) is not int
+        or not 1 <= value["count"] <= 64
+    ):
+        raise ValueError("the ordered GPUs must be an identifier and a number")
+    return value
+
+
+def ordered_gpus_text(gpu) -> str:
+    return f"{gpu['count']} × {gpu['identifier'].upper()}" if gpu else "no GPUs"
+
+
+def signed_gpus_problem(entry: "Stage0Entry", ordered) -> Optional[str]:
+    """Why ``entry`` is not a release for a VM with the ``ordered`` GPUs (None: without), or None."""
+    signed = entry.gpu
+    if (signed is None) == (ordered is None) and (
+        signed is None
+        or (signed.get("identifiers"), signed.get("count")) == ([ordered["identifier"]], ordered["count"])
+    ):
+        return None
+    names = " or ".join(signed.get("identifiers") or []).upper() if signed else ""
+    return (
+        f"you ordered a VM with {ordered_gpus_text(ordered)}, but the signed release that the website "
+        f"names for it is for one with {signed.get('count')} × {names}"
+        if signed
+        else f"you ordered a VM with {ordered_gpus_text(ordered)}, but the signed release that the "
+        "website names for it has no GPUs, so your client could not check them"
+    )
+
+
 def entry_signals_inactive(entry) -> bool:
     """The catalog-level revocation markers (``website_auth._require_active_reference``) or the
     owner_vm block's own status."""

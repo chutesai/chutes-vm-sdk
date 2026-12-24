@@ -72,3 +72,12 @@ def _vms_tunnel_stand_in(monkeypatch, tmp_path, tmp_path_factory):
         helper.chmod(0o755)
     monkeypatch.setenv("CHUTES_VMS_TUNNEL", str(helper))
     monkeypatch.setenv("CHUTES_SESSION_DIR", str(tmp_path / "vms-sessions"))
+
+
+@pytest.fixture(autouse=True)
+def _gpu_verifier(monkeypatch):
+    """The GPU tests stand in for NVIDIA's verdict, so any installed chutes-attest serves them; the
+    tests of the version rule set it back."""
+    from chutes.entrypoint import confidential
+
+    monkeypatch.setattr(confidential, "gpu_verifier_problem", lambda: None)

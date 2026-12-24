@@ -1943,6 +1943,10 @@ def connection_references(
                         "The website selects a base image this bare-metal trust file has no "
                         f"entry for ({_selector_text(response.get('selector'))})."
                     )
+                if _gpu_connection(response):
+                    if not _gpu_manifest(entry[1]):
+                        raise ValueError(NO_TRUSTED_GPU)
+                    _check_gpu_count(response, entry[1])
                 _active_trust.set(references)
                 _active_manifest.set(entry[1])
                 with _file_manifest(references, entry) as paths:
@@ -2008,6 +2012,7 @@ def connection_references(
                 # not apply. A GPU connection selecting anything else is refused before any contact.
                 if not _gpu_manifest(manifest):
                     raise ValueError(NO_PUBLISHED_GPU)
+                _check_gpu_count(response, manifest)
             elif runtime == "job" and not _gcp_manifest(manifest):
                 # There is no published bare-metal base image for a job: refuse before any
                 # contact with the instance.
@@ -2124,6 +2129,12 @@ NO_PUBLISHED_GPU = (
 )
 
 
+NO_TRUSTED_GPU = (
+    "The website names a machine with GPUs, but the reference your trust file holds for it is for one "
+    "without. Nothing was sent to the machine."
+)
+
+
 def _gpu_connection(response) -> bool:
     """A Connect answer naming a GPU TDX job (``connection.compute_type`` ``"gpu"``)."""
     connection = response.get("connection") if isinstance(response, dict) else None
@@ -2146,6 +2157,23 @@ def _gpu_manifest(raw_manifest) -> bool:
         and isinstance(document.get("image"), str)
         and document["image"].startswith("chutes-gpu-")
     )
+
+
+def _check_gpu_count(response, raw_manifest) -> None:
+    """The number of GPUs the job was ordered with (the connection's ``gpu_count``) against the one
+    its signed manifest names, before any contact with the machine."""
+    ordered = response["connection"].get("gpu_count")
+    if type(ordered) is not int or not 1 <= ordered <= 64:
+        raise ValueError(
+            "The website does not say how many GPUs this container was ordered with, so your client "
+            "cannot check them. Nothing was sent to the machine."
+        )
+    signed = json.loads(raw_manifest)["gpu"].get("count")
+    if signed != ordered:
+        raise ValueError(
+            f"This container was ordered with {ordered} GPU{'s' if ordered > 1 else ''}, but the "
+            f"website names the reference of a machine with {signed}. Nothing was sent to the machine."
+        )
 
 
 def _gcp_manifest(raw_manifest) -> bool:

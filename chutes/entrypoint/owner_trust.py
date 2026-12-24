@@ -201,6 +201,7 @@ MAX_BM_ENTRIES = 8
 # Owner-VM mode blocks (owner-vm-stage0).
 OVM_REVIEW_KEYS = frozenset({"review_id", "vm_id", "reviewed_at"})
 OVM_WORKLOAD_KEYS = frozenset({"kind", "vcpus", "memory_mib", "os_volume_gb", "source"})
+OVM_GPU = "gpu"  # and the ordered GPUs of a VM that has them
 OVM_PLATFORM_KEYS = frozenset({"provider", "tee_type", "release", "ownership_binding"})
 OVM_POLICY_KEYS = frozenset({"provider", "tee_type", "project_id", "zones", "zone"})
 OVM_MANIFEST_KEYS = frozenset({"selector", "entry", "catalog"})
@@ -680,7 +681,12 @@ def _validate_owner_vm_mode(value) -> None:
     _uuid_text(review["review_id"], "review.review_id")
     _uuid_text(review["vm_id"], "review.vm_id")
     _number(review["reviewed_at"], "review.reviewed_at")
-    workload = _closed(value["workload"], OVM_WORKLOAD_KEYS, "workload")
+    gpu = value["workload"].get(OVM_GPU) if isinstance(value["workload"], dict) else None
+    workload = _closed(
+        value["workload"], OVM_WORKLOAD_KEYS | ({OVM_GPU} if gpu is not None else set()), "workload"
+    )
+    if gpu is not None:
+        rel.validate_ordered_gpus(gpu)
     _one_of(workload["kind"], ("owner_vm",), "workload.kind")
     for name in ("vcpus", "memory_mib", "os_volume_gb"):
         if type(workload[name]) is not int or workload[name] < 1:
@@ -729,6 +735,9 @@ def _validate_owner_vm_mode(value) -> None:
         or entry.selector["memory_mib"] != workload["memory_mib"]
     ):
         raise ValueError("manifest.entry differs from platform or workload")
+    problem = rel.signed_gpus_problem(entry, gpu)
+    if problem is not None:
+        raise ValueError(problem)
     if platform["provider"] == "gcp" and (
         policy["project_id"] != entry.block["gcp"]["project_id"]
         or policy["zones"] != entry.block["gcp"]["zones"]
@@ -1759,6 +1768,7 @@ def build_owner_vm(*, record, entry, catalog, profile, origin, saved_at) -> dict
             "memory_mib": entry.selector["memory_mib"],
             "os_volume_gb": record["os_volume_gb"],
             "source": source,
+            **({OVM_GPU: dict(record["gpu"])} if "gpu" in record else {}),
         },
         "platform": {
             "provider": record["backend"],
@@ -1832,6 +1842,9 @@ def _fetch_and_write_owner_vm(profile, review_id, owner, vm_id, answer, director
     ]
     if problems:
         raise _inconsistent("the signed stage-0 entry differs from the record: " + ", ".join(problems))
+    gpu_problem = rel.signed_gpus_problem(entry, record.get("gpu"))
+    if gpu_problem is not None:
+        raise _inconsistent(gpu_problem)
     if ovs.exists(vm_id):
         raise TrustFileRefusal(
             "trust_file_invalid",
@@ -1930,11 +1943,11 @@ OWNER_VM_SAVE_CLAIM = (
 
 
 def _owner_vm_gpus(value) -> str:
-    """The GPUs that the approved manifest signs, for the shape's line; empty for a VM without."""
-    from chutes.entrypoint.owner_vm import gpus_text
+    """The ordered GPUs, for the shape's line; empty for a VM without."""
+    from chutes.entrypoint.owner_vm_release import ordered_gpus_text
 
-    gpu = json.loads(base64.b64decode(value["manifest"]["entry"]["manifest"])).get("gpu")
-    return f", GPUs {gpus_text(gpu)}" if gpu else ""
+    gpu = value["workload"].get(OVM_GPU)
+    return f", {ordered_gpus_text(gpu)}" if gpu else ""
 
 
 def _print_saved_owner_vm(trust: OwnerTrust) -> None:

@@ -132,6 +132,7 @@ def test_exec_verifies_once_then_reuses_the_session(world):
     second = _invoke("exec", CONTAINER, "--", "true")
     assert second.exit_code == 0, second.output
     assert len(world.established) == 1 and len(world.masters) == 1
+    assert world.established[0]["server_id"] == world.server
     argv, kwargs = world.ran[0]
     assert argv[-1] == shlex.join(["ls", "-la", "/tmp dir"]) and argv[-2] == "chutes@10.66.0.1"
     assert argv[-3] == "--" and world.bound

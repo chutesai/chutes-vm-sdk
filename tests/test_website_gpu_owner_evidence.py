@@ -142,6 +142,7 @@ def website(monkeypatch, tmp_path, binding, token, manifest=MANIFEST):
         "owner_id": "owner",
         "connection": {
             "compute_type": "gpu",
+            "gpu_count": 1,
             "server_id": SERVER,
             "host": "198.51.100.8",
             "attest_port": 8443,

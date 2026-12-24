@@ -122,7 +122,7 @@
       "title": "Owner VM commands",
       "file": "vm-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/vm.md",
-      "sha256": "dc3e9fba59811dea70870dbecc6e8369ed56113857d2e6c3421388cf1d20df57"
+      "sha256": "27cf96bbb44351daecbb601337d85b813eae59ecd31a1123b620352119e23b81"
     },
     {
       "id": "endpoint-commands",

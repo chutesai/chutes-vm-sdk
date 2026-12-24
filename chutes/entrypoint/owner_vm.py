@@ -941,6 +941,8 @@ class Evidence:
     # The verified TD quote's identity registers (lower-case hex; TDX only): MRTD, RTMR0-2, XFAM
     # and the three owner-defined registers.
     td_quote: Optional[dict] = None
+    # The placement stated with the VM's GPU evidence, once NVIDIA verified every GPU.
+    gpu_placement: Optional[dict] = None
 
 
 TD_QUOTE_FIELDS = ("mrtd", "rtmr0", "rtmr1", "rtmr2", "xfam", "mr_config_id", "mr_owner", "mr_owner_config")
@@ -968,16 +970,21 @@ def evidence_of(result) -> Evidence:
         tee_label="AMD SEV-SNP" if tee in ("sev-snp", "snp", "amd-snp") else "Intel TDX",
         rows=tuple((c.name, getattr(c, "passed", False), getattr(c, "detail", "")) for c in checks),
         td_quote=td_quote,
+        gpu_placement=getattr(result, "gpu_placement_binding", None),
     )
 
 
-def chutes_attest_verify(host, port, manifest, *, expected_gcp_identity, timeout):
+def chutes_attest_verify(host, port, manifest, *, expected_gcp_identity, timeout, owner_token=None):
     """chutes-attest ``verify_instance``, unchanged, on the in-memory manifest object (the
-    file-based ``_verify_or_exit`` is not used), with the SDK's AMD KDS reuse."""
+    file-based ``_verify_or_exit`` is not used), with the SDK's AMD KDS reuse. For a manifest with
+    GPUs it also reads the GPUs' evidence, with ``owner_token``, once the machine itself verified."""
     from chutes.entrypoint import amd_kds
-    from chutes.entrypoint.confidential import _require_verifier
+    from chutes.entrypoint.confidential import GPU_EVIDENCE_SECONDS, _require_verifier
 
     verify_instance = _require_verifier()[0]
+    gpus = {}
+    if getattr(manifest, "gpu", None) is not None:
+        gpus, timeout = {"owner_token": owner_token}, max(timeout, GPU_EVIDENCE_SECONDS)
     with amd_kds.reuse():
         return asyncio.run(
             verify_instance(
@@ -986,8 +993,26 @@ def chutes_attest_verify(host, port, manifest, *, expected_gcp_identity, timeout
                 manifest=manifest,
                 timeout=timeout,
                 expected_gcp_identity=expected_gcp_identity,
+                **gpus,
             )
         )
+
+
+GPU_ROW = "nvidia_evidence"  # chutes-attest's check of the GPUs
+
+
+def gpu_evidence_retryable(result) -> bool:
+    """Whether everything but the GPUs verified and stage 0 answered that their evidence is not
+    available yet (HTTP 409)."""
+    failed = [c for c in getattr(result, "checks", None) or [] if getattr(c, "passed", None) is not True]
+    return [c.name for c in failed] == [GPU_ROW] and str(failed[0].detail).endswith(": HTTP 409")
+
+
+def gpu_refusal_text(evidence: Evidence) -> str:
+    """Why the GPUs of a VM whose machine verified did not."""
+    detail = next((row[2] for row in evidence.rows if row[0] == GPU_ROW), "")
+    return ("this VM's GPUs could not be verified, so no key was sent to it"
+            + (f": {str(detail)[:300]}" if detail else ""))
 
 
 def pinned_context(cert_pem: str):
@@ -1283,6 +1308,8 @@ class Releaser:
                 quoted = (obs.evidence.td_quote or {}).get("mr_owner")
                 if quoted is not None and quoted != expected_mr_owner(obs.connection, entry):
                     return refuse("instance_identity_mismatch", _FOREIGN_MR_OWNER)
+            if obs.evidence.failed == (GPU_ROW,):
+                return refuse("evidence_failed", gpu_refusal_text(obs.evidence))
             text = "verification failed: " + ", ".join(obs.evidence.failed)
             if gcp_tdx(state) and "rtmr0" in obs.evidence.failed:
                 if obs.unapproved_rtmr0 is not None:
@@ -1292,6 +1319,8 @@ class Releaser:
             return refuse("evidence_failed", text)
         if not obs.evidence.spki_sha256 or not _HEX64.fullmatch(obs.evidence.spki_sha256):
             return refuse("evidence_failed", "the verified TLS key is missing")
+        if entry.gpu is not None and obs.evidence.gpu_placement is None:
+            return refuse("evidence_failed", gpu_refusal_text(obs.evidence))
         return None
 
     def _identity(self, obs, state):
@@ -1309,6 +1338,11 @@ class Releaser:
                 return refuse("instance_identity_mismatch", "the attested VM names no launch generation")
             if bm["launch_generation"] is not None and generation != bm["launch_generation"]:
                 return refuse("instance_identity_mismatch", "the attested launch is not the discovered one")
+            if obs.entry.gpu is not None:
+                placement = evidence.gpu_placement
+                if (placement.get("vm_id"), placement.get("launch_generation")) != (state["vm_id"], generation):
+                    return refuse("instance_identity_mismatch",
+                                  "the GPU evidence is not for this VM and this launch")
             if obs.entry.block["ownership_binding"] == "snp-host-data":
                 if bm["launch_generation"] is None:
                     # The sealed-launch cross-check needs the platform to name this launch.
@@ -1898,7 +1932,7 @@ class OwnerVmClient:
         self.verify = verify or (
             lambda conn, manifest, gcp: chutes_attest_verify(
                 conn["endpoint"]["host"], conn["endpoint"]["attest_port"], manifest,
-                expected_gcp_identity=gcp, timeout=timeout,
+                expected_gcp_identity=gcp, timeout=timeout, owner_token=conn["claim_token"],
             )
         )
         self.releaser = releaser or Releaser()
@@ -1910,6 +1944,7 @@ class OwnerVmClient:
         self.registry_fetch = registry_fetch
         self.intel_root_der = intel_root_der
         self._hosts = {}  # attested TLS key -> its passed host observation (this session)
+        self._gpus = {}  # attested TLS key -> the placement of its verified GPUs (this session)
         self.timeout = timeout
 
     # -- discovery and release --
@@ -2131,8 +2166,7 @@ class OwnerVmClient:
                 substituted_manifest(entry, register_value=value, snp_measurement=snp_measurement,
                                      tdx_values=tdx_values)
             )
-            result = self._verify_with_vtpm_retry(connection, manifest, gcp_identity)
-            evidence = evidence_of(result)
+            evidence = self._evidence(connection, manifest, gcp_identity)
             if register is not None and evidence.failed == (register[2],):
                 if attempt < REGISTER_RETRIES:
                     continue  # the register moved between the log read and the quote
@@ -2174,18 +2208,41 @@ class OwnerVmClient:
                 raise OwnerVmRefusal("verifier_unavailable", f"no verdict: {exc}") from None
             raise
 
-    def _verify_with_vtpm_retry(self, connection, manifest, gcp_identity):
-        """One verification; a GCP SEV-SNP vTPM quote 404/503 is retried every 10 s within
-        120 s."""
+    def _verify_with_retry(self, connection, manifest, gcp_identity):
+        """One verification; a GCP SEV-SNP vTPM quote 404/503, or GPU evidence that stage 0 is still
+        collecting, is retried every 10 s within 120 s."""
         from chutes.entrypoint.website_auth import vtpm_quote_retryable
 
         deadline = self.monotonic() + 120
-        result = self._verify_once(connection, manifest, gcp_identity)
-        while vtpm_quote_retryable(result) and self.monotonic() + 10 < deadline:
-            self.echo("The guest's vTPM quote is not available yet; verifying again in 10 s.")
-            self.sleep(10)
+        while True:
             result = self._verify_once(connection, manifest, gcp_identity)
-        return result
+            if vtpm_quote_retryable(result):
+                what = "vTPM quote"
+            elif gpu_evidence_retryable(result):
+                what = "GPU evidence"
+            else:
+                return result
+            if self.monotonic() + 10 >= deadline:
+                return result
+            self.echo(f"The guest's {what} is not available yet; verifying again in 10 s.")
+            self.sleep(10)
+
+    def _evidence(self, connection, manifest, gcp_identity) -> Evidence:
+        """The VM's evidence. NVIDIA verifies its GPUs once in a session for each attested TLS key,
+        which exists only in the memory of this one boot; the steps after that verify the machine."""
+        if getattr(manifest, "gpu", None) is None:
+            return evidence_of(self._verify_with_retry(connection, manifest, gcp_identity))
+        if self._gpus:
+            machine = manifest.model_copy(update={"gpu": None})
+            evidence = evidence_of(self._verify_with_retry(connection, machine, gcp_identity))
+            evidence.gpu_placement = self._gpus.get(evidence.spki_sha256)
+            if not evidence.passed or evidence.gpu_placement is not None:
+                return evidence
+        self.echo("Verifying the VM's GPUs with NVIDIA …")
+        evidence = evidence_of(self._verify_with_retry(connection, manifest, gcp_identity))
+        if evidence.passed and evidence.gpu_placement is not None:
+            self._gpus[evidence.spki_sha256] = evidence.gpu_placement
+        return evidence
 
     # -- the session --
 
@@ -2757,6 +2814,11 @@ class OwnerVmClient:
                 self.echo(line)
 
 
+def gpus_text(gpu: dict) -> str:
+    """A signed manifest's GPUs for people, e.g. ``8 × H200``."""
+    return f"{gpu.get('count')} × {' or '.join(gpu.get('identifiers') or []).upper()}"
+
+
 def _transcript(obs, state, resolution) -> list:
     entry = obs.entry
     lines = [
@@ -2766,6 +2828,8 @@ def _transcript(obs, state, resolution) -> list:
         + (", pending boot update" if resolution.next_boot else "")
         + ")",
     ]
+    if entry.gpu is not None:
+        lines.append(f"gpus: {gpus_text(entry.gpu)} verified (NVIDIA's verdict on fresh evidence, bound to this channel)")
     if state["backend"] == "bare-metal":
         generation = (obs.identity or {}).get("launch_generation")
         binding = ", HOST_DATA bound" if entry.block["ownership_binding"] == "snp-host-data" else ""

@@ -197,9 +197,12 @@ class Publisher:
 
     def entry(self, backend, tee, *, artifact_id=None, vcpus=4, memory_mib=16384, release=RELEASE,
               supersedes=(), status="active", variant=None, hw_tdx=None, hw_snp=None, pcrs=None,
-              rtmr0_alternatives=None, data_volumes=False, pd2_template=None, pd2_alternatives=None):
+              rtmr0_alternatives=None, data_volumes=False, pd2_template=None, pd2_alternatives=None,
+              gpu=None):
         artifact_id = artifact_id or str(uuid.uuid4())
         document = manifest_document(backend, tee, artifact_id, hw_tdx=hw_tdx, hw_snp=hw_snp, pcrs=pcrs)
+        if gpu is not None:
+            document["gpu"] = gpu
         document["image_version"] = release
         raw = json.dumps(document, sort_keys=True).encode()
         return {
@@ -298,6 +301,7 @@ class FakeStage0:
         self.lie_source_sha256 = None  # the ownership event binds another source (an adversary)
         self.quote_tamper = None  # (body dict) -> body: the second quote's TD body (adversary)
         self.quotes = 0
+        self.gpu_evidence = None  # (nonce) -> (status, document): a stage 0 with GPUs
         self.requests = []
         self.cert_path, self.key_path, self.cert_pem, self.spki = _tls_identity(world.tmp)
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
@@ -612,7 +616,7 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(503, {"detail": "gone"})
         owner_routes = path.startswith(("/owner-vm/v1/", "/owner-vm/v2/")) and path not in (
             "/owner-vm/v1/event-log", "/owner-vm/v1/status")
-        if (owner_routes or path == "/vm/identity") and self.headers.get("Authorization") != f"Bearer {s0.world.claim_token}":
+        if (owner_routes or path in ("/vm/identity", "/gpu/owner-evidence")) and self.headers.get("Authorization") != f"Bearer {s0.world.claim_token}":
             return self._send(401, {"refusal": "claim_token_invalid"})
         body = None
         if method == "POST":
@@ -637,6 +641,8 @@ class _Handler(http.server.BaseHTTPRequestHandler):
             return self._send(200, json.dumps(b64(bytes(report))).encode())
         if (method, path) == ("GET", "/vm/identity"):
             return self._send(200, s0.identity())
+        if (method, path) == ("GET", "/gpu/owner-evidence") and s0.gpu_evidence is not None:
+            return self._send(*s0.gpu_evidence(self.path.split("nonce=", 1)[1]))
         if (method, path) == ("GET", "/owner-vm/v1/volume"):
             return self._send(200, s0.volume())
         if (method, path) == ("GET", "/owner-vm/v2/volumes"):

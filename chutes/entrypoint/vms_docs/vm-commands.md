@@ -32,6 +32,11 @@ verified it and released the disk keys; until then the VM does not boot your OS.
 `unlock` and `connect` take `--backup-dir DIR` to write the key backups the unlock needs into that
 directory (new files, one passphrase) instead of refusing until you make them.
 
+For a VM with GPUs, `unlock` and `connect` also have NVIDIA verify every GPU and NVSwitch of the VM,
+with fresh evidence for this VM and this launch, before they send a key. If one does not verify, no key
+is sent. Your approval names the GPUs too: a release with other GPUs needs a new one. The check runs
+NVIDIA's verifier as `chutes-nvattest` from your PATH.
+
 Every passphrase these commands ask for can come from `--passphrase-file FILE` (`-` reads standard
 input) or `--passphrase-fd N` instead; `delete` (of a VM, an image or a volume) asks before it
 acts, and `--yes` answers. Without a terminal and without the flag, a command stops with exit 2.

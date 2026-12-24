@@ -387,8 +387,11 @@ def variant_values(manifest: dict, block: dict) -> dict:
     """The measurement values an approval covers (a *variant*): every signed value the verifier
     compares except the two the client substitutes (RTMR3 or PCR15; the GCP SEV-SNP MEASUREMENT),
     hex upper-cased. A v2 block's ``features``, ``data_volumes`` and ``data_volume_rtmr0`` are
-    approved values too, so the catalog signer cannot widen RTMR0 without the owner's approval."""
+    approved values too, so the catalog signer cannot widen RTMR0 without the owner's approval. So
+    are the GPUs a manifest names: their profile, shape and number."""
     values = _variant_values(manifest, block)
+    if manifest.get("gpu") is not None:
+        values["gpu"] = copy.deepcopy(manifest["gpu"])
     if block_v2(block):
         values["features"] = sorted(block["features"])
         values["data_volumes"] = copy.deepcopy(block["data_volumes"])
@@ -486,6 +489,11 @@ class Stage0Entry:
     @property
     def status(self) -> str:
         return self.block["status"]
+
+    @property
+    def gpu(self) -> Optional[dict]:
+        """The GPUs of the VM as the manifest signs them, or None for a VM without."""
+        return self.manifest.get("gpu")
 
     @property
     def values(self) -> dict:

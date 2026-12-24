@@ -1929,6 +1929,14 @@ OWNER_VM_SAVE_CLAIM = (
 )
 
 
+def _owner_vm_gpus(value) -> str:
+    """The GPUs that the approved manifest signs, for the shape's line; empty for a VM without."""
+    from chutes.entrypoint.owner_vm import gpus_text
+
+    gpu = json.loads(base64.b64decode(value["manifest"]["entry"]["manifest"])).get("gpu")
+    return f", GPUs {gpus_text(gpu)}" if gpu else ""
+
+
 def _print_saved_owner_vm(trust: OwnerTrust) -> None:
     from chutes.entrypoint import owner_vm_state as ovs
 
@@ -1939,7 +1947,7 @@ def _print_saved_owner_vm(trust: OwnerTrust) -> None:
     _echo_inert(
         f"Owner VM {trust.job_id} · {platform['provider']} {TEE_LABELS[platform['tee_type']]} · "
         f"stage-0 release {platform['release']} · {workload['vcpus']} vCPU, "
-        f"{workload['memory_mib']} MiB, {workload['os_volume_gb']} GiB OS volume"
+        f"{workload['memory_mib']} MiB{_owner_vm_gpus(value)}, {workload['os_volume_gb']} GiB OS volume"
     )
     _echo_inert(f"Owner state: {ovs.state_path(trust.job_id)} (mode 0600)")
     _echo_inert(OWNER_VM_SAVE_CLAIM.format(vm_id=trust.job_id))
@@ -2358,7 +2366,7 @@ def _show_lines_owner_vm(trust: OwnerTrust) -> list:
         "Approved at review:",
         f"  Platform: {where} · {TEE_LABELS[platform['tee_type']]} · stage-0 release "
         f"{platform['release']} · binding {platform['ownership_binding']}",
-        f"  Shape: {workload['vcpus']} vCPU, {workload['memory_mib']} MiB · OS volume "
+        f"  Shape: {workload['vcpus']} vCPU, {workload['memory_mib']} MiB{_owner_vm_gpus(value)} · OS volume "
         f"{workload['os_volume_gb']} GiB · source {workload['source']['type']} "
         f"({workload['source']['os']})",
         f"  Stage-0 artifact: {selector['artifact_id']} (manifest sha256 "

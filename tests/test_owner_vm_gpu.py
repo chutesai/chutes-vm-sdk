@@ -1,0 +1,225 @@
+"""An owner VM with GPUs: before any key is sent, chutes-attest's real GPU owner verification runs
+against the VM's boot stage over its attested TLS connection. Only the hardware's own answers (the
+TDX quote, Intel's verdict, NVIDIA's verdict) are stand-ins."""
+
+import base64
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from chutes.entrypoint import owner_vm as ovm
+from chutes.entrypoint import owner_vm_release as rel
+from chutes.entrypoint import owner_vm_ssh_unlock as ssh_unlock
+from chutes.entrypoint import owner_vm_state as st
+from owner_vm_support import NEXT_RELEASE, RELEASE, VM_ID, World
+
+EVIDENCE = ("GET", "/gpu/owner-evidence")
+CLAIM = ("POST", "/owner-vm/v1/claim")
+
+
+def gpus(count):
+    """The signed GPU part of a manifest for one H200 or a whole board of eight."""
+    return {
+        "count": count,
+        "identifiers": ["h200"],
+        "profile_id": f"h200-{count}gpu",
+        "profile_contract_sha256": "9" * 64,
+        "shape_id": f"h200-{count}gpu-all",
+        "guest_pci_slots": [f"0000:{n + 1:02x}:00.0" for n in range(count)],
+        "management_mode": "platform",
+        "trust_mode": "td-native",
+    }
+
+
+def b64(text):
+    return base64.b64encode(text.encode()).decode()
+
+
+@pytest.fixture(params=[1, 8], ids=["one GPU", "eight GPUs"])
+def vm(request, tmp_path, monkeypatch):
+    """A VM that waits for its unlock. ``vm.changes`` alters its evidence, ``vm.answers`` are HTTP
+    statuses that come first, ``vm.asked`` is what NVIDIA was asked."""
+    from chutes_attest import gpu_verify, tdx_verify, verifier
+    from chutes_attest.quote import ParsedQuote
+
+    count = request.param
+    world = World(tmp_path, monkeypatch, gpu=gpus(count))
+    world.changes, world.answers, world.asked, world.refusal = {}, [], [], None
+    seen = {}
+
+    def registers():
+        return {**{k: v.upper() for k, v in world.hw_tdx.items()}, "rtmr3": world.stage0.register_hex()}
+
+    async def quote(host, port, nonce, cert_pem, timeout):
+        seen["nonce"] = nonce
+        return b64("quote")
+
+    def parse(raw):
+        return ParsedQuote(
+            version=4, att_key_type=2, tee_type=0x81,
+            report_data=verifier._public_quote_slot(seen["nonce"]) + world.stage0.spki, **registers(),
+        )
+
+    async def intel(raw, **kwargs):
+        names = {"mrtd": "mr_td", **{f"rtmr{n}": f"rt_mr{n}" for n in range(4)}}
+        td10 = {names[name]: value for name, value in registers().items()}
+        return SimpleNamespace(td10=td10, status="UpToDate", advisory_ids=[], fallback=False, checks=[])
+
+    async def nvidia(evidence, nonce, timeout, *, nvswitch_evidence=()):
+        world.asked.append((len(evidence), len(nvswitch_evidence)))
+        if world.refusal:
+            raise ValueError(world.refusal)
+        return "protected-pcie" if nvswitch_evidence else "none"
+
+    monkeypatch.setattr(verifier, "_fetch_quote_b64", quote)
+    monkeypatch.setattr(verifier, "parse_quote", parse)
+    monkeypatch.setattr(tdx_verify, "verify_tdx_quote_bytes", intel)
+    monkeypatch.setattr(gpu_verify, "verify_nvidia", nvidia)
+
+    def evidence(nonce):
+        if world.answers:
+            return world.answers.pop(0), {"detail": "retry"}
+        spki = world.stage0.spki
+        document = {
+            "schema": "chutes.gpu-owner-evidence.v1",
+            "nonce": nonce,
+            "gpu_nonce": gpu_verify.gpu_nonce(nonce, spki),
+            "placement_binding": {
+                "schema": "chutes.vm-placement.v2",
+                "compute_type": "gpu",
+                "server_id": "00000000-0000-4000-8000-0000000000a1",
+                "vm_id": VM_ID,
+                "artifact_id": world.selector["artifact_id"],
+                "launch_generation": world.launch_generation,
+                "mount_declarations_sha256": "d" * 64,
+                "lease_id": "00000000-0000-4000-8000-0000000000a2",
+                "lease_generation": 1,
+                "host_boot_generation": 3,
+                "process_incarnation": "00000000-0000-4000-8000-0000000000a3",
+                "cert_spki_sha256": spki,
+                **world.changes.get("placement", {}),
+            },
+            "gpu": gpus(count),
+            "gpu_uuids": [f"GPU-00000000-0000-4000-8000-{n:012d}" for n in range(count)],
+            "evidence": [
+                {"certificate": b64(f"gpu {n}"), "evidence": b64(f"report {n}"), "arch": "HOPPER"}
+                for n in range(count)
+            ],
+            "nvswitch_evidence": [
+                {"certificate": b64(f"switch {n}"), "evidence": b64(f"switch report {n}")}
+                for n in range(4 if count == 8 else 0)
+            ],
+        }
+        return 200, {**document, **world.changes.get("document", {})}
+
+    def boot():
+        world.stage0.gpu_evidence = evidence
+
+    boot()
+    world.boot, world.count = boot, count
+    yield world
+    world.close()
+
+
+def unlock(world, **options):
+    return world.client(verify=None, **options).run()
+
+
+def sent(world):
+    """What the client sent to the boot stage that only a verified VM may get."""
+    return [request for request in world.stage0.requests if request[0] == "POST"]
+
+
+def test_the_keys_go_out_after_the_gpus_verified(vm):
+    client = vm.client(verify=None)
+    assert client.run().kind == "unlocked"
+    requests = vm.stage0.requests
+    assert requests.index(EVIDENCE) < requests.index(CLAIM)
+    # NVIDIA verified every GPU and switch once: the TLS key stayed the same through the unlock.
+    assert vm.asked == [(vm.count, 4 if vm.count == 8 else 0)]
+    assert requests.count(EVIDENCE) == 1
+    assert f"gpus: {vm.count} × H200 verified (NVIDIA's verdict on fresh evidence, bound to this channel)" in vm.lines
+    # The next boot has another TLS key, and its GPUs are verified again.
+    vm.new_boot()
+    vm.boot()
+    assert client.run().kind == "unlocked" and len(vm.asked) == 2
+
+
+@pytest.mark.parametrize(
+    "changes, code, text",
+    [
+        ({"refusal": "NVIDIA verdict overall is false"}, "evidence_failed", "NVIDIA verdict overall is false"),
+        ({"document": {"evidence": []}}, "evidence_failed", "signed device count"),
+        ({"document": {"gpu_nonce": "0" * 64}}, "evidence_failed", "not bound to this attested TLS key"),
+        ({"document": {"gpu": gpus(2)}}, "evidence_failed", "differs from the signed manifest"),
+        ({"placement": {"vm_id": "00000000-0000-4000-8000-0000000000ff"}}, "instance_identity_mismatch",
+         "not for this VM and this launch"),
+        ({"placement": {"launch_generation": 7}}, "instance_identity_mismatch", "not for this VM and this launch"),
+    ],
+)
+def test_nothing_is_sent_to_a_vm_whose_gpus_do_not_verify(vm, changes, code, text):
+    vm.refusal, vm.changes = changes.get("refusal"), changes
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm)
+    assert refused.value.code == code and text in refused.value.text
+    if code == "evidence_failed":
+        assert "this VM's GPUs could not be verified, so no key was sent to it" in refused.value.text
+    assert sent(vm) == []
+
+
+def test_the_token_is_not_presented_for_gpu_evidence_to_an_unverified_machine(vm):
+    vm.hw_tdx["rtmr2"] = "66" * 48
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm)
+    assert refused.value.code == "evidence_failed" and "rtmr2" in refused.value.text
+    assert EVIDENCE not in vm.stage0.requests and vm.asked == [] and sent(vm) == []
+
+
+def test_evidence_that_is_still_collected_is_asked_for_again(vm):
+    vm.answers = [409, 409]
+    assert unlock(vm).kind == "unlocked"
+    assert vm.stage0.requests.count(EVIDENCE) == 3
+    vm.new_boot()
+    vm.boot()
+    vm.answers = [404]
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm)
+    assert refused.value.code == "evidence_failed" and "HTTP 404" in refused.value.text and sent(vm) == []
+
+
+def test_a_verifier_that_says_nothing_about_the_gpus_is_not_enough(vm):
+    """An older chutes-attest, or one that skips the GPUs: the machine alone verified."""
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        vm.client().run()  # the stand-in that compares the machine's registers only
+    assert refused.value.code == "evidence_failed"
+    assert "this VM's GPUs could not be verified" in refused.value.text and sent(vm) == []
+
+
+def test_an_unlock_over_ssh_checks_the_gpus_too(vm, monkeypatch):
+    state = st.load(VM_ID)
+    monkeypatch.setattr(ssh_unlock.st, "load", lambda vm_id: {**state, "access": {"document": {}}})
+    vm.refusal = "NVIDIA verdict overall is false"
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        ssh_unlock.run(VM_ID, client=vm.client(verify=None))
+    assert "this VM's GPUs could not be verified" in refused.value.text and sent(vm) == []
+
+
+@pytest.mark.parametrize("change", ["no GPUs", "other GPUs"])
+def test_a_release_without_the_approved_gpus_is_refused(vm, change):
+    """The website names another signed artifact of the same release, with the same registers."""
+    other = None if change == "no GPUs" else {**gpus(vm.count), "profile_contract_sha256": "8" * 64}
+    entry = vm.publisher.entry("bare-metal", "tdx", gpu=other)
+    vm.catalog_entries, vm.selector = [entry], dict(entry["selector"])
+    with pytest.raises(ValueError) as refused:
+        unlock(vm)
+    assert refused.value.code == "stage0_not_approved" and vm.stage0.requests == []
+
+
+def test_a_boot_update_names_changed_gpus(vm):
+    new = vm.publisher.entry("bare-metal", "tdx", release=NEXT_RELEASE, supersedes=[RELEASE],
+                             gpu={**gpus(vm.count), "profile_contract_sha256": "8" * 64})
+    old = rel.verify_entry(vm.entry_dict)
+    lines = rel._diff_lines(old, rel.verify_entry(new))
+    assert any(line.startswith("gpu: ") and "8" * 64 in line for line in lines)
+    assert json.loads(old.raw_manifest)["gpu"] == old.gpu

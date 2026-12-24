@@ -1074,6 +1074,11 @@ def _firmware_floor_manifest(loaded_manifest, manifest_bytes, manifest_class, ho
     return substituted, admission
 
 
+# How long one read from a machine with GPUs may take: it collects NVIDIA's evidence of every GPU and
+# NVSwitch for the owner's request, within 110 seconds.
+GPU_EVIDENCE_SECONDS = 120.0
+
+
 @_amd_kds_reuse
 def _verify_or_exit(
     host: str,
@@ -1235,6 +1240,8 @@ def _verify_or_exit(
     if (require_gpu or expected_gpu_binding is not None) and getattr(loaded_manifest, "gpu", None) is None:
         err_console.print("[red]GPU access requires an explicitly signed GPU measurement manifest[/red]")
         raise _refused()
+    if getattr(loaded_manifest, "gpu", None) is not None:
+        timeout = max(timeout, GPU_EVIDENCE_SECONDS)
     # An SNP manifest above the installed chutes-attest's floor is refused before any connection.
     if (getattr(loaded_manifest, "tee_type", "tdx") or "tdx").strip().lower() in _SNP_TEE_TYPES:
         problem = snp_attest_floor_problem(getattr(loaded_manifest, "snp", None))

@@ -146,7 +146,7 @@ def test_trust_save_keeps_the_ordered_gpus(make_site, count, disk_gb):
     with pytest.raises(owner_trust.TrustFileRefusal, match="you ordered a VM with 2 × H200"):
         owner_trust.validate(changed)
     del changed["workload"]["gpu"]
-    with pytest.raises(owner_trust.TrustFileRefusal, match="you ordered a VM with no GPUs"):
+    with pytest.raises(owner_trust.TrustFileRefusal, match="the website names no GPUs in your order"):
         owner_trust.validate(changed)
 
 
@@ -155,7 +155,7 @@ def test_trust_save_keeps_the_ordered_gpus(make_site, count, disk_gb):
     [
         (None, 8, "you ordered a VM with 8 × H200, but the signed release that the website names for it has no GPUs"),
         (1, 8, "you ordered a VM with 8 × H200, but the signed release that the website names for it is for one with 1 × H200"),
-        (8, None, "you ordered a VM with no GPUs, but the signed release that the website names for it is for one with 8 × H200"),
+        (8, None, "the website names no GPUs in your order, but the signed release that it names is for a VM with 8 × H200"),
     ],
 )
 def test_trust_save_refuses_a_release_for_other_gpus(make_site, signed, ordered, text):

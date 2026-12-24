@@ -759,6 +759,17 @@ def _key_refusal(response, path):
     )
 
 
+# How long an answer of the website may take, and one for which it asks a machine with GPUs for
+# their evidence. The website itself waits 200 seconds for that machine.
+ANSWER_SECONDS, GPU_EVIDENCE_ANSWER_SECONDS = 60, 220
+
+
+def _answer_seconds(path) -> int:
+    active = _active.get()
+    gpus = path == "evidence" and active is not None and _gpu_connection(active)
+    return GPU_EVIDENCE_ANSWER_SECONDS if gpus else ANSWER_SECONDS
+
+
 def _request(profile, path, body, token=None):
     if path not in {
         "device", "token", "connect", "logout", "evidence", OWNER_VM_PATH,
@@ -780,6 +791,7 @@ def _request(profile, path, body, token=None):
     gamma = token_is_gamma(token)
     if not gamma and token:
         headers["Authorization"] = "Bearer " + token
+    timeout = (5, _answer_seconds(path))
     # A signed call sends the body bytes it signed; every attempt is signed again.
     data = json.dumps(body, separators=(",", ":")).encode() if gamma else None
 
@@ -789,7 +801,7 @@ def _request(profile, path, body, token=None):
                 url,
                 data=data,
                 headers={**headers, **credential_headers(profile, "POST", url, data, token)},
-                timeout=(5, 60),
+                timeout=timeout,
                 allow_redirects=False,
                 stream=True,
             )
@@ -797,7 +809,7 @@ def _request(profile, path, body, token=None):
             url,
             json=body,
             headers=headers,
-            timeout=(5, 60),
+            timeout=timeout,
             allow_redirects=False,
             stream=True,
         )

@@ -655,6 +655,30 @@ def test_vm_create_without_a_backup_dir_or_passphrase_source_sends_nothing(api, 
     assert outcome.exit_code == 2 and error(outcome)["code"] == "input_required" and api.requests == []
 
 
+@pytest.mark.parametrize("gpus, most", [(None, 512), (1, 1024), (8, 4096)])
+def test_the_os_disk_may_be_larger_only_with_gpus(api, monkeypatch, tmp_path, gpus, most):
+    from chutes.entrypoint import vms_vms
+
+    size = {"id": "size", "where": "bare-metal", "tee": "tdx", "vcpus": 4, "memory_mib": 16384,
+            "release": "s0-2604.1", **({"gpu": {"identifier": "h200", "count": gpus}} if gpus else {})}
+    monkeypatch.setattr(vms_vms, "choose_size", lambda *args, **kwargs: size)
+    backups, passphrase = tmp_path / "backups", tmp_path / "pass.txt"
+    backups.mkdir()
+    passphrase.write_text("a long passphrase for the test\n")
+
+    def create(gib):
+        return run("vm", "create", "--profile", "vms", "--backup-dir", str(backups),
+                   "--passphrase-file", str(passphrase), "--os-volume", str(gib), "--json")
+
+    if most < 4096:
+        outcome = create(most + 1)
+        assert outcome.exit_code == 2 and f"up to {most} GiB" in error(outcome)["message"]
+        assert api.bodies("/api/v1/vms/reviews") == []
+    create(most)
+    (body,) = api.bodies("/api/v1/vms/reviews")
+    assert body["os_volume_gb"] == most
+
+
 def test_vm_list_and_get_read_the_website(api):
     vm_id = str(uuid.uuid4())
     api.vms[vm_id] = {"vm_id": vm_id, "name": "box", "backend": "bare-metal", "tee_type": "tdx", "state": "running"}

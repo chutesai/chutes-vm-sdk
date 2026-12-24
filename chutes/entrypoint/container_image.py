@@ -1957,15 +1957,16 @@ def list_command(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP))
     for record in run(list_images, profile):
         held = key_spki(profile, record["image_id"]) == record["recipient_spki_sha256"]
         label = f"{record.get('name', '?')}:{record.get('tag', '?')}"
+        kind = "gpu" if record.get("compute_type") == "gpu" else "cpu"
         typer.echo(
             _inert(
-                f"{record['image_id']}  {label}  {record['state']}  {record['archive_bytes']} "
+                f"{record['image_id']}  {label}  {kind}  {record['state']}  {record['archive_bytes']} "
                 f"bytes  key: {'this computer' if held else 'not on this computer'}"
             )
         )
         views.append({
             "kind": "image", "id": record["image_id"], "name": record.get("name"),
-            "tag": record.get("tag"), "state": record["state"],
+            "tag": record.get("tag"), "compute_type": kind, "state": record["state"],
             "archive_bytes": record["archive_bytes"], "key_on_this_computer": held,
         })
     cli_contract.items("image_list", views)

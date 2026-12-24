@@ -537,6 +537,11 @@ def signed_gpus_problem(entry: "Stage0Entry", ordered) -> Optional[str]:
     ):
         return None
     names = " or ".join(signed.get("identifiers") or []).upper() if signed else ""
+    if ordered is None:
+        return (
+            "the website names no GPUs in your order, but the signed release that it names is for a VM with "
+            f"{signed.get('count')} × {names}. Your client compares the two, so it stops here"
+        )
     return (
         f"you ordered a VM with {ordered_gpus_text(ordered)}, but the signed release that the website "
         f"names for it is for one with {signed.get('count')} × {names}"
@@ -789,12 +794,12 @@ def revocation(release: str, fresh) -> list:
 
 
 def _shape(selector, entry: Stage0Entry):
-    """What an update keeps: the VM's size as its ``selector`` names it, and the GPU shape that
-    ``entry`` signs. One-GPU VMs on the two halves of a GPU board have the same size, but other GPU
-    slots and another RTMR0."""
+    """What an update keeps: the VM's size as its ``selector`` names it, and the GPUs that ``entry``
+    signs, by model, number and shape. One-GPU VMs on the two halves of a GPU board have the same
+    size, but other GPU slots and another RTMR0."""
     gpu = entry.gpu or {}
     return (selector["tee_type"], selector["vcpus"], selector["memory_mib"],
-            gpu.get("profile_id"), gpu.get("shape_id"))
+            gpu.get("profile_id"), gpu.get("shape_id"), gpu.get("identifiers"), gpu.get("count"))
 
 
 def _diff_lines(old: Stage0Entry, new: Stage0Entry) -> list:

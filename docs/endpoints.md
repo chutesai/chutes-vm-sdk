@@ -72,7 +72,9 @@ fetches through the endpoint's evidence route with a fresh nonce. It applies the
 
 Only then is the request encrypted to the instance's attested ML-KEM-768 key. The site validator
 relays ciphertext, and the answer is decrypted on your computer. A verdict is reused for at most
-15 minutes, and only for the instance key it verified. Any failure refuses the call, and nothing
+15 minutes, and only for the instance key it verified. For an endpoint on a GPU machine, NVIDIA
+verifies as many GPUs as the trust file's reference names, and their NVSwitches, so your computer
+has to reach `nras.attestation.nvidia.com`. Any failure refuses the call, and nothing
 is sent. `--details` prints every check.
 
 ## Python

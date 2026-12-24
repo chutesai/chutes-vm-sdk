@@ -96,6 +96,7 @@ _CODE_EXITS = {
     "site_unreachable": EXIT_PLATFORM,
     "broker_unavailable": EXIT_PLATFORM,
     "stage0_unreachable": EXIT_PLATFORM,
+    "verifier_no_answer": EXIT_PLATFORM,
     "volume_platform_unanswered": EXIT_PLATFORM,
     "chutes_balance_required": EXIT_FUNDS,
     "cvm_capacity": EXIT_CAPACITY,

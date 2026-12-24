@@ -73,8 +73,8 @@ STAGES = ("locked", "claimed", "ready_for_commit", "rescue", "refused", "handing
 LIVE_STATES = ("waiting_for_unlock", "awaiting_owner", "running", "rescue", "starting", "ready")
 # Refusals --watch keeps polling through (nothing to judge yet); every other one stops it.
 TRANSIENT = frozenset(
-    {"stage0_unreachable", "vm_not_running", "broker_unavailable", "verifier_unavailable", "claim_token_expired",
-     "owner_vm_rate_limited", "tdx_host_registry_unavailable", "launch_unconfirmed"}
+    {"stage0_unreachable", "vm_not_running", "broker_unavailable", "verifier_unavailable", "verifier_no_answer",
+     "claim_token_expired", "owner_vm_rate_limited", "tdx_host_registry_unavailable", "launch_unconfirmed"}
 )
 # The website's rate limit: one call waits out a short Retry-After itself (at most
 # BROKER_WAIT_SECONDS in all); a longer one is a transient refusal ``--watch`` waits through with
@@ -1338,6 +1338,10 @@ class Releaser:
                 return refuse("instance_identity_mismatch", "the attested VM names no launch generation")
             if bm["launch_generation"] is not None and generation != bm["launch_generation"]:
                 return refuse("instance_identity_mismatch", "the attested launch is not the discovered one")
+            if obs.entry.gpu is None and identity.get("compute_type") == "gpu":
+                return refuse("evidence_failed",
+                              "this VM says that it has GPUs, but its signed release names none, so your client "
+                              "cannot check them. No key was sent to it and its disk stays locked")
             if obs.entry.gpu is not None:
                 placement = evidence.gpu_placement
                 if (placement.get("vm_id"), placement.get("launch_generation")) != (state["vm_id"], generation):
@@ -2205,7 +2209,9 @@ class OwnerVmClient:
             raise Stage0Unreachable(f"the verifier could not reach stage 0 ({type(exc).__name__})") from None
         except Exception as exc:  # noqa: BLE001 - only the verifier's no-verdict class is mapped
             if unavailable is not None and isinstance(exc, unavailable):
-                raise OwnerVmRefusal("verifier_unavailable", f"no verdict: {exc}") from None
+                gpus = getattr(manifest, "gpu", None) is not None
+                raise OwnerVmRefusal("verifier_no_answer" if gpus else "verifier_unavailable",
+                                     f"no verdict: {exc}") from None
             raise
 
     def _verify_with_retry(self, connection, manifest, gcp_identity):

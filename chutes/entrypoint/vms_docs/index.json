@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "1eb6d3f9060c0cb08a11a1a9d53467aec357e9f93f567536002ef529ad5336e1"
+      "sha256": "ae83de6411c10f028680b799494d2cf87a4bddba300fb01e0305d9c1c21c660c"
     },
     {
       "id": "mcp",
@@ -129,7 +129,7 @@
       "title": "Endpoints",
       "file": "endpoint-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/endpoints.md",
-      "sha256": "6ee0dc4d1f776a20eb3cb869b32ca8081f054bbe9b6171b5275f9fa25076f35a"
+      "sha256": "e608374ac1fe79ebb94a26d70a480a828be99469630f037838c8a097c6c3618f"
     }
   ]
 }

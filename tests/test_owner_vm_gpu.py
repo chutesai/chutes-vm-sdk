@@ -66,10 +66,10 @@ def vm(request, tmp_path, monkeypatch):
         td10 = {names[name]: value for name, value in registers().items()}
         return SimpleNamespace(td10=td10, status="UpToDate", advisory_ids=[], fallback=False, checks=[])
 
-    async def nvidia(evidence, nonce, timeout, *, nvswitch_evidence=()):
+    async def nvidia(evidence, nonce, timeout, *, nvswitch_evidence=(), gpu_count=None):
         world.asked.append((len(evidence), len(nvswitch_evidence)))
         if world.refusal:
-            raise ValueError(world.refusal)
+            raise world.refusal if isinstance(world.refusal, Exception) else ValueError(world.refusal)
         return "protected-pcie" if nvswitch_evidence else "none"
 
     monkeypatch.setattr(verifier, "_fetch_quote_b64", quote)
@@ -191,6 +191,18 @@ def test_evidence_that_is_still_collected_is_asked_for_again(vm):
     assert refused.value.code == "evidence_failed" and "HTTP 404" in refused.value.text and sent(vm) == []
 
 
+def test_without_an_answer_from_nvidia_the_unlock_may_be_run_again(vm):
+    from chutes import cli_contract
+    from chutes_attest.tdx_verify import VerifierUnavailable
+
+    vm.refusal = VerifierUnavailable("no answer within 60 s")
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm)
+    error = cli_contract.classify(refused.value)
+    assert (error.code, error.exit_code) == ("verifier_no_answer", cli_contract.EXIT_PLATFORM)
+    assert error.retryable and refused.value.code in ovm.TRANSIENT and sent(vm) == []
+
+
 def test_a_verifier_that_says_nothing_about_the_gpus_is_not_enough(vm):
     """An older chutes-attest, or one that skips the GPUs: the machine alone verified."""
     with pytest.raises(ovm.OwnerVmRefusal) as refused:
@@ -217,6 +229,38 @@ def test_a_release_without_the_approved_gpus_is_refused(vm, change):
     with pytest.raises(ValueError) as refused:
         unlock(vm)
     assert refused.value.code == "stage0_not_approved" and vm.stage0.requests == []
+
+
+@pytest.mark.parametrize("stated", ["gpu", "cpu"])
+def test_a_vm_that_says_it_has_gpus_needs_a_release_that_names_them(tmp_path, monkeypatch, stated):
+    """Neither the review nor the signed release names GPUs, but the verified VM does itself."""
+    world = World(tmp_path, monkeypatch)
+    identity = world.stage0.identity
+    monkeypatch.setattr(world.stage0, "identity", lambda: {**identity(), "compute_type": stated})
+    try:
+        if stated == "cpu":
+            assert world.client().run().kind == "unlocked" and sent(world)
+            return
+        with pytest.raises(ovm.OwnerVmRefusal) as refused:
+            world.client().run()
+        assert refused.value.code == "evidence_failed" and sent(world) == []
+        assert "says that it has GPUs, but its signed release names none" in refused.value.text
+    finally:
+        world.close()
+
+
+@pytest.mark.parametrize("change", [{"count": 4}, {"identifiers": ["h100"]}])
+def test_a_boot_update_to_other_gpus_is_none_for_this_vm(vm, change):
+    """Another number or model under the same names of profile and shape."""
+    new = vm.publisher.entry("bare-metal", "tdx", release=NEXT_RELEASE, supersedes=[RELEASE],
+                             gpu={**gpus(vm.count), **change})
+    fresh = catalog(vm, vm.entry_dict, new)
+    with pytest.raises(rel.ReleaseRefusal) as refused:
+        rel.plan_boot_update(vm.state(), vm.selector, fresh)
+    assert refused.value.code == "boot_update_nothing_new"
+    with pytest.raises(rel.ReleaseRefusal) as refused:
+        rel.plan_boot_update(vm.state(), vm.selector, fresh, release=NEXT_RELEASE)
+    assert refused.value.code == "boot_update_target_unavailable"
 
 
 def test_a_boot_update_names_changed_gpus(vm):

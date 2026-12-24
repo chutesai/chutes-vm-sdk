@@ -84,6 +84,33 @@ def test_receipt_success_keeps_pin_and_gpu_owner_match(monkeypatch):
         )
 
 
+@pytest.mark.parametrize("gpus", [{"require_gpu": True}, {"expected_gpu_binding": {"config_id": "a"}}])
+def test_a_receipt_with_gpus_needs_a_verifier_that_checks_them(monkeypatch, gpus):
+    """An older one is refused before any contact. Without a verdict the command may be run again."""
+    from chutes_attest.tdx_verify import VerifierUnavailable
+
+    asked = []
+
+    def verify(*args, **kwargs):
+        asked.append(args)
+        raise VerifierUnavailable("no answer")
+
+    monkeypatch.setattr(receipt_verification, "verify_with_receipt", verify)
+
+    def exit_code(**options):
+        with pytest.raises(typer.Exit) as error:
+            confidential._verify_or_exit(
+                "host", 8443, None, None, False, 30, receipt_path="r", intent_path="i", **options
+            )
+        return error.value.exit_code
+
+    assert exit_code(**gpus) == 12 and len(asked) == 1
+    assert exit_code() == 1 and len(asked) == 2
+    monkeypatch.setattr(confidential, "gpu_verifier_problem", lambda: "cannot check GPUs")
+    assert exit_code(**gpus) == 1 and len(asked) == 2
+    assert exit_code() == 1 and len(asked) == 3
+
+
 @pytest.mark.parametrize(
     "url",
     [

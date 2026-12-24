@@ -163,6 +163,7 @@ def create_vm(
     labels=None,
 ) -> dict:
     from chutes.entrypoint import owner_trust, owner_vm, owner_vm_state
+    from chutes.entrypoint import owner_vm_release as rel
     from chutes.entrypoint import owner_vm_volumes as vol
     from chutes.entrypoint.vm import _guided_after_unlock, _guided_backups
 
@@ -189,6 +190,10 @@ def create_vm(
             "capacity_unavailable", f"Offer {size['id']} does not have policy {policy}.",
             exit_code=cli_contract.EXIT_CAPACITY,
         )
+    gpu = size.get("gpu")
+    most = rel.os_volume_max_gb(None if gpu is None else rel.validate_ordered_gpus(gpu))
+    if os_volume_gb is not None and os_volume_gb > most:
+        raise cli_contract.InputError(f"--os-volume goes up to {most} GiB for this size.")
     ssh_line, identity = _ssh_line(ssh_public_key, profile)
     volume_block = (catalog.get("owner_vm") or {}).get("os_volume_gb") or {}
     body = {

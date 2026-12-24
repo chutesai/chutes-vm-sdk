@@ -288,12 +288,16 @@ ROWS_BM_SNP = (
 ROW_GPUS = "gpus"
 
 
-def bare_metal_rows(document: dict) -> tuple:
-    """The check's rows for a signed manifest's ``document``: one with GPUs has ``gpus`` too."""
+def rows_with_gpus(rows: tuple, document: dict) -> tuple:
+    """A check's ``rows`` for a signed manifest's ``document``: one with GPUs has ``gpus`` too."""
     if document.get("gpu") is None:
-        return ROWS_BM_SNP
-    after = ROWS_BM_SNP.index("hardware") + 1
-    return ROWS_BM_SNP[:after] + (ROW_GPUS,) + ROWS_BM_SNP[after:]
+        return rows
+    after = rows.index("hardware") + 1
+    return rows[:after] + (ROW_GPUS,) + rows[after:]
+
+
+def bare_metal_rows(document: dict) -> tuple:
+    return rows_with_gpus(ROWS_BM_SNP, document)
 
 
 BM_CONTEXT_KEYS = frozenset(
@@ -1602,12 +1606,19 @@ def bm_platform_row(platform, document, expected_platform, file_tee, done):
 async def bm_gpu_row(bundle, manifest, done):
     """Row ``gpus``: the signed statement names as many GPUs as the signed manifest, the evidence it
     carries is theirs, and NVIDIA verifies it, together with that of the NVSwitches. The evidence
-    answers a number made from this statement and the machine's attested key."""
+    answers a number made from this statement and the machine's attested key. Without an answer from
+    NVIDIA there is no verdict: chutes-attest's ``VerifierUnavailable`` is passed on."""
     from chutes_attest import gpu_verify
+    from chutes_attest.tdx_verify import VerifierUnavailable
+
+    from chutes.entrypoint.confidential import gpu_verifier_problem
 
     statement, signed = bundle.statement, manifest.gpu
     stated = statement.gpu
     try:
+        problem = gpu_verifier_problem()
+        if problem is not None:
+            raise ValueError(problem)
         if stated is None:
             raise ValueError("the statement names no GPUs")
         if len(stated.gpu_uuids) != signed.count:
@@ -1626,9 +1637,12 @@ async def bm_gpu_row(bundle, manifest, done):
             gpu_verify.gpu_nonce(stated.nvidia_nonce, statement.keys.agent_spki_sha256),
             HARDWARE_TIMEOUT_SECONDS,
             nvswitch_evidence=bundle.nvswitch_evidence,
+            gpu_count=signed.count,
         )
         done(ROW_GPUS, True, f"NVIDIA verified {signed.count} of {signed.count}; multi-GPU mode {mode}")
-    except Exception as exc:  # noqa: BLE001 - no verdict is a failed row
+    except VerifierUnavailable:
+        raise
+    except Exception as exc:  # noqa: BLE001 - anything else is a failed row
         done(ROW_GPUS, False, _reason(exc))
 
 
@@ -2838,6 +2852,24 @@ def _refuse(message: str) -> None:
     raise cli_contract.stop(cli_contract.EXIT_VERIFICATION, "verification_failed", _printable(message))
 
 
+def _incomplete(exc) -> None:
+    """The check ended without a verdict, which never passes. Only when NVIDIA gave no answer about
+    the GPUs is it worth trying again."""
+    from chutes.entrypoint import confidential as c
+
+    unavailable = c._verifier_unavailable_class()
+    if unavailable is None or not isinstance(exc, unavailable):
+        _refuse(f"The runtime statement check could not complete: {_reason(exc)}")
+    typer.echo(
+        c._printable(
+            "No verdict about this machine's GPUs, because NVIDIA's service gave no answer. Nothing was "
+            f"sent to the machine. Try again in a few minutes. ({_reason(exc)})"
+        ),
+        err=True,
+    )
+    raise c._no_verdict()
+
+
 def _client_too_old(text: str) -> None:
     """A refusal before the fetch because this computer's verifier or the check cannot read what
     the machine states: exit 1 (``verifier_unsupported``)."""
@@ -3318,7 +3350,7 @@ def check_bare_metal_or_exit(
     try:
         passed, rows, identity = asyncio.run(evaluate(evidence, context, now=now))
     except Exception as exc:  # noqa: BLE001 - no verdict is a refusal, never a pass
-        _refuse(f"The runtime statement check could not complete: {_reason(exc)}")
+        _incomplete(exc)
     details = connection_details_enabled()
     if not passed:
         _render(rows, only_failed=not details, details=details)

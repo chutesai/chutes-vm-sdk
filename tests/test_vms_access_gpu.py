@@ -81,17 +81,15 @@ def test_the_key_goes_out_after_the_machine_and_its_gpus_verified(
     assert facts["verification"]["runtime_statement"] is False
 
 
-@pytest.mark.parametrize("case", ["other measurements", "another placement", "no NVIDIA verdict"])
+@pytest.mark.parametrize("case", ["other measurements", "another placement", "NVIDIA refuses"])
 def test_a_machine_that_does_not_verify_gets_nothing(
     monkeypatch, tmp_path, attest, consoles, sent, case
 ):
     edges = {
         "other measurements": {"measurements": {**MEASUREMENTS, "rtmr2": "66" * 48}},
         "another placement": {"attested": {"config_id": "00000000-0000-4000-8000-0000000000ff"}},
-        "no NVIDIA verdict": {"nvidia": False},
+        "NVIDIA refuses": {"nvidia": ValueError("NVIDIA refuses GPU 0")},
     }[case]
-    if case == "no NVIDIA verdict":
-        monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
     seen, _binding = machine(monkeypatch, tmp_path, attest, **edges)
     with pytest.raises(REFUSALS) as refused:
         establish()
@@ -204,6 +202,18 @@ def test_a_machine_without_evidence_yet_is_asked_again(
     assert sent == [] and len(slept) == 2
 
 
+def test_without_an_answer_from_nvidia_the_command_may_be_run_again(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    from chutes_attest.tdx_verify import VerifierUnavailable
+
+    machine(monkeypatch, tmp_path, attest, nvidia=VerifierUnavailable("no answer within 60 s"))
+    with pytest.raises(REFUSALS) as refused:
+        establish()
+    assert refused.value.exit_code == cli_contract.EXIT_PLATFORM and sent == []
+    assert "no verdict" in consoles[1].getvalue()
+
+
 def test_an_older_verifier_checks_no_gpus(monkeypatch, tmp_path, attest, consoles, sent):
     """It would pass eight GPUs without the evidence of their NVSwitches."""
     machine(monkeypatch, tmp_path, attest)
@@ -213,7 +223,8 @@ def test_an_older_verifier_checks_no_gpus(monkeypatch, tmp_path, attest, console
     with pytest.raises(REFUSALS):
         establish()
     assert contacts == [] and sent == []
-    assert "too old to check GPUs" in consoles[1].getvalue()
+    text = " ".join(consoles[1].getvalue().split())
+    assert "cannot check GPUs: that needs 0.13.0 or later" in text and "0.9.0 from" not in text
 
 
 def test_a_job_with_a_saved_trust_file_is_not_verified_without_it(

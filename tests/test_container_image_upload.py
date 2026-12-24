@@ -336,6 +336,15 @@ def test_list_marks_the_keys_this_computer_holds(site):
     assert "key: not on this computer" in result.output
 
 
+@pytest.mark.parametrize("options, kind", [({}, "cpu"), ({"gpu": True}, "gpu")])
+def test_list_names_the_kind_of_machine_an_image_is_for(site, options, kind):
+    _upload(site, **options)
+    result = CliRunner().invoke(__import__("chutes.cli", fromlist=["app"]).app,
+                                ["image", "list", "--profile", PROFILE])
+    assert result.exit_code == 0, result.output
+    assert f"  {kind}  ready  " in result.output
+
+
 def test_delete_removes_the_image_and_this_computers_key(site):
     summary, _ = _upload(site)
     result = CliRunner().invoke(__import__("chutes.cli", fromlist=["app"]).app,

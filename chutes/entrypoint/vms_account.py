@@ -222,6 +222,8 @@ def vm_offers(catalog, pricing) -> tuple:
                     "data_volumes": size.get("data_volumes"),
                     "os_volume_gb": volume,
                     "hourly_usd": hourly,
+                    # {"identifier", "count"}, as the review names them; only a size with GPUs has it.
+                    **({"gpu": size["gpu"]} if size.get("gpu") is not None else {}),
                 }
             )
     return _sort(items), notes

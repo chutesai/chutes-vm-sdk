@@ -6,7 +6,6 @@ website's.
 
 import base64
 import json
-import re
 import time
 from datetime import datetime, timedelta, timezone
 from io import StringIO
@@ -229,16 +228,17 @@ def gpu_td(monkeypatch, attest, leaf, *, nvidia=True, measurements=None):
             "nvswitch_evidence": [],
         }
 
-    async def nras(items, nonce, timeout, *, nvswitch_evidence=()):
+    async def nras(items, nonce, timeout, *, nvswitch_evidence=(), gpu_count=None):
         seen["nvidia"].append({"evidence": items, "nonce": nonce, "switches": nvswitch_evidence})
+        if nvidia is not True:
+            raise nvidia
         return "none"
 
     monkeypatch.setattr(verifier, "_fetch_quote_b64", quote)
     monkeypatch.setattr(verifier, "parse_quote", parse)
     monkeypatch.setattr(tdx_verify, "verify_tdx_quote_bytes", verdict)
     monkeypatch.setattr(verifier, "_fetch_evidence_json", evidence)
-    if nvidia:
-        monkeypatch.setattr(gpu_verify, "verify_nvidia", nras)
+    monkeypatch.setattr(gpu_verify, "verify_nvidia", nras)
     seen["spki"] = spki
     return seen
 
@@ -316,27 +316,6 @@ def test_the_attested_placement_must_be_the_websites(monkeypatch, tmp_path, atte
     assert "attested GPU placement does not match the discovered owner placement" in err.getvalue()
 
 
-def test_without_chutes_nvattest_the_gpu_connect_is_refused(
-    monkeypatch, tmp_path, attest, consoles
-):
-    """The program bundle must ship chutes-nvattest: without it on PATH no NVIDIA verdict exists
-    and the connection is NOT VERIFIED (exit 1)."""
-    seen = gpu_td(monkeypatch, attest, leaf_der(), nvidia=False)
-    binding = seen["document_binding"] = placement(seen["spki"])
-    monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
-    token = owner_token(binding)
-    website(monkeypatch, tmp_path, binding, token)
-    with pytest.raises(typer.Exit) as exited:
-        connect_and_verify(monkeypatch, tmp_path, binding, token)
-    assert exited.value.exit_code == 10
-    out, err = consoles
-    text = " ".join((out.getvalue() + err.getvalue()).split())
-    # chutes-attest 0.8.3 says "requires the existing chutes-nvattest verifier on PATH", later
-    # versions "requires the chutes-nvattest verifier on PATH".
-    assert re.search(r"requires the (existing )?chutes-nvattest verifier on PATH", text)
-    assert "NOT VERIFIED" in text
-
-
 def test_the_owner_token_never_reaches_a_td_that_did_not_verify(
     monkeypatch, tmp_path, attest, consoles
 ):
@@ -362,17 +341,6 @@ def test_the_published_gpu_manifest_is_a_valid_chutes_attest_gpu_manifest(attest
         attest.manifest.MeasurementManifest.model_validate(
             {key: value for key, value in MANIFEST.items() if key != "gpu"}
         )
-
-
-def test_the_bundle_must_ship_the_audited_chutes_nvattest(attest):
-    """The verifier this client relies on pins chutes-nvattest 2.7.3 and the sha256 of its
-    appraisal policy; the program bundle has to carry that build."""
-    from chutes_attest import gpu_verify
-
-    assert gpu_verify.NVATTEST_AUDITED_SDK_VERSION == "2.7.3"
-    assert gpu_verify.NVATTEST_POLICY_SHA256 == (
-        "52db81ae2eee2a4a35910d1e1b946b628a2ec4c3fdf827f3a06fae81e02cce1e"
-    )
 
 
 @pytest.mark.parametrize("name", ["ssh", "connect"])

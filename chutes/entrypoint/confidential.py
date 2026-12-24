@@ -58,6 +58,12 @@ def _refused(code: str = "connection_refused") -> "typer.Exit":
     return cli_contract.stop(cli_contract.EXIT_ERROR, code)
 
 
+def _no_verdict() -> "typer.Exit":
+    """The exit when the GPUs were neither verified nor refused, because a service that the check
+    asks gave no answer: exit 12, ``verifier_no_answer``. The same command may be run again."""
+    return cli_contract.stop(cli_contract.EXIT_PLATFORM, "verifier_no_answer")
+
+
 def _printable(value, keep_newlines: bool = False) -> str:
     """``value`` with every non-printable character (ESC, CR, a bidi override; a newline too unless
     ``keep_newlines``) shown as its backslash escape -- for a ``Text``, which reads no markup."""
@@ -1084,6 +1090,10 @@ GPU_READY_SECONDS, GPU_READY_INTERVAL = 120.0, 10.0
 _GPU_NOT_READY = re.compile(r": HTTP (?:409|503)$")
 
 
+# The first chutes-attest release that checks GPUs.
+GPU_ATTEST_VERSION = "0.13.0"
+
+
 def gpu_verifier_problem() -> Optional[str]:
     """Why the installed chutes-attest cannot check GPUs, or None. An older one needs a program that
     is not published, and passes eight GPUs without the evidence of their NVSwitches."""
@@ -1091,7 +1101,10 @@ def gpu_verifier_problem() -> Optional[str]:
 
     if importlib.util.find_spec("chutes_attest.gpu_nras") is not None:
         return None
-    return "this client's verifier is too old to check GPUs: install the current client"
+    return (
+        f"chutes-attest {_installed_verifier_version() or '(no version)'} cannot check GPUs: that needs "
+        f"{GPU_ATTEST_VERSION} or later. Install the current program client, which includes it"
+    )
 
 
 def gpu_evidence_retryable(result) -> bool:
@@ -1150,6 +1163,11 @@ def _verify_or_exit(
         if expected_gcp_identity is not None:
             err_console.print("[red]--gcp-identity is manifest-mode only[/red]; receipt mode reads the intent's gcp_identity.")
             raise _refused()
+        gpus = require_gpu or expected_gpu_binding is not None
+        problem = gpu_verifier_problem() if gpus else None
+        if problem is not None:
+            err_console.print(f"[red]{_console_text(problem)}[/red]")
+            raise _refused("verifier_unsupported")
         try:
             result = verify_with_receipt(host, attest_port, receipt_path=receipt_path,
                 intent_path=intent_path, receipt_key=receipt_key, provenance_key=provenance_key,
@@ -1161,6 +1179,9 @@ def _verify_or_exit(
             err_console.print(
                 f"[red]receipt verification could not complete: {_console_text(exc)}[/red]"
             )
+            unavailable = _verifier_unavailable_class() if gpus else None
+            if unavailable is not None and isinstance(exc, unavailable):
+                raise _no_verdict() from None
             raise _refused() from None
         failed = (not result.passed or (require_gpu and result.gpu_placement_binding is None)
                   or (expected_gpu_binding is not None and result.gpu_placement_binding != expected_gpu_binding))
@@ -1276,8 +1297,8 @@ def _verify_or_exit(
     if getattr(loaded_manifest, "gpu", None) is not None:
         problem = gpu_verifier_problem()
         if problem is not None:
-            err_console.print(f"[red]{problem}[/red]\n{_ATTEST_HELP}")
-            raise _refused()
+            err_console.print(f"[red]{_console_text(problem)}[/red]")
+            raise _refused("verifier_unsupported")
         timeout = max(timeout, GPU_EVIDENCE_SECONDS)
     # An SNP manifest above the installed chutes-attest's floor is refused before any connection.
     if (getattr(loaded_manifest, "tee_type", "tdx") or "tdx").strip().lower() in _SNP_TEE_TYPES:
@@ -1350,6 +1371,8 @@ def _verify_or_exit(
                 "[red]verification could not complete[/red] (no verdict: the verifier's own "
                 f"inputs were unavailable or stale): {_console_text(exc)}"
             )
+            if getattr(loaded_manifest, "gpu", None) is not None:
+                raise _no_verdict() from None
             raise _refused() from None
         raise
     binding_mismatch = (expected_gpu_binding is not None

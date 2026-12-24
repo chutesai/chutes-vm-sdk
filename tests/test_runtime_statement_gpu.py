@@ -78,10 +78,10 @@ def machine(request, attest, monkeypatch, no_cosign):
     manifest["gpu"] = gpus(count)
     raw = json.dumps(manifest).encode()
 
-    async def nvidia(evidence, nonce, timeout, *, nvswitch_evidence=()):
-        asked.append((len(evidence), len(nvswitch_evidence), nonce))
+    async def nvidia(evidence, nonce, timeout, *, nvswitch_evidence=(), gpu_count=None):
+        asked.append((len(evidence), len(nvswitch_evidence), nonce, gpu_count))
         if world.refusal:
-            raise ValueError(world.refusal)
+            raise world.refusal if isinstance(world.refusal, Exception) else ValueError(world.refusal)
         return "protected-pcie" if nvswitch_evidence else "none"
 
     monkeypatch.setattr(gpu_verify, "verify_nvidia", nvidia)
@@ -143,6 +143,7 @@ def test_nvidia_verifies_the_gpus_of_the_signed_statement(machine):
     assert rows["gpus"]["detail"] == f"NVIDIA verified {count} of {count}; multi-GPU mode {mode}"
     assert rows["posture"]["detail"].endswith("debug attribute off; GPUs as signed")
     assert [asked[:2] for asked in machine.asked] == [(count, 4 if count == 8 else 0)]
+    assert machine.asked[0][3] == count
     # The evidence answers a number made from this statement and the machine's attested key.
     from chutes_attest import gpu_verify
 
@@ -169,8 +170,23 @@ def test_gpus_that_do_not_verify_fail_the_check(machine, changes, refusal, text)
     assert bool(machine.asked) == bool(refusal)
 
 
+def test_without_an_answer_from_nvidia_there_is_no_verdict(machine):
+    """Neither a pass nor a failed row."""
+    from chutes_attest.tdx_verify import VerifierUnavailable
+
+    machine.refusal = VerifierUnavailable("NVIDIA's service did not answer")
+    with pytest.raises(VerifierUnavailable):
+        machine.check()
+
+
+def test_an_older_verifier_does_not_judge_the_gpus_of_a_statement(machine, monkeypatch):
+    monkeypatch.setattr(confidential, "gpu_verifier_problem", lambda: "cannot check GPUs")
+    passed, rows = machine.check()
+    assert not passed and rows["gpus"]["detail"] == "cannot check GPUs" and machine.asked == []
+
+
 def test_gpus_where_none_were_signed_fail_the_check(machine):
-    """A trust file for a machine without GPUs: as before, and NVIDIA is not asked."""
+    """A trust file for a machine without GPUs: the posture row fails, and NVIDIA is not asked."""
     passed, rows = machine.check(manifest_bytes=tdx_catalog_manifest(4))
     assert not passed and "gpus" not in rows and "posture" in failed(rows)
     assert machine.asked == []

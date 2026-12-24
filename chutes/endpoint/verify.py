@@ -501,7 +501,8 @@ def _select_manifest(manifests, measurement_name) -> tuple[bytes, dict]:
 async def evaluate_endpoint(evidence, context, *, now):
     """Every row of the endpoint check over ``(evidence, context, now)``; returns
     ``(passed, rows)``. ``rows`` lists :data:`ROWS_GCP_SNP`, :data:`ROWS_GCP_TDX` or
-    :data:`ROWS_BARE_METAL` in order (each ``{"row", "status", "detail", "checks"}``); ``passed``
+    :data:`ROWS_BARE_METAL` (with ``gpus`` when the signed manifest names some) in order (each
+    ``{"row", "status", "detail", "checks"}``); ``passed``
     is every row ``pass``. A ``statement`` failure leaves every later row ``not_run``. A malformed
     context raises ``ValueError`` before any row runs."""
     if not isinstance(now, datetime) or now.tzinfo is None:
@@ -533,7 +534,8 @@ async def evaluate_endpoint(evidence, context, *, now):
     rows = {name: {"row": name, "status": "not_run", "detail": "", "checks": []} for name in names}
 
     def done(name, passed, detail, checks=None):
-        rows[name].update(status="pass" if passed else "fail", detail=detail, checks=checks or [])
+        row = rows.setdefault(name, {"row": name})
+        row.update(status="pass" if passed else "fail", detail=detail, checks=checks or [])
 
     def result():
         ordered = [rows[name] for name in names]
@@ -555,6 +557,11 @@ async def evaluate_endpoint(evidence, context, *, now):
         policy, receipt = block["policy"], block["receipts"][0]
         file_tee = platform_pins["tee_type"]
         await rsc.bm_hardware_row(bundle, loaded, file_tee, now, done)
+        if document.get("gpu") is not None:
+            # The signed manifest that the statement's measurement selects names the GPUs, and the
+            # hardware row holds the machine to that measurement.
+            names = rsc.rows_with_gpus(names, document)
+            await rsc.bm_gpu_row(bundle, loaded, done)
         verified = rsc._bm_receipt_row(receipt, block, done, site=rsc.site_check(context))
         rsc._bm_receipt_binding_row(
             bundle,
@@ -641,7 +648,9 @@ async def evaluate_endpoint(evidence, context, *, now):
     _workload_row(statement, context, done)
     _isolation_row(statement, context, done)
     _listing_row(statement, context, done)
-    rsc.posture_row(statement, context["allowed_dev_flags"], done)
+    rsc.posture_row(
+        statement, context["allowed_dev_flags"], done, gpus=document.get("gpu") is not None
+    )
     rsc.relay_row(bundle, done)
     return result()
 
@@ -770,6 +779,8 @@ def preflight_problem(trust) -> Optional[str]:
     for raw in trust.manifests():
         snp = c._raw_snp_block(raw)
         problem = c.snp_attest_floor_problem(snp) if snp is not None else None
+        if problem is None and json.loads(raw).get("gpu") is not None:
+            problem = c.gpu_verifier_problem()
         if problem is not None:
             return problem
     return None

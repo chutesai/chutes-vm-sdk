@@ -63,7 +63,7 @@ class World:
     def __init__(self, monkeypatch, tmp_path):
         self.trust = tmp_path / "trust.json"
         self.trust.write_text('{"trust": 1}')
-        self.phase, self.server = "running", SERVER
+        self.phase, self.server, self.extra = "running", SERVER, {}
         self.established, self.masters, self.stopped, self.ran = [], [], [], []
         self.alive = True
         self.code = 0
@@ -74,6 +74,7 @@ class World:
             lambda profile, identifier, runtime=None: {
                 "kind": "container", "id": CONTAINER, "phase": self.phase, "state": self.phase,
                 "job_id": JOB, "server_id": self.server, "trust_file": str(self.trust), "runtime": "job",
+                **self.extra,
             },
         )
         monkeypatch.setattr(vms_api, "owner_of", lambda credential: (OWNER, "owner"))
@@ -341,6 +342,59 @@ def test_any_change_verifies_again(world, change):
     change(world)
     assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
     assert len(world.established) == 2 and world.stopped
+
+
+GPU = {"trust_file": None, "gpu": {"model": "NVIDIA H200", "count": 8}}
+
+
+@pytest.mark.parametrize("arguments", [
+    ("exec", CONTAINER, "--", "nvidia-smi"),
+    ("logs", CONTAINER),
+    ("container", "ssh", CONTAINER),
+])
+def test_a_container_on_a_gpu_machine_is_verified_without_a_trust_file(world, arguments):
+    world.extra = GPU
+    for _ in range(2):
+        assert _invoke(*arguments).exit_code == 0
+    # One verification, against no file, serves both.
+    (asked,) = world.established
+    assert asked["trust_file"] is None and "login_user" not in asked and world.bound == []
+
+
+def test_cp_reaches_a_container_on_a_gpu_machine(world, tmp_path):
+    world.extra = GPU
+    (tmp_path / "model.txt").write_text("weights")
+    assert _invoke("cp", str(tmp_path / "model.txt"), f"{CONTAINER}:/tmp/model.txt").exit_code == 0
+    assert world.established[0]["trust_file"] is None
+
+
+def test_root_inside_a_gpu_container_logs_in_as_root(world):
+    world.extra = {**GPU, "container_root": True}
+    assert _invoke("exec", CONTAINER, "--", "id").exit_code == 0
+    assert world.established[0]["login_user"] == "root"
+
+
+def test_a_saved_trust_file_is_always_used(world):
+    """Also on a GPU machine: the saved file is never replaced by the published reference."""
+    world.extra = {"gpu": GPU["gpu"], "container_root": True}
+    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
+    (asked,) = world.established
+    assert asked["trust_file"] == str(world.trust) and "login_user" not in asked
+    assert len(world.bound) == 1
+
+
+def test_every_other_container_needs_its_trust_file(world):
+    world.extra = {"trust_file": None}
+    outcome = _invoke("exec", "--json", CONTAINER, "--", "true")
+    assert outcome.exit_code == 125 and world.established == [] and world.ran == []
+    assert _error(outcome)["code"] == "trust_file_required"
+
+
+def test_a_session_of_a_trust_file_is_not_one_of_the_published_reference(world):
+    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
+    world.extra = GPU
+    assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
+    assert [asked["trust_file"] for asked in world.established] == [str(world.trust), None]
 
 
 def test_another_identity_verifies_again(world, monkeypatch):

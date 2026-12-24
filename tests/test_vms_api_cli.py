@@ -968,6 +968,12 @@ def test_the_waiting_view_names_an_approval_and_an_image_key_and_nothing_once_ru
     assert vms_containers.view(applied, "gcp")["waiting"] is None
 
 
+def test_the_view_names_the_gpus_of_a_container_on_a_gpu_machine():
+    raw = {"id": "b", "state": "running", "gpu": {"model": "NVIDIA H200", "count": 8, "other": 1}}
+    assert vms_containers.view(raw, "job")["gpu"] == {"model": "NVIDIA H200", "count": 8}
+    assert "gpu" not in vms_containers.view({"id": "b", "state": "running", "gpu": None}, "job")
+
+
 # --- Easy connect from vms run ------------------------------------------------------------------------
 
 

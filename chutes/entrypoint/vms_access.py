@@ -3,7 +3,10 @@ over the client's own verified tunnel, without root.
 
 Each command reads the container from the vms API, then uses a verified session
 (``vms_session``): the client verifies the machine against the trust file saved when the container
-was made (the same checks as ``vms verify``), adds this client's SSH key over the machine's attested
+was made (the same checks as ``vms verify``), or for a container on a GPU machine, which has no trust
+file, against the reference Chutes publishes for the machine's image (the same checks as ``vms
+connect``: the signed catalog's manifest, fresh hardware evidence, NVIDIA's verdict on the GPUs and
+the attested placement). It then adds this client's SSH key over the machine's attested
 channel when the machine holds none, and asks the machine, over that channel, for a tunnel peer and
 its WireGuard and SSH host keys. ssh then runs through ``vms-tunnel`` (``vms_tunnel``: WireGuard in
 user space) to the machine's SSH, pinned to the attested host keys. The session serves the next
@@ -153,11 +156,16 @@ def establish(
     timeout: float = 30.0,
     nonce: Optional[str] = None,
     allow_advisories: bool = False,
+    login_user: Optional[str] = None,
 ) -> dict:
     """Verify job ``job`` against ``trust_file`` (as ``vms verify``), add the SSH identity when the
     machine holds no key, and ask the machine for a tunnel peer over its attested channel. Returns
     the session's machine facts; every refusal prints its reason and exits (10 for a verification
-    failure)."""
+    failure).
+
+    Without a trust file the job must be on a GPU machine, verified against the site's signed
+    catalog (``website_auth.connection_references``); any other machine is refused before any
+    contact with it. ``login_user`` is the SSH user then: no runtime statement names it."""
     from chutes.entrypoint import confidential as c
     from chutes.entrypoint.website_auth import _presentation, profile_ssh_identity
 
@@ -167,6 +175,14 @@ def establish(
         c._resolve_target, instance, None, attest_port, provision_port, ssh_port, None, manifest, None,
         receipt_mode=False,
     )
+    if trust_file is None and (
+        target.get("compute_type") != "gpu" or target.get("placement_binding") is None
+    ):
+        c.err_console.print(
+            "[red]this container is not on a GPU machine: verifying it needs the trust file saved "
+            "when it was made[/red]"
+        )
+        raise c._refused("trust_file_required")
     port = c._overlay_ssh_port(target)
     if port is None:
         c.err_console.print("[red]this container exposes no SSH listener[/red]")
@@ -253,7 +269,7 @@ def establish(
         },
         "ssh": {
             "port": port,
-            "user": c._default_login_user(statement_inputs),
+            "user": login_user or c._default_login_user(statement_inputs),
             "host_keys": [
                 key.get("public_key") for key in keys
                 if isinstance(key, dict) and isinstance(key.get("public_key"), str)
@@ -363,8 +379,8 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
     vms_tunnel.helper_path()
     vms_tunnel.ssh_path()
     resource = running_container(profile, container_id)
-    job_id, trust_file = resource.get("job_id"), resource.get("trust_file")
-    if not trust_file:
+    job_id, trust_file = resource.get("job_id"), resource.get("trust_file") or None
+    if trust_file is None and resource.get("gpu") is None:
         raise cli_contract.CliError(
             "trust_file_required",
             f"No trust file for job {job_id} on this computer: it was saved where the container was made.",
@@ -372,7 +388,8 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
         )
     credential = vms_api.require(profile)
     owner, _ = vms_api.owner_of(credential)
-    _bound_to_trust_file(resource, trust_file, owner)
+    if trust_file is not None:
+        _bound_to_trust_file(resource, trust_file, owner)
     expected = vms_session.binding(
         profile=profile, owner_id=owner, key_id=credential.cache_id, job_id=job_id, trust_file=trust_file,
         identity_public=_identity_public(profile, identity), client_version=_client_version(),
@@ -396,7 +413,10 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
         # Everything the verification prints is for people: standard error, never the command's
         # own output.
         with contextlib.redirect_stdout(sys.stderr):
-            facts = establish(job=job_id, profile=profile, trust_file=trust_file, identity=identity, details=details)
+            facts = establish(
+                job=job_id, profile=profile, trust_file=trust_file, identity=identity, details=details,
+                **({"login_user": "root"} if trust_file is None and resource.get("container_root") else {}),
+            )
         now = time.time()
         session = {
             **facts,

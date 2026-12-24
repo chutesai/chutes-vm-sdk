@@ -1,0 +1,138 @@
+"""``vms exec``, ``cp``, ``logs`` and ``container ssh`` on a GPU machine: the session is made with
+chutes-attest's real GPU owner verification against the manifest of the signed catalog. The SSH key
+and the tunnel request go to a machine only once every check has passed."""
+
+import json
+
+import pytest
+import typer
+
+from chutes import cli_contract
+from chutes.entrypoint import confidential, owner_trust, vms_access
+from chutes.entrypoint import website_auth as auth
+from runtime_statement_support import attest_fixture  # noqa: F401 - registers "attest"
+import test_website_gpu_owner_evidence as evidence
+from test_website_gpu_owner_evidence import (  # noqa: F401 - consoles is a fixture
+    MANIFEST,
+    MEASUREMENTS,
+    SELECTOR,
+    consoles,
+    gpu_td,
+    leaf_der,
+    owner_token,
+    placement,
+    website,
+)
+
+HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl"
+# A refusal of the verifier's (typer's exit) or of the command line's own.
+REFUSALS = (typer.Exit, cli_contract.CliExit, cli_contract.CliError, SystemExit)
+
+
+@pytest.fixture
+def sent(monkeypatch, tmp_path):
+    """What the client gave the machine: its SSH key, then the tunnel request."""
+    found = []
+    (tmp_path / "id").write_text("key")
+    monkeypatch.setattr(auth, "profile_ssh_identity", lambda profile: ("ssh-ed25519 AAAA", str(tmp_path / "id")))
+
+    def key(context, host, port, token, public, **kwargs):
+        found.append(("key", host, public))
+        return [{"public_key": HOST_KEY}]
+
+    def tunnel(host, port, token, context, wg_port, *args, **kwargs):
+        found.append(("tunnel", host, wg_port))
+        return {
+            "private_key": "a" * 43 + "=", "server_pub": "c" * 43 + "=", "listen_port": wg_port,
+            "overlay_client_ip": "10.66.0.2", "overlay_server_ip": "10.66.0.1",
+            "overlay_cidr": "10.66.0.0/24", "host_keys": [],
+        }
+
+    monkeypatch.setattr(confidential, "_provision_and_get_host_keys", key)
+    monkeypatch.setattr(confidential, "_establish_wg_tunnel", tunnel)
+    return found
+
+
+def machine(monkeypatch, tmp_path, attest, *, attested=None, manifest=MANIFEST, **edges):
+    """A GPU job ``w1`` as the website names it and its machine as chutes-attest sees it."""
+    seen = gpu_td(monkeypatch, attest, leaf_der(), **edges)
+    binding = placement(seen["spki"])
+    seen["document_binding"] = placement(seen["spki"], **(attested or {}))
+    website(monkeypatch, tmp_path, binding, owner_token(binding), manifest=manifest)
+    return seen, binding
+
+
+def establish(**options):
+    return vms_access.establish(job="w1", profile="vms", trust_file=None, **options)
+
+
+def test_the_key_goes_out_after_the_machine_and_its_gpus_verified(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    seen, _binding = machine(monkeypatch, tmp_path, attest)
+    facts = establish(login_user="root")
+    assert [item[0] for item in sent] == ["key", "tunnel"]
+    assert len(seen["evidence"]) == len(seen["nvidia"]) == 1
+    assert facts["ssh"]["host_keys"] == [HOST_KEY] and facts["ssh"]["user"] == "root"
+    assert facts["verification"]["verified"] is True and facts["verification"]["tee"] == "tdx"
+    # The published reference states no container: only a trust file's statement check does.
+    assert facts["verification"]["runtime_statement"] is False
+
+
+@pytest.mark.parametrize("case", ["other measurements", "another placement", "no NVIDIA verdict"])
+def test_a_machine_that_does_not_verify_gets_nothing(
+    monkeypatch, tmp_path, attest, consoles, sent, case
+):
+    edges = {
+        "other measurements": {"measurements": {**MEASUREMENTS, "rtmr2": "66" * 48}},
+        "another placement": {"attested": {"config_id": "00000000-0000-4000-8000-0000000000ff"}},
+        "no NVIDIA verdict": {"nvidia": False},
+    }[case]
+    if case == "no NVIDIA verdict":
+        monkeypatch.setenv("PATH", str(tmp_path / "no-tools"))
+    seen, _binding = machine(monkeypatch, tmp_path, attest, **edges)
+    with pytest.raises(REFUSALS) as refused:
+        establish()
+    assert refused.value.exit_code == cli_contract.EXIT_VERIFICATION
+    assert sent == []
+    if case == "other measurements":
+        # The owner's token isn't presented to it either.
+        assert seen["evidence"] == []
+
+
+def test_a_cpu_machine_is_refused_before_any_contact(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    """The website names a CPU machine, with a published reference for it, for a container it had
+    said was on a GPU machine. Every check of the reference passes: only the missing GPU refuses."""
+    selector = {**SELECTOR, "image": "chutes-cpu-tee-cpu"}
+    monkeypatch.setattr(evidence, "SELECTOR", selector)
+    manifest = {key: value for key, value in MANIFEST.items() if key != "gpu"}
+    manifest.update(image=selector["image"], provider="gcp")
+    seen, _binding = machine(monkeypatch, tmp_path, attest, manifest=manifest)
+    answer = auth._request
+
+    def cpu(profile, path, body, credential):
+        value = json.loads(json.dumps(answer(profile, path, body, credential)))
+        value["connection"].update(compute_type="cpu", placement_binding=None, provision_token="t")
+        return value
+
+    monkeypatch.setattr(auth, "_request", cpu)
+    contacts = []
+    monkeypatch.setattr(
+        attest.verifier, "_fetch_leaf_cert_der", lambda *args: contacts.append(args) or leaf_der()
+    )
+    with pytest.raises(REFUSALS):
+        establish()
+    assert contacts == [] and sent == [] and seen["evidence"] == []
+    assert "not on a GPU machine" in consoles[1].getvalue()
+
+
+def test_a_job_with_a_saved_trust_file_is_not_verified_without_it(
+    monkeypatch, tmp_path, attest, consoles, sent
+):
+    seen, _binding = machine(monkeypatch, tmp_path, attest)
+    monkeypatch.setattr(owner_trust, "local_file", lambda job: tmp_path / "w1.json")
+    with pytest.raises(REFUSALS):
+        establish()
+    assert sent == [] and seen["evidence"] == []

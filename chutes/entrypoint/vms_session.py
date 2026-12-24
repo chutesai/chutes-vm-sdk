@@ -81,16 +81,21 @@ def file_sha256(path) -> Optional[str]:
         return None
 
 
-def binding(*, profile: str, owner_id: str, key_id: Optional[str], job_id: str, trust_file: str,
+# ``trust_sha256`` of a session whose machine was verified against the site's signed catalog.
+PUBLISHED = "published"
+
+
+def binding(*, profile: str, owner_id: str, key_id: Optional[str], job_id: str, trust_file: Optional[str],
             identity_public: str, client_version: str) -> dict:
-    """What a session must have been made with to be used now."""
+    """What a session must have been made with to be used now. ``trust_file`` None: the published
+    reference of a container on a GPU machine (``vms_access.connect``)."""
     return {
         "client_version": client_version,
         "profile": profile,
         "owner_id": owner_id,
         "key_id": key_id,
         "job_id": job_id,
-        "trust_sha256": file_sha256(trust_file),
+        "trust_sha256": PUBLISHED if trust_file is None else file_sha256(trust_file),
         "identity_sha256": hashlib.sha256(identity_public.strip().encode()).hexdigest(),
     }
 

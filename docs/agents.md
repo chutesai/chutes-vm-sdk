@@ -290,6 +290,9 @@ did not before:
 - The client verifies the machine against the trust file saved when the container was made (as
   `vms verify`), adds its own SSH key over the machine's attested channel when the machine holds
   none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
+- A container on a GPU machine has no trust file. The client verifies its machine against the
+  reference Chutes signs and publishes for the machine's image, with fresh evidence from the
+  processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command.
 - ssh then runs through `vms-tunnel`, the client's WireGuard tunnel in user space (no tun device,
   no root), to the machine's SSH, pinned to the attested host keys; no system or user ssh
   configuration applies.

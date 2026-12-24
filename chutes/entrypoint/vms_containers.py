@@ -249,6 +249,13 @@ def view(raw: dict, runtime: str) -> dict:
         "ttl": raw.get("ttl"),
         "labels": raw.get("labels") if isinstance(raw.get("labels"), dict) else {},
     }
+    gpu = raw.get("gpu")
+    if isinstance(gpu, dict):
+        count = gpu.get("count")
+        result["gpu"] = {
+            "model": _text_or_none(gpu.get("model"), 128),
+            "count": count if type(count) is int else None,
+        }
     easy = raw.get("easy_connect")
     if isinstance(easy, dict):
         result["easy_connect"] = {

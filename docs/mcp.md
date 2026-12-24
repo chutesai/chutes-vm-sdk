@@ -115,7 +115,8 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 
 `container_exec`, `container_logs` and `container_cp` reach a running container as `vms exec`,
 `vms logs` and `vms cp` do: over the client's own tunnel, after the machine is verified on your
-computer against the container's trust file, with one verified session serving the calls that
+computer against the container's trust file (on a GPU machine, against Chutes' published
+reference), with one verified session serving the calls that
 follow for up to 10 minutes ([agents.md](agents.md#exec-cp-and-logs)). They need no `confirm`: an
 agent runs commands in its own containers freely. Their annotations mark `container_exec` and
 `container_cp` destructive, for the agent's approval prompts.

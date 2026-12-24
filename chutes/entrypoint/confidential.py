@@ -1304,8 +1304,14 @@ def _verify_or_exit(
     loaded_manifest, firmware_admission = _firmware_floor_manifest(
         loaded_manifest, manifest_bytes, MeasurementManifest, host, attest_port, timeout
     )
-    owner_kwargs = {}
-    if getattr(loaded_manifest, "gpu", None) is not None:
+    owner_kwargs, verified_manifest = {}, loaded_manifest
+    if getattr(loaded_manifest, "gpu", None) is None:
+        pass
+    elif (statement_inputs or {}).get(_statement_check.PURPOSE) == _statement_check.PURPOSE_IMAGE_KEY:
+        # A connection for an image's key carries no owner token: the statement check below, which
+        # it always has, verifies the GPUs from the evidence in the machine's signed statement.
+        verified_manifest = loaded_manifest.model_copy(update={"gpu": None})
+    else:
         problem = _owner_token_problem(owner_token)
         if problem is not None:
             err_console.print(f"[red]{problem}[/red]")
@@ -1326,7 +1332,7 @@ def _verify_or_exit(
                     lambda: verify_instance(
                         host=host,
                         port=attest_port,
-                        manifest=loaded_manifest,
+                        manifest=verified_manifest,
                         nonce=nonce,
                         allow_advisories=allow_advisories,
                         timeout=timeout,

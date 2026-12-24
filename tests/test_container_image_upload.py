@@ -75,6 +75,34 @@ def test_an_upload_registers_uploads_waits_and_checks_the_final_image(site):
     assert any(line == ci.CONFIG_WARNING for line in lines)  # the configuration warning
 
 
+def test_an_image_for_gpu_machines_says_so(site):
+    _upload(site, gpu=True)
+    register = site.broker.calls[0][1]
+    assert register["compute_type"] == "gpu"
+    # Any other upload is as it was.
+    site.broker.calls.clear()
+    ci.upload(site.archive, profile=PROFILE, name="demo-app", tag="v2", echo=lambda _: None,
+              sleep=lambda _: None)
+    assert "compute_type" not in site.broker.calls[0][1]
+
+
+def test_an_image_registered_for_another_kind_of_machine_is_refused(site):
+    site.broker.record_override = lambda record: {k: v for k, v in record.items() if k != "compute_type"}
+    with pytest.raises(ci.ImageRefusal) as caught:
+        _upload(site, gpu=True)
+    assert "did not register the image for the kind of machine you chose" in caught.value.text
+    assert site.broker.operations() == ["register"]
+    # Its resume keeps the kind it began with; one that began for CPU machines doesn't change.
+    (staging,) = (site.profiles / PROFILE / "image-uploads").iterdir()
+    state = json.loads((staging / "state.json").read_text())
+    assert state["body"]["compute_type"] == "gpu"
+    del state["body"]["compute_type"]
+    (staging / "state.json").write_text(json.dumps(state))
+    with pytest.raises(ci.ImageRefusal) as caught:
+        _upload(site, gpu=True, resume=state["import_id"])
+    assert "began without --gpu" in caught.value.text
+
+
 def test_the_upload_resumes_from_its_last_part(site, monkeypatch):
     monkeypatch.setattr(ci, "PART_BYTES", 1024)
     monkeypatch.setattr(vm_upload, "PART_BYTES", 1024)
@@ -378,10 +406,11 @@ def test_the_key_store_refuses_a_directory_others_can_read(site):
 def test_the_cli_upload_prints_the_digests(site):
     result = CliRunner().invoke(
         __import__("chutes.cli", fromlist=["app"]).app,
-        ["image", "upload", str(site.archive), "--profile", PROFILE, "--name", "demo-app", "--tag", "v1"],
+        ["image", "upload", str(site.archive), "--profile", PROFILE, "--name", "demo-app", "--tag", "v1", "--gpu"],
     )
     assert result.exit_code == 0, result.output
     (record,) = site.broker.records.values()
+    assert record["compute_type"] == "gpu"
     assert record["final_manifest_digest"] in result.output
     assert record["encryption"]["config_digest"] in result.output
     assert base64.b64encode(b"PRIVATE").decode() not in result.output

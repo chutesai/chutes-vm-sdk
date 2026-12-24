@@ -330,7 +330,8 @@ class FakeBroker:
         body = dict(body)
         import_id = body.pop("import_id")
         assert body["idempotency_key"] == import_id
-        image_id = str(uuid5(NAMESPACE_OID, f"owner/{body['name']}:{body['tag']}:cpu"))
+        kind = body.get("compute_type", "cpu")
+        image_id = str(uuid5(NAMESPACE_OID, f"owner/{body['name']}:{body['tag']}:{kind}"))
         if image_id not in self.records:
             self.records[image_id] = {
                 "image_id": image_id,
@@ -341,6 +342,7 @@ class FakeBroker:
                     "name", "tag", "archive_bytes", "archive_sha256", "manifest_digest",
                     "owner_config_digest", "recipient_spki_sha256",
                 )},
+                **({"compute_type": kind} if kind != "cpu" else {}),
             }
         record = self._view(image_id)
         record.pop("body", None)

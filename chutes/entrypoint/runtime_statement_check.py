@@ -285,6 +285,17 @@ ROWS_BM_SNP = (
     "posture",
     "relay",
 )
+ROW_GPUS = "gpus"
+
+
+def bare_metal_rows(document: dict) -> tuple:
+    """The check's rows for a signed manifest's ``document``: one with GPUs has ``gpus`` too."""
+    if document.get("gpu") is None:
+        return ROWS_BM_SNP
+    after = ROWS_BM_SNP.index("hardware") + 1
+    return ROWS_BM_SNP[:after] + (ROW_GPUS,) + ROWS_BM_SNP[after:]
+
+
 BM_CONTEXT_KEYS = frozenset(
     {
         "schema",
@@ -1588,9 +1599,42 @@ def bm_platform_row(platform, document, expected_platform, file_tee, done):
     )
 
 
-def posture_row(statement, allowed_dev_flags, done):
+async def bm_gpu_row(bundle, manifest, done):
+    """Row ``gpus``: the signed statement names as many GPUs as the signed manifest, the evidence it
+    carries is theirs, and NVIDIA verifies it, together with that of the NVSwitches. The evidence
+    answers a number made from this statement and the machine's attested key."""
+    from chutes_attest import gpu_verify
+
+    statement, signed = bundle.statement, manifest.gpu
+    stated = statement.gpu
+    try:
+        if stated is None:
+            raise ValueError("the statement names no GPUs")
+        if len(stated.gpu_uuids) != signed.count:
+            raise ValueError(
+                f"the statement names {len(stated.gpu_uuids)} GPUs, the signed manifest {signed.count}"
+            )
+        devices = gpu_verify.evidence_identities(bundle.nvidia_evidence)
+        if [
+            device["attestation_certificate_sha256"] for device in devices
+        ] != stated.assigned_device_certificate_sha256s:
+            raise ValueError("the evidence is not that of the GPUs the statement names")
+        if {device["architecture"] for device in devices} != gpu_verify.manifest_architectures(signed):
+            raise ValueError("the GPUs are of another architecture than the signed manifest names")
+        mode = await gpu_verify.verify_nvidia(
+            bundle.nvidia_evidence,
+            gpu_verify.gpu_nonce(stated.nvidia_nonce, statement.keys.agent_spki_sha256),
+            HARDWARE_TIMEOUT_SECONDS,
+            nvswitch_evidence=bundle.nvswitch_evidence,
+        )
+        done(ROW_GPUS, True, f"NVIDIA verified {signed.count} of {signed.count}; multi-GPU mode {mode}")
+    except Exception as exc:  # noqa: BLE001 - no verdict is a failed row
+        done(ROW_GPUS, False, _reason(exc))
+
+
+def posture_row(statement, allowed_dev_flags, done, *, gpus=False):
     """Row ``posture``: no development flag outside the profile's allowance, the debug attribute
-    off, no GPU."""
+    off, and GPUs exactly when the signed manifest names some (``gpus``)."""
     posture = statement.posture
     flags = list(posture.dev_flags)
     allowed = set(allowed_dev_flags)
@@ -1599,7 +1643,7 @@ def posture_row(statement, allowed_dev_flags, done):
         posture_problems.append("dev_flags")
     if posture.debug_attribute is True:
         posture_problems.append("debug_attribute")
-    if statement.gpu is not None:
+    if (statement.gpu is not None) != gpus:
         posture_problems.append("gpu")
     allowance = sorted(set(flags) & allowed)
     done(
@@ -1613,7 +1657,8 @@ def posture_row(statement, allowed_dev_flags, done):
             if allowance
             else "none"
         )
-        + "; debug attribute off; no GPU",
+        + "; debug attribute off; "
+        + ("GPUs as signed" if gpus else "no GPU"),
     )
 
 
@@ -2110,7 +2155,8 @@ def validate_bm_capture(value) -> dict:
     rows = value["rows"]
     if (
         not isinstance(rows, list)
-        or [row.get("row") if isinstance(row, dict) else None for row in rows] != list(ROWS_BM_SNP)
+        or [row.get("row") if isinstance(row, dict) else None for row in rows]
+        != list(bare_metal_rows(_manifest(value["context"]["manifest_bytes"])[1]))
         or any(
             set(row) != {"row", "status", "detail", "checks"}
             or row["status"] not in ("pass", "fail", "not_run")
@@ -2119,7 +2165,7 @@ def validate_bm_capture(value) -> dict:
             for row in rows
         )
     ):
-        raise ValueError("the capture's rows are not the bare-metal check's fifteen rows")
+        raise ValueError("the capture's rows are not the bare-metal check's rows")
     if type(value["passed"]) is not bool or value["passed"] != all(
         row["status"] == "pass" for row in rows
     ):
@@ -2498,7 +2544,7 @@ async def evaluate_bare_metal(evidence, context, *, now):
     loaded_manifest = MeasurementManifest.model_validate_json(raw_manifest)
     pins, block = context["owner_trust"], context["receipt"]
     policy, receipt = block["policy"], block["receipts"][0]
-    names = ROWS_BM_SNP
+    names = bare_metal_rows(document)
     rows = {name: {"row": name, "status": "not_run", "detail": "", "checks": []} for name in names}
 
     def done(name, passed, detail, checks=None):
@@ -2518,6 +2564,9 @@ async def evaluate_bare_metal(evidence, context, *, now):
     # Google root and no instance identity.
     file_tee = pins["platform"]["tee_type"]
     await bm_hardware_row(bundle, loaded_manifest, file_tee, now, done)
+    gpus = ROW_GPUS in names
+    if gpus:
+        await bm_gpu_row(bundle, loaded_manifest, done)
 
     verified = _bm_receipt_row(receipt, block, done, site=site_check(context))
     statement_value = statement.model_dump(mode="json", by_alias=True)
@@ -2717,7 +2766,7 @@ async def evaluate_bare_metal(evidence, context, *, now):
         context["website_record"], pins, context, statement, block["receipt_ids"], done
     )
 
-    posture_row(statement, context["allowed_dev_flags"], done)
+    posture_row(statement, context["allowed_dev_flags"], done, gpus=gpus)
     relay_row(bundle, done)
     return result(identity)
 

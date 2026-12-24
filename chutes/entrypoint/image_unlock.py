@@ -174,6 +174,9 @@ def _verify(job_id: str, paths: dict, response: dict, timeout: float):
         raise UnlockRefusal("statement_check_unavailable", "this connection has no statement check")
     statement_inputs[PURPOSE] = PURPOSE_IMAGE_KEY
     statement_inputs["instance_id"] = _awaiting_instance(target)
+    # A GPU machine's placement names its attested key; the statement check compares the rest of the
+    # placement and has NVIDIA verify the GPUs.
+    binding = target.get("placement_binding") or {}
     result = c._verify_or_exit(
         target["host"],
         target["attest_port"],
@@ -183,11 +186,10 @@ def _verify(job_id: str, paths: dict, response: dict, timeout: float):
         timeout,
         paths.get("manifest_signature"),
         paths.get("manifest_key"),
-        expected_gpu_binding=target.get("placement_binding"),
         require_gpu=target.get("compute_type") == "gpu",
         expected_gcp_identity=response.get("expected_gcp_identity"),
         owner_token=None,
-        expected_cert_spki_sha256=inputs["expected_cert_spki_sha256"],
+        expected_cert_spki_sha256=inputs["expected_cert_spki_sha256"] or binding.get("cert_spki_sha256"),
         model_a_identity=target.get("model_a_identity"),
         expected_server_id=target.get("server_id"),
         statement_inputs=statement_inputs,

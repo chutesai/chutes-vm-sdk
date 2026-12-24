@@ -545,7 +545,13 @@ def validate_record(value, *, image_id: Optional[str] = None) -> dict:
 
 
 def check_registered(record: dict, body: dict) -> None:
-    """The record names exactly what this client registered."""
+    """The record names exactly what this client registered (without a ``compute_type``: for CPU
+    machines)."""
+    if record.get("compute_type", "cpu") != body.get("compute_type", "cpu"):
+        raise ImageRefusal(
+            "image_store_other_image",
+            "the website did not register the image for the kind of machine you chose",
+        )
     for name in RECORD_IDENTITY + tuple(key for key in ("name", "tag") if key in record):
         if record[name] != body[name]:
             raise ImageRefusal("image_store_other_image", f"the website registered another {name}")
@@ -1627,9 +1633,10 @@ def _default_name(archive: Path) -> str:
 
 
 def upload(archive: Path, *, profile: str, name: Optional[str] = None, tag: str = "latest",
-           resume: Optional[str] = None, work_dir: Optional[Path] = None, echo=typer.echo,
-           sleep=time.sleep) -> dict:
-    """``chutes image upload``; returns the ready image's summary."""
+           resume: Optional[str] = None, work_dir: Optional[Path] = None, gpu: bool = False,
+           echo=typer.echo, sleep=time.sleep) -> dict:
+    """``chutes image upload``; returns the ready image's summary. ``gpu``: for containers on GPU
+    machines (without it for those on CPU machines); a resumed upload keeps what it began with."""
     from chutes.entrypoint import website_auth as auth
 
     auth._load(profile)
@@ -1642,6 +1649,12 @@ def upload(archive: Path, *, profile: str, name: Optional[str] = None, tag: str 
             state = _read_state(staging)
             if _file_sha256(archive) != (state["input"].get("sha256"), state["input"].get("bytes")):
                 raise ImageRefusal("image_upload_state", f"{archive} is not the archive of upload {resume}")
+            if gpu and state["body"].get("compute_type") != "gpu":
+                raise ImageRefusal(
+                    "image_upload_state",
+                    f"upload {resume} began without --gpu, so its image is for CPU machines: upload it "
+                    "again with --gpu and another --tag",
+                )
             # The final check uses the runtime this client pins now (the accounts layer is
             # independent of it).
             state["local"]["runtime_bundle_pin"] = pin
@@ -1660,6 +1673,8 @@ def upload(archive: Path, *, profile: str, name: Optional[str] = None, tag: str 
                 archive, staging, import_id=import_id, name=name, tag=tag, pin=pin, echo=echo,
                 work_dir=work_dir,
             )
+            if gpu:
+                state["body"]["compute_type"] = "gpu"
             _write_state(staging, state)
     except BaseException:
         shutil.rmtree(staging, ignore_errors=True)
@@ -1918,12 +1933,13 @@ def upload_command(
         help="Where the plaintext layers are staged while they are encrypted (default: the "
         "upload's staging directory under ~/.chutes/profiles).",
     ),
+    gpu: bool = typer.Option(False, "--gpu", help="The image is for containers on GPU machines."),
 ):
     """Encrypt an image's layers to a new key on this computer and upload it."""
     from chutes import cli_contract
 
     profile = site_profile(profile)
-    uploaded = run(upload, archive, profile=profile, name=name, tag=tag, resume=resume, work_dir=work_dir)
+    uploaded = run(upload, archive, profile=profile, name=name, tag=tag, resume=resume, work_dir=work_dir, gpu=gpu)
     cli_contract.result(
         "image",
         uploaded.get("image_id") if isinstance(uploaded, dict) else None,

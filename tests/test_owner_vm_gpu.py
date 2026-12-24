@@ -12,7 +12,7 @@ from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import owner_vm_release as rel
 from chutes.entrypoint import owner_vm_ssh_unlock as ssh_unlock
 from chutes.entrypoint import owner_vm_state as st
-from owner_vm_support import NEXT_RELEASE, RELEASE, VM_ID, World
+from owner_vm_support import HW_TDX, NEXT_RELEASE, RELEASE, VM_ID, World
 
 EVIDENCE = ("GET", "/gpu/owner-evidence")
 CLAIM = ("POST", "/owner-vm/v1/claim")
@@ -223,3 +223,48 @@ def test_a_boot_update_names_changed_gpus(vm):
     lines = rel._diff_lines(old, rel.verify_entry(new))
     assert any(line.startswith("gpu: ") and "8" * 64 in line for line in lines)
     assert json.loads(old.raw_manifest)["gpu"] == old.gpu
+
+
+# --- one GPU on either half of a board ----------------------------------------------------------------
+
+
+def half(publisher, n, **options):
+    """The entry of a one-GPU VM on half ``n`` of the board: the same size, other GPU slots and RTMR0."""
+    slot = {0: "0000:81:00.0", 1: "0000:a1:00.0"}[n]
+    gpu = {**gpus(1), "shape_id": f"h200-1gpu-n{n}", "guest_pci_slots": [slot]}
+    return publisher.entry("bare-metal", "tdx", gpu=gpu, vcpus=14, memory_mib=229376,
+                           hw_tdx={**HW_TDX, "rtmr0": f"0{n}" * 48}, **options)
+
+
+@pytest.fixture(params=[0, 1])
+def halves(request, tmp_path, monkeypatch):
+    """A VM on one half, and a catalog that names both halves of its release."""
+    world = World(tmp_path, monkeypatch)
+    own, other = half(world.publisher, request.param), half(world.publisher, 1 - request.param)
+    st.update(VM_ID, lambda value: value.update(
+        stage0={"approved": [rel.approval_for(rel.verify_entry(own))], "next_boot": None}))
+    world.selector = dict(own["selector"])
+    yield world, request.param, own, other
+    world.close()
+
+
+def catalog(world, *entries):
+    return rel.fresh_entries(world.publisher.envelope(list(entries)), profile="vms")
+
+
+def test_the_other_half_of_the_board_is_no_update(halves):
+    world, _n, own, other = halves
+    fresh = catalog(world, other, own)
+    assert rel.resolve(world.state(), world.selector, fresh).entry.selector == own["selector"]
+    assert rel.unapproved_variants(world.state(), world.selector, fresh, RELEASE) == []
+    with pytest.raises(rel.ReleaseRefusal) as refused:
+        rel.plan_boot_update(world.state(), world.selector, fresh)
+    assert refused.value.code == "boot_update_nothing_new"
+
+
+def test_a_boot_update_stays_on_the_vms_half_of_the_board(halves):
+    world, n, own, other = halves
+    new = [half(world.publisher, m, release=NEXT_RELEASE, supersedes=[RELEASE]) for m in (0, 1)]
+    plan = rel.plan_boot_update(world.state(), world.selector, catalog(world, other, own, *new))
+    assert plan.kind == "release" and plan.target.selector == new[n]["selector"]
+    assert plan.target.gpu["shape_id"] == f"h200-1gpu-n{n}"

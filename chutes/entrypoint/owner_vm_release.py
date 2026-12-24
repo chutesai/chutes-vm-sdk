@@ -700,7 +700,7 @@ def unapproved_variants(state, selector, fresh, release: str) -> list:
             continue
         found += [
             item for item in fresh[0]
-            if item.release == release and _shape(item.selector) == _shape(selector)
+            if item.release == release and _shape(item.selector, item) == _shape(selector, entry)
             and item.block["backend"] == state["backend"] and item.values not in approval["variants"]
         ]
     return found
@@ -742,8 +742,13 @@ def revocation(release: str, fresh) -> list:
     return revocation_warnings(release, status)
 
 
-def _shape(selector):
-    return (selector["tee_type"], selector["vcpus"], selector["memory_mib"])
+def _shape(selector, entry: Stage0Entry):
+    """What an update keeps: the VM's size as its ``selector`` names it, and the GPU shape that
+    ``entry`` signs. One-GPU VMs on the two halves of a GPU board have the same size, but other GPU
+    slots and another RTMR0."""
+    gpu = entry.gpu or {}
+    return (selector["tee_type"], selector["vcpus"], selector["memory_mib"],
+            gpu.get("profile_id"), gpu.get("shape_id"))
 
 
 def _diff_lines(old: Stage0Entry, new: Stage0Entry) -> list:
@@ -790,7 +795,8 @@ def plan_boot_update(state, selector, fresh, *, release=None, cancel=False) -> B
     approvals = stored(state)
     current = [entry for approval, entry, nb in approvals if not nb]
     current_release = current[0].release
-    shaped = [entry for entry in fresh[0] if _shape(entry.selector) == _shape(selector)
+    shape = _shape(selector, current[0])
+    shaped = [entry for entry in fresh[0] if _shape(entry.selector, entry) == shape
               and entry.block["backend"] == state["backend"]]
     if release is None or release == current_release:
         # Approval only: values of an approved release that are no approved variant of it.

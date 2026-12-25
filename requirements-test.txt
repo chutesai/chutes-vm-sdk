@@ -826,8 +826,8 @@ charset-normalizer==3.5.2 \
     # via
     #   -r requirements-test.in
     #   requests
-chutes-attest @ https://github.com/chutesai/chutes-attest/archive/fad598f261c03c30e8add09e9eb909c9251fbc17.tar.gz \
-    --hash=sha256:18f797ba841874d711e8291e546612841074365386b9f51020c40f3d7a70e3b8
+chutes-attest @ https://github.com/chutesai/chutes-attest/archive/deed6720e8ecb544d855cff14b1bb5fe17974a00.tar.gz \
+    --hash=sha256:dcfb46a181d48620a0a38cb749421452db324b66060b6e52c4dd9e890f278583
     # via -r requirements-test.in
 click==8.5.0 \
     --hash=sha256:255bc9599cf7748b4b1a446ccc735421bd08a2ae529a8b88597d3de5664ee360 \

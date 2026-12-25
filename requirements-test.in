@@ -1,5 +1,5 @@
 # The test environment of make test: the SDK's dependencies at the versions its suite runs with,
-# the test tools, chutes-attest (the verifier) at its v0.9.0 commit, setuptools 84.0.0 (the
+# the test tools, chutes-attest (the verifier) at its v0.13.0 commit, setuptools 84.0.0 (the
 # version the wheel build pins) and poetry-core 2.4.1, which builds chutes-attest's source archive
 # (make test installs it without build isolation). make lock resolves requirements-test.txt from
 # this file.
@@ -113,4 +113,4 @@ xxhash==4.0.2
 yarl==1.25.1
 setuptools==84.0.0
 poetry-core==2.4.1
-chutes-attest @ https://github.com/chutesai/chutes-attest/archive/fad598f261c03c30e8add09e9eb909c9251fbc17.tar.gz
+chutes-attest @ https://github.com/chutesai/chutes-attest/archive/deed6720e8ecb544d855cff14b1bb5fe17974a00.tar.gz

@@ -57,8 +57,8 @@ creates and a ttl, and delete what you create when you are done. Tools that stop
 confirm: set it to true only after the user agrees. container_exec, container_logs and \
 container_cp reach a running container over a session verified here; container_exec answers the \
 command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
-vm_create) cost dollars per GPU and hour: name the price from offers and take them only when the \
-user asked for GPUs. The docs tool reads the documentation offline.\
+vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, and tell the \
+user first what the time costs (hourly_usd from offers times the hours). ttl is required with them. The docs tool reads the documentation offline.\
 """
 
 # MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
@@ -255,8 +255,8 @@ Labels = Annotated[Optional[Dict[str, str]], Field(description="Labels k: v on w
 Ttl = Annotated[
     Optional[str],
     Field(description="End it after this long: 60s to 90d, e.g. 90m, 2h (the site enforces it): a "
-                      "container is stopped and its machine deleted, a VM is stopped and deleted. With gpu 1h to "
-                      "24h from when it runs (24h without ttl), and a VM is only stopped."),
+                      "container is stopped and its machine deleted, a VM is stopped and deleted. Required with "
+                      "gpu: 1h to 24h from when it runs, and a VM is only stopped then."),
 ]
 Gpu = Annotated[
     Optional[str],
@@ -331,6 +331,11 @@ def build_server(profile: Optional[str] = None):
     def site() -> str:
         return entry("website_auth").required_profile(profile)
 
+    def with_length(gpu, size, ttl) -> None:
+        """An order of GPUs names its length (``ttl``): refused before anything is sent."""
+        if ttl is None and entry("vms_gpus").asked(gpu, size, "size") is not None:
+            raise entry("vms_gpus").length_required()
+
     # --- the account ----------------------------------------------------------------------
 
     @tool("whoami", "read", "The account behind the vms API key: user, key scopes and expiry, access, balance, client.")
@@ -403,8 +408,12 @@ def build_server(profile: Optional[str] = None):
         timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with one GPU 30m, with eight 70m).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
+        def order(**given):
+            with_length(gpu, offer, ttl)
+            return call_command(entry("vms_containers").create, **given)
+
         return answer(
-            "run", call_command, entry("vms_containers").create, image=image, profile=profile, name=name, where=where,
+            "run", order, image=image, profile=profile, name=name, where=where,
             tee=tee, region=region, offer=offer, gpu=gpu, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
             port=ports, egress=egress, root=root, volume=volume_id, volume_phrase_file=_path(volume_phrase_file),
             volume_phrase_fd=None, easy_connect=easy_connect, endpoint=endpoint_mode,
@@ -598,8 +607,12 @@ def build_server(profile: Optional[str] = None):
         timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with eight GPUs 70m, longer for a large disk).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
+        def order(**given):
+            with_length(gpu, size, ttl)
+            return call_command(entry("vms_vms").create, **given)
+
         return answer(
-            "vm create", call_command, entry("vms_vms").create, profile=profile, name=name, where=where, tee=tee, size=size,
+            "vm create", order, profile=profile, name=name, where=where, tee=tee, size=size,
             gpu=gpu, os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
             backup_dir=_path(backup_dir), passphrase_file=_path(passphrase_file), policy_sha256=policy_sha256,
             ttl=ttl, label=_labels(labels), wait=wait, unlock=unlock, timeout=timeout,
@@ -629,9 +642,14 @@ def build_server(profile: Optional[str] = None):
     )
     def vm_start(
         id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
-        ttl: Annotated[Optional[str], Field(description="With GPUs: stop it this long after its charge starts, 1h to 24h (default 24h).")] = None,
+        ttl: Annotated[Optional[str], Field(description="With GPUs, and required then: stop it this long after its charge starts, 1h to 24h.")] = None,
     ):
-        return answer("vm start", lambda: call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl))
+        def begin():
+            if ttl is None and entry("vms_vms").read_vm(site(), id).get("gpu") is not None:
+                raise entry("vms_gpus").length_required()
+            return call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl)
+
+        return answer("vm start", begin)
 
     @tool("vm_unlock", "change", "Verify an owner VM made on this computer that waits for its unlock, then send it its keys from here.")
     def vm_unlock(id: Annotated[str, Field(description="A VM id.")]):  # noqa: A002

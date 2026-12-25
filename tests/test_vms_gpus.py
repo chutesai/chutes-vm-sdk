@@ -124,6 +124,10 @@ def test_an_order_names_the_size_its_time_and_the_whole_disk(site, saved):
     assert result["verified"] is True and result["trust_file"] is None
     assert result["policy"]["trust_mode"] == "catalog-manifest" and result["ttl_seconds"] == 10800
     assert result["price"]["hourly_usd"] == 3.95 and result["price"]["full_day_usd"] == 94.8
+    # The most it can cost, said before the launch.
+    assert result["price"]["at_most_usd"] == 11.85
+    said = outcome.stderr
+    assert said.index("$3.95/hr for 3 hours: $11.85 at most.") < said.index("Container ")
     assert result["gpu"]["count"] == 1 and result["rental"]["ends_at"] == "2026-12-25T16:50:00Z"
     assert "The rental ends by itself after the time you choose." in outcome.stderr
     assert "$3.95/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z, and everything on it is erased then." in outcome.stderr
@@ -138,6 +142,7 @@ def test_eight_gpus_by_name_or_by_offer(site, saved, arguments):
     assert body["gpu_count"] == 8 and body["os_template_id"] == "ubuntu-24-04" and body["scratch_gb"] == 400
     # Without --ttl the site's own length, which the result names.
     assert site.bodies(LAUNCH) == [None] and document(outcome)["ttl_seconds"] == 86400
+    assert "$31.60/hr for 24 hours: $758.40 at most." in outcome.stderr
 
 
 def test_without_its_name_no_gpu_is_ever_ordered(site, saved):
@@ -411,7 +416,9 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
         assert site.bodies(VM_LAUNCH) == [{"ttl_seconds": 18000}]
         assert result["unlocked"] is True and result["gpu"]["count"] == count and result["ttl_seconds"] == 18000
         assert result["price"] == {"hourly_usd": round(3.95 * count, 2), "currency": "USD", "per_gpu_hourly_usd": 3.95,
-                                   "full_day_usd": round(94.8 * count, 2), "disk_day_usd": 0.1}
+                                   "full_day_usd": round(94.8 * count, 2), "disk_day_usd": 0.1,
+                                   "at_most_usd": round(19.75 * count, 2)}
+        assert f"for 5 hours: ${19.75 * count:.2f} at most." in outcome.stderr
         assert result["rental"]["run"]["charged_from"] == "2026-12-25T14:00:00Z"
         for words in ("that hour is charged", "It stops 5 hours after the charge started", "kept for 24 hours",
                       "since 2026-12-25T14:00:00Z. It stops at 2026-12-25T19:00:00Z."):
@@ -498,10 +505,13 @@ def test_start_takes_a_length_and_says_what_is_charged(site):
     vm_id = rented_vm(site)
     outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms", "--json")
     assert outcome.exit_code == 0, outcome.output
-    assert document(outcome)["state"] == "starting"
+    assert document(outcome)["state"] == "starting" and "$3.95/hr for 2 hours: $7.90 at most." in outcome.stderr
     assert site.bodies("/api/v1/vms/{vm_id}/{action}") == [{"ttl_seconds": 7200}]
     assert f"vms vm unlock {vm_id}" in outcome.stderr and "The charge starts then" in outcome.stderr
-    assert run("vm", "start", vm_id, "--profile", "vms").exit_code == 0
+    outcome = run("vm", "start", vm_id, "--ttl", "26h", "--profile", "vms", "--json")
+    assert outcome.exit_code == 2 and error(outcome)["code"] == "gpu_rental_too_long" and "at most" not in outcome.stderr
+    outcome = run("vm", "start", vm_id, "--profile", "vms")
+    assert outcome.exit_code == 0 and "for 24 hours: $94.80 at most." in outcome.stderr
     assert site.bodies("/api/v1/vms/{vm_id}/{action}")[-1] is None
     site.answers.append(("POST", None, Refusal(409, "gpu_machine_taken", "All GPUs are in use. The next one is free at about 18:00 UTC.")))
     outcome = run("vm", "start", vm_id, "--profile", "vms", "--json")
@@ -552,7 +562,7 @@ def test_the_mcp_tools_order_gpus(site, saved, make, monkeypatch, tmp_path):
     assert not failed and found["gpu"]["count"] == 8 and site.bodies(REVIEWS)[-1]["gpu_count"] == 8
     failed, moved = call("container_ttl", {"id": found["id"], "length": "3h"})
     assert not failed and moved["kind"] == "ttl"
-    failed, refused = call("container_create", {"image": "pytorch", "gpu": "h200", "vcpus": 4})
+    failed, refused = call("container_create", {"image": "pytorch", "gpu": "h200", "ttl": "2h", "vcpus": 4})
     assert failed and refused["error"]["exit_code"] == 2
     vm_id = rented_vm(site)
     failed, started = call("vm_start", {"id": vm_id, "ttl": "2h"})
@@ -566,6 +576,41 @@ def test_the_mcp_tools_order_gpus(site, saved, make, monkeypatch, tmp_path):
     assert not failed and found["compute_type"] == "gpu"
 
 
+def test_over_mcp_an_order_of_gpus_names_its_length(site, saved, make, monkeypatch, tmp_path):
+    from test_vms_mcp import call
+
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    vm = {"backup_dir": str(tmp_path / "keys"), "passphrase_file": str(tmp_path / "pass.txt")}
+    rented = rented_vm(site)
+    for name, arguments in (
+        ("container_create", {"image": "pytorch", "gpu": "h200"}), ("container_create", {"image": "pytorch", "offer": "h200:8"}),
+        ("vm_create", {**vm, "gpu": "h200:8"}), ("vm_create", {**vm, "size": "h200:1"}), ("vm_start", {"id": rented}),
+    ):
+        failed, refused = call(name, arguments)
+        assert failed and refused["error"]["code"] == "gpu_length_required" and refused["error"]["exit_code"] == 2, name
+    assert not any(method != "GET" for method, _ in site.calls())
+    # Without GPUs a length stays the agent's choice.
+    failed, _found = call("container_create", {"image": "ubuntu-24.04"})
+    assert not failed
+
+
+def test_the_sites_refusal_of_a_keys_budget_is_its_sentence(site, saved):
+    text = "This key's budget of $50.00 doesn't cover 24 hours of this order ($758.40)."
+    site.answers.append(("POST", REVIEWS, Refusal(403, "key_budget_exceeded", text)))
+    outcome = order("pytorch", "--gpu", "h200:8")
+    assert outcome.exit_code == 4 and error(outcome)["message"] == text
+
+
+def test_the_ready_made_image_has_the_sites_short_name(site, saved):
+    saved.count = 1
+    site.offers["gpu_rental"]["images"][0]["alias"] = "trainer"
+    items = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"]
+    assert items[0]["images"]["ready_made"]["name"] == "trainer"
+    assert order("trainer", "--gpu", "h200").exit_code == 0
+    assert site.bodies(REVIEWS)[-1]["image_id"] == GPU_IMAGE_ID
+    assert "Choose trainer, ubuntu-24-04" in error(order("debian-13", "--gpu", "h200"))["message"]
+
+
 # --- the words ----------------------------------------------------------------------------------------------
 
 
@@ -574,6 +619,14 @@ def test_the_size_a_command_names():
     assert vms_gpus.asked(None, None, "--offer") is None is vms_gpus.asked(None, "bare-metal-tdx", "--offer")
     # A VM size without GPUs has an id with two colons.
     assert vms_gpus.asked(None, "a7926ccf-36c7-4008-ad4b-c832597d5a57:4:16384", "--size") is None
+
+
+def test_the_most_a_rental_can_cost_is_never_too_little():
+    assert vms_gpus.at_most(3.95, 86400) == 94.8 and vms_gpus.at_most(31.6, 86400) == 758.4
+    assert vms_gpus.at_most(3.95, 5400) == 5.93 and vms_gpus.at_most(None, 3600) is None
+    assert vms_gpus.cost_line(31.6, 86400).startswith("$31.60/hr for 24 hours: $758.40 at most.")
+    assert [vms_gpus.hours(value) for value in (3600, 5400, 86400, 3000, 3661)] == [
+        "1 hour", "1.5 hours", "24 hours", "50 minutes", "3661 seconds"]
 
 
 def test_the_lines_say_nothing_the_site_did_not():

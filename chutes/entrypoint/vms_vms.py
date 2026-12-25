@@ -156,12 +156,16 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
     """Start a stopped VM with GPUs for ``ttl`` (without it for as long as the site allows); None for
     any other VM, which starts through the website's broker."""
     seconds = ttl_seconds(ttl)
-    if with_gpus(profile, vm_id) is None:
+    current = with_gpus(profile, vm_id)
+    if current is None:
         if seconds is not None:
             vms_api.require(profile)
             read_vm(profile, vm_id)
             raise cli_contract.InputError("--ttl is for a VM with GPUs. Another one takes vms vm ttl ID DURATION.")
         return None
+    rental = current.get("rental") or vms_gpus.vm_rental({"rental": {}})
+    vms_gpus.check_seconds(seconds, rental)
+    _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds or rental["seconds"]["default"]))
     return vm_view(
         vms_api.request(
             profile, "POST", f"/vms/{uuid.UUID(vm_id)}/start", body={"ttl_seconds": seconds} if seconds else None,
@@ -303,13 +307,17 @@ def create_vm(
     if not isinstance(review, dict) or not review.get("review_id") or not review.get("vm_id"):
         raise ValueError("The website's VM review answer names no review or VM.")
     review_id, vm_id = review["review_id"], review["vm_id"]
+    if ordered is not None:
+        reviewed = vms_gpus._number(((review.get("rental") or {}).get("price") or {}).get("hourly"))
+        size = {**size, "hourly_usd": reviewed if reviewed is not None else size["hourly_usd"]}
     _echo(f"Reviewed VM {vm_id} ({review.get('name')}), "
           + (f"{vms_gpus.gpus_text(size['gpu'])}, " if ordered is not None else "")
           + f"{size['vcpus']} vCPU, {size['memory_mib'] // 1024} GiB, {size['where']}"
           + (f", {vms_gpus.hourly_text(size['hourly_usd'])}" if ordered is not None
              else f", about ${size['hourly_usd']:.3f}/hr" if isinstance(size.get("hourly_usd"), float) else ""))
     if ordered is not None:
-        for line in vms_gpus.review_lines(review.get("rental"), (options or {}).get("ttl_seconds")):
+        length = (options or {}).get("ttl_seconds") or size["seconds"]["default"]
+        for line in (*vms_gpus.review_lines(review.get("rental"), length), vms_gpus.cost_line(size["hourly_usd"], length)):
             _echo(line)
     trust, existed = owner_trust.ensure_saved(profile, review_id)
     saved = owner_trust.saved_result(trust, existed)
@@ -347,8 +355,9 @@ def create_vm(
     }
     if ordered is not None:
         result["gpu"], result["rental"] = size["gpu"], current.get("rental")
-        result["ttl_seconds"] = result["ttl_seconds"] or size["seconds"]["default"]
+        result["ttl_seconds"] = length
         result["price"].update(
+            at_most_usd=vms_gpus.at_most(size["hourly_usd"], length),
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
             disk_day_usd=vms_gpus._number((review.get("rental") or {}).get("disk_day")),
         )

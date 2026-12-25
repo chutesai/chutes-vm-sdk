@@ -9,6 +9,7 @@ why not are the site's own, and so are its sentences."""
 
 from __future__ import annotations
 
+import math
 import re
 from typing import Optional
 
@@ -16,7 +17,7 @@ from chutes import cli_contract
 from chutes.entrypoint.website_auth import _inert
 
 HOUR = 3600
-# The name of the site's ready-made GPU image, as IMAGE of `vms run --gpu`.
+# The ready-made GPU image, as IMAGE of `vms run --gpu`, where the site gives it no short name (`alias`).
 READY_IMAGE = "pytorch"
 # A plain container on GPUs is checked against Chutes' published reference: its review names this
 # mode, and there is no trust file to save.
@@ -59,6 +60,11 @@ def _text(value) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def _lengths(limits: dict) -> dict:
+    """How long a rental may last, and lasts when no length is named, in seconds."""
+    return {name: _whole(limits.get(f"{name}_seconds")) for name in ("min", "max", "default")}
+
+
 def gpus_text(gpu) -> str:
     """``1 × NVIDIA H200``."""
     gpu = _dict(gpu)
@@ -95,7 +101,7 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, l
         "per_gpu_hourly_usd": _number(price.get("per_gpu_hour")),
         "full_day_usd": _number(price.get("full_day")),
         "balance_needed_usd": _number(size.get("balance_needed")),
-        "seconds": {name: _whole(limits.get(f"{name}_seconds")) for name in ("min", "max", "default")},
+        "seconds": _lengths(limits),
         "start_seconds": _whole(size.get("start_seconds")),
         "disk_gb": {name: _whole(_dict(size.get("disk_gb")).get(name)) for name in ("min", "max", "default")}
         if isinstance(size.get("disk_gb"), dict)
@@ -128,7 +134,7 @@ def container_offers(catalog) -> tuple:
             cache_gib=_whole(machine.get("cache_gib")),
             account_gpus=_whole(limits.get("account_gpus")),
             images={
-                "ready_made": {"name": READY_IMAGE, "id": ready.get("id"), "title": ready.get("title")} if ready else None,
+                "ready_made": {"name": _text(ready.get("alias")) or READY_IMAGE, "id": ready.get("id"), "title": ready.get("title")} if ready else None,
                 "os": [name for name in block.get("os_templates") or () if isinstance(name, str)],
             },
             reason=None if item["available"] else _reason(item, block.get("reason")),
@@ -194,7 +200,7 @@ def terms(items) -> list:
             )
     images = next((item["images"] for item in items if item.get("images")), None)
     if images:
-        names = ([f"{READY_IMAGE} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
+        names = ([f"{_inert(images['ready_made']['name'])} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
                  if images["ready_made"] else []) + [_inert(name) for name in images["os"]]
         if names:
             lines.append(f"Images for a container on GPUs: {', '.join(names)}, or your own.")
@@ -202,7 +208,10 @@ def terms(items) -> list:
 
 
 def hours(seconds: int) -> str:
-    return f"{seconds // HOUR} hour{'' if seconds == HOUR else 's'}" if seconds % HOUR == 0 else f"{seconds} seconds"
+    """``3 hours``, ``1.5 hours``, ``50 minutes``."""
+    if seconds >= HOUR and seconds % (HOUR // 4) == 0:
+        return f"{seconds / HOUR:g} hour{'' if seconds == HOUR else 's'}"
+    return f"{seconds // 60} minutes" if seconds % 60 == 0 else f"{seconds} seconds"
 
 
 # --- the choice ------------------------------------------------------------------------------------
@@ -248,16 +257,41 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
 
 
 def check_seconds(seconds: Optional[int], item: dict) -> None:
-    """``--ttl`` within the rental's limits, before anything is made (the site refuses it only at the
-    launch)."""
+    """``--ttl`` within the limits of ``item`` (a size, or a VM's rental), before anything is made (the
+    site refuses it only at the launch)."""
     low, high = item["seconds"]["min"] or HOUR, item["seconds"]["max"] or 24 * HOUR
     if seconds is not None and not low <= seconds <= high:
         raise cli_contract.CliError(
             "gpu_rental_too_long",
             f"These GPUs are rented for {low // HOUR} to {high // HOUR} hours, counted from when they are running: "
-            f"--ttl takes {low // HOUR}h to {high // HOUR}h with --gpu.",
+            f"--ttl takes {low // HOUR}h to {high // HOUR}h with GPUs.",
             exit_code=cli_contract.EXIT_USAGE,
         )
+
+
+def at_most(hourly: Optional[float], seconds: Optional[int]) -> Optional[float]:
+    """The most a rental of this length can cost, in dollars, rounded up to the cent."""
+    if hourly is None or not seconds:
+        return None
+    return math.ceil(round(hourly * seconds / HOUR * 100, 6)) / 100
+
+
+def cost_line(hourly: Optional[float], seconds: Optional[int]) -> str:
+    """Before an order is sent: its price, its length and the most it can cost."""
+    most = at_most(hourly, seconds)
+    if most is None:
+        return f"{hourly_text(hourly)}."
+    return f"{hourly_text(hourly)} for {hours(seconds)}: ${most:,.2f} at most. If you stop it earlier, you pay until then."
+
+
+def length_required() -> cli_contract.CliError:
+    """An agent's order of GPUs names its length: without one the site runs them for a whole day."""
+    return cli_contract.CliError(
+        "gpu_length_required",
+        "Name how long the GPUs are needed: ttl, 1h to 24h. Nothing was ordered.",
+        exit_code=cli_contract.EXIT_USAGE,
+        hint="Tell the user the price for that time first (offers with kind gpu: hourly_usd times the hours).",
+    )
 
 
 def choose_disk(value: Optional[int], item: dict, flag: str) -> int:
@@ -306,6 +340,7 @@ def vm_rental(raw: dict) -> Optional[dict]:
     run = rental.get("run")
     return {
         "hourly_usd": _number(_dict(rental.get("price")).get("hourly")),
+        "seconds": _lengths(_dict(rental.get("limits"))),
         "balance_needed_usd": _number(rental.get("balance_needed")),
         "disk": rental.get("disk") if isinstance(rental.get("disk"), dict) else None,
         "run": {name: run.get(name) for name in RUN_KEYS} if isinstance(run, dict) else None,
@@ -354,7 +389,7 @@ def container_lines(resource: dict) -> list:
 
 def review_lines(rental, seconds: Optional[int]) -> list:
     """What the owner of a VM with GPUs has to know before its launch, a sentence each, from the
-    review's ``rental``."""
+    review's ``rental``; ``seconds``: how long it runs."""
     rental = _dict(rental)
     keep, day = _whole(rental.get("disk_keep_hours")), _number(rental.get("disk_day"))
     cost = f" and costs ${day:.2f} a day" if day is not None else ""

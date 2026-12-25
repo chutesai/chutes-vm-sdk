@@ -120,9 +120,10 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 
 `offers` with `kind: "gpu"` lists the GPU sizes, their price per hour and whether they are free.
 `container_create` and `vm_create` take one with `gpu: "h200"` or `gpu: "h200:8"`, and only then: no
-tool chooses GPUs by itself. The server's instructions tell the agent to take them only when you asked
-for GPUs and to name the price first. A key's budget (`vms auth login --budget 50`) refuses an order
-whose first hour doesn't fit it; what runs goes on until its `ttl`, so have the agent pass one.
+tool chooses GPUs by itself. `ttl` is required with them, also for `vm_start` of a VM with GPUs: without
+it nothing is ordered (`gpu_length_required`). The server's instructions tell the agent to take GPUs only
+when you asked for them, and to tell you first what the time costs. A key's budget (`vms auth login
+--budget 50`) refuses an order whose whole time doesn't fit it.
 [agents.md](agents.md#gpus-by-the-hour) describes the time, the charge and what is erased when.
 
 ### Commands, logs and files in a container

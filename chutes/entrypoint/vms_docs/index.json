@@ -10,14 +10,14 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "95d1221fa5291095ae890e92f5016bdc473b8174d425bf0573149ddb1823e5fb"
+      "sha256": "0ffcce3d7b245499aad8fe9862257274863377b3fba6bc8a98700e4f4b99a943"
     },
     {
       "id": "mcp",
       "title": "MCP server, skill and offline docs",
       "file": "mcp.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/mcp.md",
-      "sha256": "f968ebe4f409ee4a8ee577417aff79b7fd8385d26b6b3be81aa4a21f6f99519f"
+      "sha256": "1c405bdd21a40bdea91ba5192644c2b58f2511a26ba7ed472e978ed065578e4f"
     },
     {
       "id": "skill",

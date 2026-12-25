@@ -165,6 +165,7 @@ This client adds:
 | `gpu_machine_taken`, `gpu_size_unavailable` | 9 | No GPUs of this size are free, or the site offers none; the message says until about when |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
+| `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
 | `gpu_availability_unknown` | 12 | The site can't tell right now whether GPUs are free |
 | `http_<status>` | by status | A website refusal without a code |
 | `internal_error` | 1 | An unexpected failure in this client |
@@ -285,7 +286,8 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
   `--volume` and the like are refused with it.
 - **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
   the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
-  command exits 7.
+  command exits 7. Before it orders, the command says the most the chosen time can cost, on standard
+  error; the result names it too (`price.at_most_usd`).
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
@@ -312,7 +314,7 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.
 - **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and 70 with eight
   (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
-- **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `full_day_usd`) and `rental`: a
+- **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
   `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`) and
   `disk`.

@@ -441,7 +441,7 @@ def gpu_source(catalog, item: dict, value: str) -> Optional[dict]:
     """What IMAGE names with ``--gpu`` besides an image of one's own: the site's ready-made image
     (``pytorch``) or an operating system it offers on GPUs; None for anything else."""
     images = item["images"]
-    if value.strip().lower() == vms_gpus.READY_IMAGE:
+    if value.strip().lower() == (images["ready_made"] or {"name": vms_gpus.READY_IMAGE})["name"]:
         if images["ready_made"] is None or canonical(images["ready_made"]["id"]) is None:
             raise cli_contract.CliError(
                 "os_template_not_ready", "The site offers no ready-made image for GPUs now. Name your own image.",
@@ -452,7 +452,7 @@ def gpu_source(catalog, item: dict, value: str) -> Optional[dict]:
     if template is None:
         return None
     if template.get("id") not in images["os"]:
-        names = [name for name in (vms_gpus.READY_IMAGE if images["ready_made"] else None, *images["os"]) if name]
+        names = [*([images["ready_made"]["name"]] if images["ready_made"] else []), *images["os"]]
         raise cli_contract.CliError(
             "os_template_not_ready",
             f"{_inert(template.get('name'))} is not offered on GPUs now. Choose "
@@ -1038,6 +1038,8 @@ def create_container(
         # The site's own words on a rental: when it is charged, when it ends and what is erased then.
         for warning in review.get("warnings") or ():
             _echo(warning)
+        length = (options or {}).get("ttl_seconds") or size["seconds"]["default"]
+        _echo(vms_gpus.cost_line(hourly, length))
     # A volume with a Chutes-managed key opens only for the images (and SSH keys) its approval
     # names: --volume with this image is the owner's choice of both, so the save signs that
     # approval (the reviewed digest and this client's key) before the launch, as `trust save --yes`.
@@ -1106,8 +1108,11 @@ def create_container(
     if size is not None:
         launched = launch.get("deployment") if isinstance(launch, dict) else None
         result.update(gpu=size["gpu"], rental=vms_gpus.container_rental(launched if isinstance(launched, dict) else {}))
-        result["ttl_seconds"] = result["ttl_seconds"] or size["seconds"]["default"]
-        result["price"].update(per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"])
+        result["ttl_seconds"] = length
+        result["price"].update(
+            per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
+            at_most_usd=vms_gpus.at_most(hourly, length),
+        )
     if easy is not None:
         result["easy_connect"] = {"ssh_key_id": easy["id"], "ssh_key_name": easy["name"],
                                   "host": f"{job_id}.ssh.chutes.ai"}

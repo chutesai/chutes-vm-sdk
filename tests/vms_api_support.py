@@ -62,9 +62,9 @@ def btauth_payload(method, target, body, nonce, hotkey, receiver):
 GCP_TERMINAL = {"retired", "cancelled", "refused"}
 
 
-def _operations():
+def _operations(document=OPENAPI):
     table = []
-    for path, item in OPENAPI["paths"].items():
+    for path, item in document["paths"].items():
         pattern = re.compile("^" + re.sub(r"\{[^/]+\}", r"([^/]+)", path) + "$")
         names = re.findall(r"\{([^/]+)\}", path)
         for method, operation in item.items():
@@ -231,6 +231,91 @@ def pricing():
     }
 
 
+GPU_IMAGE_ID = "00000000-0000-4000-8000-0000000000b1"
+GPU_STAGE = "5e000000-0000-4000-8000-0000000000a%d"
+FREE = {1: {"state": "free", "available": True, "free": 3, "until": None, "text": "3 GPUs free now."},
+        8: {"state": "free", "available": True, "free": None, "until": None, "text": "Free now."}}
+GPU_LIMITS = {"min_seconds": 3600, "max_seconds": 86400, "default_seconds": 86400, "start_seconds": 1500,
+              "start_max_seconds": 12600, "start_limit_seconds": 18000, "early_end_wait_seconds": 3600}
+START_SECONDS = {1: 300, 8: 1500}
+
+
+def gpu_price(count):
+    return {"currency": "USD", "hourly": round(3.95 * count, 2), "per_gpu_hour": 3.95,
+            "full_day": round(94.8 * count, 2), "label": f"${3.95 * count:.2f}/hr"}
+
+
+def gpu_model(count):
+    return {"count": count, "model": "NVIDIA H200", "vram_gb": 141}
+
+
+def gpu_rental():
+    """The catalog's sizes with GPUs for a container (``/offers``: ``gpu_rental``), in the site's shape."""
+    machines = {1: {"vcpus": 12, "memory_gib": 200, "cache_gib": 192}, 8: {"vcpus": 116, "memory_gib": 1684, "cache_gib": 1536}}
+    return {
+        "id": "gpu_h200", "label": "NVIDIA H200", "available": True, "reason": None, "images_partial": False,
+        "images": [{"id": GPU_IMAGE_ID, "name": "ready", "tag": "1", "status": "built and pushed", "compute_type": "gpu",
+                    "public": True, "ready_made": True, "title": "Ubuntu with PyTorch and CUDA"}],
+        "os_templates": ["ubuntu-24-04"], "supports": {"container": True, "vm": False, "root": True},
+        "limits": {**GPU_LIMITS, "account_gpus": 8},
+        "sizes": [
+            {"id": "gpu_h200", "gpu_count": count, "whole_machine": count == 8, "label": f"{count}x NVIDIA H200",
+             "tee_type": "tdx", "provider": "bare-metal", "gpu": gpu_model(count), "price": gpu_price(count),
+             "start_seconds": START_SECONDS[count], "machine": machines[count],
+             "disk_gb": {"min": 10, "max": 100 if count == 1 else 400, "default": 100 if count == 1 else 400},
+             "balance_needed": round(3.95 * count + 5, 2), "availability": dict(FREE[count])}
+            for count in (1, 8)
+        ],
+    }
+
+
+def owner_vm_gpu():
+    """The catalog's sizes with GPUs for an owner VM (``owner_vm.gpu``), in the site's shape."""
+    shapes = {1: (14, 229376), 8: (120, 1835008)}
+    return {
+        "destination": "gpu_h200", "label": "NVIDIA H200", "account_gpus": 8, "limits": dict(GPU_LIMITS),
+        "format_seconds_per_gb": 1, "disk_day_per_100_gb": 0.08,
+        "sizes": [
+            {"id": f"{GPU_STAGE % count}:{shapes[count][0]}:{shapes[count][1]}", "artifact_id": GPU_STAGE % count,
+             "family": None, "tee_type": "tdx", "vcpus": shapes[count][0], "memory_mib": shapes[count][1],
+             "release": "s0-2604.1", "os": "ubuntu-26.04", "available": True, "reason": None, "data_volumes": False,
+             "gpu": {"identifier": "h200", "count": count}, "model": gpu_model(count), "price": gpu_price(count),
+             "balance_needed": round(3.95 * count + 5, 2), "availability": dict(FREE[count]),
+             "start_seconds": START_SECONDS[count], "disk_gb": {"min": 20, "max": 600, "default": 100},
+             "disk_keep_hours": 24}
+            for count in (1, 8)
+        ],
+    }
+
+
+def container_rental(count, seconds, *, running=False, **changes):
+    """A container's ``rental`` facts, in the site's shape."""
+    return {
+        "launched_at": "2026-12-25T13:46:40Z", "running_at": "2026-12-25T13:50:00Z" if running else None, "seconds": seconds,
+        "ends_at": "2026-12-25T16:50:00Z", "ends_at_estimated": not running,
+        "latest_end": "2026-12-26T13:50:00Z" if running else None, "start_seconds": START_SECONDS[count],
+        "start_max_seconds": 12600, "early_end_wait_seconds": 3600, "ready_image": True, "machine_unreachable": False,
+        "low_balance": False, "hourly": gpu_price(count)["hourly"], "per_gpu_hour": 3.95, "end_reason": None,
+        "message": None, **changes,
+    }
+
+
+def vm_rental(count, disk_gb, phase, *, erased_at=None, **run):
+    """A VM's ``rental``, in the site's shape: its next start's price, its disk and its last run."""
+    return {
+        "gpu": gpu_model(count), "price": gpu_price(count), "limits": dict(GPU_LIMITS),
+        "balance_needed": round(3.95 * count + 5, 2),
+        "disk": {"size_gb": disk_gb, "keep_hours": 24, "erased_at": erased_at, "day": 0.1},
+        "run": {
+            "phase": phase, "launched_at": "2026-12-25T13:46:41Z", "charged_from": None, "charged_now": False,
+            "ended_at": None, "seconds": 7200, "ends_at": "2026-12-25T16:13:21Z", "ends_at_estimated": True,
+            "latest_end": None, "wait_until": "2026-12-25T14:46:41Z", "free_until": None, "new_disk": True,
+            "start_seconds": START_SECONDS[count], "format_seconds": disk_gb, "hourly": gpu_price(count)["hourly"],
+            "per_gpu_hour": 3.95, "low_balance": False, "end_reason": None, "message": None, **run,
+        },
+    }
+
+
 def _options(body):
     """A launch's ``ttl_seconds`` and ``labels`` as the resource views carry them."""
     body = body or {}
@@ -274,6 +359,31 @@ def with_launch_options(document):
     return document
 
 
+def with_gpus(document):
+    """The document of a site that offers GPUs: ``gpu_count`` on both reviews, ``compute_type`` on an
+    import, how long a VM's Start lasts, and a TTL that can be moved."""
+    document = with_launch_options(document)
+    schemas = document["components"]["schemas"]
+    schemas["Configuration"]["properties"]["gpu_count"] = {"anyOf": [{"type": "integer", "enum": [1, 8]}, {"type": "null"}]}
+    schemas["Configuration"]["properties"]["destination"] = {
+        "anyOf": [{"type": "string", "enum": ["gpu_tdx", "gpu_h200"]}, {"type": "null"}]}
+    schemas["ReviewInput"]["properties"]["gpu_count"] = {"anyOf": [{"type": "integer", "enum": [1, 8]}, {"type": "null"}]}
+    schemas["ImageImport"]["properties"]["compute_type"] = {"type": "string", "enum": ["cpu", "gpu"], "default": "cpu"}
+    seconds = {"anyOf": [{"type": "integer"}, {"type": "null"}]}
+    schemas["StartOptions"] = {"type": "object", "additionalProperties": False, "properties": {"ttl_seconds": seconds}}
+    schemas["TtlInput"] = {"type": "object", "additionalProperties": False, "required": ["ttl_seconds"],
+                           "properties": {"ttl_seconds": {"type": "integer"}}}
+    paths = document["paths"]
+    paths["/api/v1/vms/{vm_id}/{action}"]["post"]["requestBody"] = {
+        "content": {"application/json": {"schema": {"anyOf": [{"$ref": "#/components/schemas/StartOptions"}, {"type": "null"}]}}}}
+    for path, name in (("/api/v1/containers/{resource_id}/ttl", "container"), ("/api/v1/vms/{resource_id}/ttl", "vm"),
+                       ("/api/v1/traditional-cloud/containers/{resource_id}/ttl", "traditional_cloud")):
+        paths[path] = {"put": {
+            "operationId": f"{name}_ttl_set_api_v1_{name}", "x-scope": "compute", "security": [{"apiKey": []}],
+            "requestBody": {"required": True, "content": {"application/json": {"schema": {"$ref": "#/components/schemas/TtlInput"}}}}}}
+    return document
+
+
 class ApiV1:
     """The vms API's state and handlers. ``answers`` is a queue of ``(method, path_template,
     Refusal)`` answered before the handler (``path_template`` as the document names it, or None
@@ -309,6 +419,16 @@ class ApiV1:
         self.revoked = set()
         self.broker = None  # (method, path, body, headers) -> Response for /connect, /trust..., /cli/...
         self.balance = 19.13
+        self.operations = OPERATIONS
+        # A plain container on GPUs; an encrypted image's review names a trust file's mode.
+        self.gpu_trust_mode = "catalog-manifest"
+
+    def offer_gpus(self):
+        """This account may order GPUs: the catalog lists them and the document takes them."""
+        self.document = with_gpus(self.document)
+        self.operations = _operations(self.document)
+        self.offers["gpu_rental"], self.offers["owner_vm"]["gpu"] = gpu_rental(), owner_vm_gpu()
+        return self
 
     # -- transport ---------------------------------------------------------------------------
 
@@ -377,7 +497,7 @@ class ApiV1:
                                   "balance": "https://api.chutes.ai/gamma/balance"})
         found = [
             (template, pattern.match(path), names, operation)
-            for verb, template, pattern, names, operation in OPERATIONS
+            for verb, template, pattern, names, operation in self.operations
             if verb == method and pattern.match(path)
         ]
         assert found, f"{method} {path} is not an operation of the vms API"
@@ -534,6 +654,15 @@ class ApiV1:
             if body.get("accepted_policy_sha256") != offer["policy_sha256"]:
                 raise Refusal(409, "gcp_policy_changed", "The offer's policy changed.")
             answer["placement"] = {"provider": "gcp", "offer": copy.deepcopy(offer), "custody_check": None}
+        elif body.get("gpu_count") is not None:
+            count = body["gpu_count"]
+            assert body["destination"] == "gpu_h200" and body["tee_type"] == "tdx" and body["provider"] == "automatic"
+            answer.update(
+                pricing={"currency": "USD", "amount": gpu_price(count)["hourly"], "label": gpu_price(count)["label"]},
+                trust={"mode": self.gpu_trust_mode},
+                rental={**GPU_LIMITS, "balance_needed": round(3.95 * count + 5, 2)},
+                warnings=["The rental ends by itself after the time you choose."],
+            )
         else:
             if body.get("tee_type") == "automatic" and len(self.offers["pool"]["tee_types"]) > 1:
                 raise Refusal(422, "pool_tee_ambiguous", "More than one bare-metal pool is offered. Choose one by "
@@ -560,6 +689,10 @@ class ApiV1:
             return 200, {"operation_id": review_id, "state": "pending", "deployment": None, "message": None}
         tee = review["body"]["tee_type"] if review["body"]["tee_type"] != "automatic" else "tdx"
         container = {**bm_container(job_id, name, tee=tee), **options}
+        count = review["body"].get("gpu_count")
+        if count is not None:
+            container.update(gpu=gpu_model(count), vcpus=None, memory_mib=None, phase_label="Getting a GPU",
+                             rental=container_rental(count, (body or {}).get("ttl_seconds") or 86400))
         self.containers[job_id] = container
         return 200, {"operation_id": review_id, "state": "completed", "deployment": copy.deepcopy(container),
                      "message": None}
@@ -574,6 +707,8 @@ class ApiV1:
                 item["job"]["server_id"] = "gcp-1"
             else:
                 item["server_id"] = "chute-1"
+                if item.get("rental"):
+                    item["rental"] = container_rental(item["gpu"]["count"], item["rental"]["seconds"], running=True)
         return item
 
     def op_containers(self, args, params, body, headers):
@@ -597,6 +732,23 @@ class ApiV1:
             raise Refusal(409, "conflict", "This action is not available in the current workload state.")
         item.update(state="deleted", desired_state="stopped", actions=[])
         return 200, {"operation_id": key, "state": "completed", "deployment": copy.deepcopy(item), "message": None}
+
+    def _moved(self, table, args, body):
+        if args["resource_id"] not in table:
+            raise Refusal(404, "not_found", "This resource was not found.")
+        timer = {"seconds": body["ttl_seconds"], "set_at": "2026-12-25T14:00:00Z", "expires_at": "2026-12-25T15:00:00Z",
+                 "phase": "scheduled", "error": None}
+        table[args["resource_id"]]["ttl"] = timer
+        return 200, {"kind": "ttl", "resource": "container", "id": args["resource_id"], "ttl": dict(timer)}
+
+    def op_container_ttl_set(self, args, params, body, headers):
+        return self._moved(self.containers, args, body)
+
+    def op_traditional_cloud_ttl_set(self, args, params, body, headers):
+        return self._moved(self.gcp, args, body)
+
+    def op_vm_ttl_set(self, args, params, body, headers):
+        return self._moved(self.vms, args, body)
 
     def op_gcp_containers(self, args, params, body, headers):
         return 200, {"items": [copy.deepcopy(item) for item in self.gcp.values() if _labelled(item, params)]}
@@ -703,6 +855,12 @@ class ApiV1:
                   "backend": body["backend"], "tee_type": body["tee_type"], "release": body["release"],
                   "vcpus": body["vcpus"], "memory_mib": body["memory_mib"], "os_volume_gb": body["os_volume_gb"],
                   "source": body["source"], "trust": {"mode": "owner-vm", "saved": False}}
+        if body.get("gpu_count") is not None:
+            count = body["gpu_count"]
+            answer["gpu"] = {"identifier": "h200", "count": count}
+            answer["rental"] = {"gpu": gpu_model(count), "price": gpu_price(count), "limits": dict(GPU_LIMITS),
+                                "balance_needed": round(3.95 * count + 5, 2), "start_seconds": START_SECONDS[count],
+                                "format_seconds": body["os_volume_gb"], "disk_day": 0.1, "disk_keep_hours": 24}
         self.vm_reviews[review_id] = answer
         return 200, answer
 
@@ -712,6 +870,8 @@ class ApiV1:
               "tee_type": review["tee_type"], "vcpus": review["vcpus"], "memory_mib": review["memory_mib"],
               "os_volume_gb": review["os_volume_gb"], "release": review["release"], "state": "creating",
               "actions": ["stop"], **_options(body)}
+        if review.get("gpu"):
+            vm.update(gpu=dict(review["gpu"]), rental=vm_rental(review["gpu"]["count"], review["os_volume_gb"], "waiting_for_gpu"))
         self.vms[review["vm_id"]] = vm
         return 200, {"vm": copy.deepcopy(vm)}
 
@@ -725,6 +885,14 @@ class ApiV1:
             raise Refusal(404, "not_found", "This VM was not found.")
         if vm["state"] == "creating":
             vm["state"] = "waiting_for_unlock"
+        return 200, copy.deepcopy(vm)
+
+    def op_vm_action(self, args, params, body, headers):
+        vm = self.vms.get(args["vm_id"])
+        if vm is None:
+            raise Refusal(404, "not_found", "This VM was not found.")
+        assert args["action"] == "start", "the program stops and deletes through its broker"
+        vm.update(state="starting", rental=vm_rental(vm["gpu"]["count"], vm["os_volume_gb"], "waiting_for_gpu", new_disk=False))
         return 200, copy.deepcopy(vm)
 
     # -- keys and device login --------------------------------------------------------------------

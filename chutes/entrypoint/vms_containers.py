@@ -5,7 +5,9 @@
 (the signed base-image references and the launch record, checked against the keys built into this
 client), launches, waits until the container runs and verifies it once (``vms_verify``). It never
 asks: it accepts the reviewed price and base-image policy and names both in its result;
-``--policy-sha256`` pins a Traditional Cloud offer's policy.
+``--policy-sha256`` pins a Traditional Cloud offer's policy. With ``--gpu`` it runs on GPUs by the
+hour (``vms_gpus``): such a container has no trust file, unless its image is encrypted or it serves an
+endpoint, and is verified against the reference Chutes publishes for the machine.
 
 ``ps``, ``get``, ``wait``, ``stop``, ``start``, ``rm`` and ``verify`` manage what it made. A
 container is a bare-metal pool job (runtime ``job``; its id is its job id) or a Traditional Cloud
@@ -26,7 +28,7 @@ import requests
 import typer
 
 from chutes import cli_contract, vms_api
-from chutes.entrypoint import vms_account
+from chutes.entrypoint import vms_account, vms_gpus
 from chutes.entrypoint.container_unlock import container_app
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
 
@@ -47,6 +49,7 @@ _sleep = time.sleep
 _monotonic = time.monotonic
 
 TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m)."
+CREATE_TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m, with eight 70m)."
 IDEMPOTENCY_HELP = (
     "Send the same key to retry safely: a replay returns the first result (default: a new key, "
     "printed in the result and in a failure's details). Also CHUTES_VMS_IDEMPOTENCY_KEY."
@@ -75,8 +78,10 @@ LABEL_KEY = re.compile(r"[a-z0-9](?:[a-z0-9._-]{0,61}[a-z0-9])?")
 LABEL_VALUE = re.compile(r"[A-Za-z0-9._:/@+-]{0,128}")
 TTL_HELP = (
     "End it after this long: 60s to 90d, e.g. 90m, 2h, 7d (the server enforces it): a container is "
-    "stopped and its machine deleted (vms rm also removes its record), a VM is stopped and deleted."
+    "stopped and its machine deleted (vms rm also removes its record), a VM is stopped and deleted. With GPUs "
+    "1h to 24h from when they run, 24h without it, and a VM is only stopped."
 )
+TTL_ARGUMENT_HELP = "From now: 60s to 90d, e.g. 90m, 2h, 7d; with GPUs up to 24h after they started running."
 LABEL_HELP = "A label k=v on what this makes (repeat, at most 16)."
 
 
@@ -140,6 +145,16 @@ def launch_body(profile: str, kind: str, ttl, labels) -> Optional[dict]:
         vms_api.require_feature(profile, f"{kind}_labels", "--label")
         body["labels"] = labels
     return body or None
+
+
+def change_ttl(profile: str, path: str, length: str) -> dict:
+    """End the resource at ``path`` this long from now; its new timer (``expires_at``)."""
+    seconds = ttl_seconds(length)
+    answer = vms_api.request(profile, "PUT", path, body={"ttl_seconds": seconds})
+    timer = answer.get("ttl") if isinstance(answer, dict) else None
+    if not isinstance(timer, dict) or timer.get("expires_at") is None:
+        raise ValueError("The website's answer names no new end.")
+    return timer
 
 
 # --- reading containers ------------------------------------------------------------------------
@@ -256,6 +271,7 @@ def view(raw: dict, runtime: str) -> dict:
             "model": _text_or_none(gpu.get("model"), 128),
             "count": count if type(count) is int else None,
         }
+        result["rental"] = vms_gpus.container_rental(raw)
     easy = raw.get("easy_connect")
     if isinstance(easy, dict):
         result["easy_connect"] = {
@@ -346,7 +362,7 @@ def listed(profile: str, labels=None, *, ended: bool = False) -> tuple:
 def _failure(resource: dict, key: Optional[str] = None) -> cli_contract.CliError:
     code = resource.get("failure_code") or "deployment_failed"
     capacity = "capacity" in str(code)
-    message = resource.get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
+    message = resource.get("message") or (resource.get("rental") or {}).get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
     return cli_contract.CliError(
         str(code) if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(code)) else "deployment_failed",
         _inert(message),
@@ -385,10 +401,11 @@ def wait_for(
         if resource is not None:
             runtime = resource["runtime"]
             waits = (resource.get("waiting") or {}).get("text")
-            if (resource["phase"], waits) != last:
+            says = waits or ((resource.get("rental") or {}).get("step") if resource["phase"] == "starting" else None)
+            if (resource["phase"], says) != last:
                 _echo(f"Container {resource['id']}: {resource['phase']} ({resource['state']})"
-                      + (f", {waits}" if waits else ""))
-                last = (resource["phase"], waits)
+                      + (f", {says}" if says else ""))
+                last = (resource["phase"], says)
             current = resource["phase"]
             if want == "running":
                 if current == "running":
@@ -408,7 +425,9 @@ def wait_for(
                 + (f" (it is {resource['phase']})" if resource else "")
                 + "; it still exists.",
                 exit_code=cli_contract.EXIT_TIMEOUT,
-                hint=cli_contract._CODE_HINTS["wait_timeout"],
+                hint=cli_contract._CODE_HINTS["wait_timeout"]
+                + (" Its start is free; ending it before it runs means an hour's wait before you can rent GPUs again."
+                   if want == "running" and (resource or {}).get("rental") else ""),
                 details={"resource": resource, **({"idempotency_key": key} if key else {})},
             )
         _sleep(delay)
@@ -416,6 +435,31 @@ def wait_for(
 
 
 # --- what to run --------------------------------------------------------------------------------
+
+
+def gpu_source(catalog, item: dict, value: str) -> Optional[dict]:
+    """What IMAGE names with ``--gpu`` besides an image of one's own: the site's ready-made image
+    (``pytorch``) or an operating system it offers on GPUs; None for anything else."""
+    images = item["images"]
+    if value.strip().lower() == vms_gpus.READY_IMAGE:
+        if images["ready_made"] is None or canonical(images["ready_made"]["id"]) is None:
+            raise cli_contract.CliError(
+                "os_template_not_ready", "The site offers no ready-made image for GPUs now. Name your own image.",
+                exit_code=cli_contract.EXIT_CAPACITY,
+            )
+        return {"image_id": canonical(images["ready_made"]["id"]), "reference": images["ready_made"]["title"]}
+    template = os_template(catalog, value)
+    if template is None:
+        return None
+    if template.get("id") not in images["os"]:
+        names = [name for name in (vms_gpus.READY_IMAGE if images["ready_made"] else None, *images["os"]) if name]
+        raise cli_contract.CliError(
+            "os_template_not_ready",
+            f"{_inert(template.get('name'))} is not offered on GPUs now. Choose "
+            + (f"{_inert(', '.join(names))}, or " if names else "") + "your own image.",
+            exit_code=cli_contract.EXIT_CAPACITY,
+        )
+    return {"os_template_id": template["id"], "reference": template.get("pinned_reference")}
 
 
 def os_template(catalog, value: str) -> Optional[dict]:
@@ -430,16 +474,23 @@ def os_template(catalog, value: str) -> Optional[dict]:
     return None
 
 
-def import_image(profile: str, reference: str, key: str, deadline: float) -> dict:
+def import_body(reference: str, gpu: bool) -> dict:
+    return {"reference": reference, **({"compute_type": "gpu"} if gpu else {})}
+
+
+def import_image(profile: str, reference: str, key: str, deadline: float, *, gpu: bool = False) -> dict:
     """The image ``reference`` imported for this account (an earlier import of the same reference
-    is reused), once it is ready: ``{"image_id", "import_id", "reference"}``."""
+    is reused), once it is ready: ``{"image_id", "import_id", "reference"}``. An import is for one
+    kind of machine: ``gpu``, for a container on GPUs."""
     current = vms_api.request(profile, "GET", "/images")
     for item in (current or {}).get("items") or ():
+        if isinstance(item, dict) and (item.get("compute_type") == "gpu") is not gpu:
+            continue
         if isinstance(item, dict) and item.get("reference") in (reference, _docker_reference(reference)) and item.get("image_id"):
             if item.get("state") not in IMPORT_FAILED:
                 return {"image_id": item["image_id"], "import_id": item.get("import_id"), "reference": item["reference"]}
     record = vms_api.request(
-        profile, "POST", "/images", body={"reference": reference},
+        profile, "POST", "/images", body=import_body(reference, gpu),
         idempotency=vms_api.derived_uuid(key, "import"),
     )
     import_id = (record or {}).get("import_id")
@@ -621,7 +672,13 @@ def configuration(source: dict, place: dict, *, name, vcpus, memory_gib, disk, c
         body["container_root"] = True
     if endpoint is not None:
         body["endpoint"] = endpoint
-    if place["where"] == "cloud":
+    if place.get("gpu") is not None:
+        # The size is its GPUs': the request needs vcpus and memory_mib, and the site ignores them.
+        body.update(
+            destination="gpu_" + place["gpu"]["gpu"]["identifier"], gpu_count=place["gpu"]["gpu"]["count"],
+            provider="automatic", tee_type=place["tee"], vcpus=1, memory_mib=1024,
+        )
+    elif place["where"] == "cloud":
         offer = place["offer"]
         body.update(
             provider="gcp",
@@ -652,7 +709,18 @@ def deployment_ids(owner: str, review_id: str, where: str) -> tuple:
 # --- create ---------------------------------------------------------------------------------------
 
 
-def _verify_running(profile: str, resource: dict, trust_path: str, deadline: float) -> dict:
+def verifiable(resource: dict) -> None:
+    """Refuse a container this computer has nothing to verify against: neither its trust file nor
+    GPUs (a container on GPUs is verified against Chutes' published reference)."""
+    if not resource.get("trust_file") and resource.get("gpu") is None:
+        raise cli_contract.CliError(
+            "trust_file_required",
+            f"No trust file for job {resource.get('job_id')} on this computer: it was saved where the container was made.",
+            exit_code=cli_contract.EXIT_USAGE,
+        )
+
+
+def _verify_running(profile: str, resource: dict, trust_path: Optional[str], deadline: float) -> dict:
     """The verification of a running container; a machine that is still starting (its evidence
     not served yet) is asked again until the deadline. A failed verification is never retried."""
     from chutes.entrypoint.vms_verify import verify_job
@@ -660,7 +728,10 @@ def _verify_running(profile: str, resource: dict, trust_path: str, deadline: flo
     delay = POLL_SECONDS
     while True:
         try:
-            return verify_job(job=resource["job_id"], profile=profile, trust_file=trust_path)
+            return verify_job(
+                job=resource["job_id"], profile=profile, trust_file=trust_path,
+                **({"server_id": resource.get("server_id")} if trust_path is None else {}),
+            )
         except cli_contract.CliExit as exc:
             error = exc.error
             # A starting machine's evidence refusal is a 409 with Retry-After, whatever code the
@@ -830,9 +901,9 @@ def create_container(
     tee=None,
     region=None,
     offer_id=None,
-    vcpus=2,
-    memory_gib=2.0,
-    disk=10,
+    vcpus=None,
+    memory_gib=None,
+    disk=None,
     command=None,
     ports=(),
     egress=False,
@@ -841,16 +912,23 @@ def create_container(
     endpoint=None,
     policy=None,
     wait=True,
-    timeout=DEFAULT_TIMEOUT,
+    timeout=None,
     key=None,
     ttl=None,
     labels=None,
     easy_connect=None,
     volume_phrase=(None, None),
+    gpu=None,
 ) -> dict:
     from chutes.entrypoint import owner_trust
 
-    deadline = _monotonic() + timeout
+    deadline = _monotonic() + (timeout or DEFAULT_TIMEOUT)
+    repeat = vms_api.may_repeat(key)
+    wanted = vms_gpus.asked(gpu, offer_id, "--offer")
+    if wanted is not None:
+        _only_with_gpus(where=where, tee=tee, region=region, vcpus=vcpus, memory=memory_gib, volume=volume, policy=policy)
+        where = "bare-metal"
+    vcpus, memory_gib = vcpus or 2, memory_gib or 2.0
     credential = vms_api.require(profile)
     options = launch_body(profile, "container", ttl, labels)
     owner, _username = vms_api.owner_of(credential)
@@ -861,6 +939,15 @@ def create_container(
     if name is not None and not NAME.fullmatch(name):
         raise cli_contract.InputError("--name is 1-47 lowercase letters, digits and hyphens, starting with a letter.")
     catalog = vms_api.request(profile, "GET", "/offers")
+    size = None
+    if wanted is not None:
+        # The site refuses these at the review and the launch: said before an image is imported.
+        size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", repeat=repeat)
+        vms_gpus.check_seconds(ttl_seconds(ttl), size)
+        disk = vms_gpus.choose_disk(disk, size, "--disk")
+        if timeout is None:
+            deadline += vms_gpus.wait_seconds(size) - DEFAULT_TIMEOUT
+    disk = disk or 10
     pricing = vms_api.request(profile, "GET", "/pricing")
     cloud = vms_api.request(profile, "GET", "/offers/traditional-cloud") if where != "bare-metal" else None
     volume_choice = _volume(volume)
@@ -879,12 +966,17 @@ def create_container(
     if owner_volume is None and any(item is not None for item in volume_phrase):
         raise cli_contract.InputError("--volume-phrase-file and --volume-phrase-fd are for a --volume whose key you hold.")
     easy = easy_connect_key(profile, easy_connect) if easy_connect is not None else None
-    place = placement(
+    place = {"where": "bare-metal", "tee": size["tee"], "gpu": size} if size is not None else placement(
         catalog, cloud, pricing, where=where, tee=tee, region=region, offer_id=offer_id,
         policy=policy, volume=volume_choice is not None,
     )
     template = os_template(catalog, source_text)
-    if template is not None:
+    ready = gpu_source(catalog, size, source_text) if size is not None else None
+    if ready is not None:
+        if command and ready.get("os_template_id"):
+            raise cli_contract.InputError("An operating system runs its own command: --command is for your own image.")
+        source = ready
+    elif template is not None:
         destination = "gcp" if place["where"] == "cloud" else "bare_metal"
         ready = ((template.get("destinations") or {}).get(destination) or {}).get("ready")
         if not template.get("available") or not ready:
@@ -899,7 +991,7 @@ def create_container(
     elif canonical(source_text) is not None:
         source = {"image_id": canonical(source_text), "reference": None}
     else:
-        imported = import_image(profile, source_text, key, deadline)
+        imported = import_image(profile, source_text, key, deadline, **({"gpu": True} if size is not None else {}))
         source = {"image_id": imported["image_id"], "reference": imported["reference"]}
     body = configuration(
         source, place,
@@ -920,7 +1012,9 @@ def create_container(
     deployment_id, job_id = deployment_ids(owner, review_id, place["where"])
     reviewed = review.get("configuration") if isinstance(review.get("configuration"), dict) else {}
     offer = ((review.get("placement") or {}).get("offer") or {}) if place["where"] == "cloud" else {}
-    if place["where"] == "cloud":
+    if size is not None:
+        hourly = vms_gpus._number((review.get("pricing") or {}).get("amount")) or size["hourly_usd"]
+    elif place["where"] == "cloud":
         hourly = vms_account.cloud_hourly(pricing, place["offer"])
     else:
         # A pool chosen at launch: the dearer of the TEEs it may land on, never less.
@@ -933,14 +1027,26 @@ def create_container(
         ]
         prices = [price for price in prices if price is not None]
         hourly = max(prices) if prices else None
-    _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on "
-          f"{'Traditional Cloud ' + str(offer.get('machine_type')) if offer else 'bare metal'}"
-          + (f", about ${hourly:.3f}/hr" if isinstance(hourly, float) else ""))
+    machine = vms_gpus.gpus_text(size["gpu"]) if size is not None else (
+        "Traditional Cloud " + str(offer.get("machine_type")) if offer else "bare metal"
+    )
+    price = f", {vms_gpus.hourly_text(hourly)}" if size is not None else (
+        f", about ${hourly:.3f}/hr" if isinstance(hourly, float) else ""
+    )
+    _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on {machine}{price}")
+    if size is not None:
+        # The site's own words on a rental: when it is charged, when it ends and what is erased then.
+        for warning in review.get("warnings") or ():
+            _echo(warning)
     # A volume with a Chutes-managed key opens only for the images (and SSH keys) its approval
     # names: --volume with this image is the owner's choice of both, so the save signs that
     # approval (the reviewed digest and this client's key) before the launch, as `trust save --yes`.
-    trust, existed = owner_trust.ensure_saved(profile, review_id, approve=volume_choice is not None)
-    saved = owner_trust.saved_result(trust, existed)
+    mode = (review.get("trust") or {}).get("mode")
+    if size is not None and mode == vms_gpus.PUBLISHED:
+        saved = {"mode": mode}
+    else:
+        trust, existed = owner_trust.ensure_saved(profile, review_id, approve=volume_choice is not None)
+        saved = owner_trust.saved_result(trust, existed)
     if place["where"] == "cloud":
         pinned = saved.get("policy_sha256")
         expected = place["offer"]["policy_sha256"]
@@ -997,6 +1103,11 @@ def create_container(
         "verified": False,
         "verification": None,
     }
+    if size is not None:
+        launched = launch.get("deployment") if isinstance(launch, dict) else None
+        result.update(gpu=size["gpu"], rental=vms_gpus.container_rental(launched if isinstance(launched, dict) else {}))
+        result["ttl_seconds"] = result["ttl_seconds"] or size["seconds"]["default"]
+        result["price"].update(per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"])
     if easy is not None:
         result["easy_connect"] = {"ssh_key_id": easy["id"], "ssh_key_name": easy["name"],
                                   "host": f"{job_id}.ssh.chutes.ai"}
@@ -1012,7 +1123,8 @@ def create_container(
     unlocker = _VolumeUnlocker(profile, job_id, saved["path"], phrase) if owner_volume is not None else None
     resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, on_waiting=unlocker)
     result.update(phase=resource["phase"], state=resource["state"], server_id=resource.get("server_id"),
-                  ttl=resource.get("ttl"), waiting=resource.get("waiting"))
+                  ttl=resource.get("ttl"), waiting=resource.get("waiting"),
+                  **({"rental": resource.get("rental")} if size is not None else {}))
     if unlocker is not None and unlocker.outcome is not None:
         result["volume_key"].update(sent_by="vms run", outcome=unlocker.outcome)
     if resource.get("easy_connect") and easy is not None:
@@ -1032,9 +1144,30 @@ def create_container(
             exit_code=cli_contract.EXIT_VERIFICATION,
             details={"resource": resource},
         )
-    verification = _verify_running(profile, {**resource, "job_id": job_id}, saved["path"], deadline)
+    verification = _verify_running(profile, {**resource, "job_id": job_id}, saved.get("path"), deadline)
+    if size is not None and verification.get("gpu_count") != size["gpu"]["count"]:
+        raise cli_contract.CliError(
+            "verification_failed",
+            f"You ordered {vms_gpus.gpus_text(size['gpu'])}, and the verified machine's signed reference names "
+            f"{verification.get('gpu_count') or 'no'} GPUs.",
+            exit_code=cli_contract.EXIT_VERIFICATION, details={"resource": resource},
+        )
     result.update(verified=True, verification=verification)
     return result
+
+
+def _only_with_gpus(*, where, tee, region, vcpus, memory, volume, policy) -> None:
+    """The choices a size of GPUs doesn't have: refused, never dropped."""
+    given = [
+        flag for flag, value in (
+            ("--where cloud", vms_account.where_choice(where) == "cloud"), ("--tee snp", vms_account.tee_choice(tee) == "sev-snp"),
+            ("--region", region), ("--vcpus", vcpus), ("--memory", memory), ("--volume", volume), ("--policy-sha256", policy),
+        ) if value
+    ]
+    if given:
+        raise cli_contract.InputError(
+            f"With --gpu the size names the whole machine (bare metal, Intel TDX, its vCPUs and memory): leave out {', '.join(given)}."
+        )
 
 
 @container_app.command("create")
@@ -1042,7 +1175,8 @@ def create(
     image: str = typer.Argument(
         ..., metavar="IMAGE|OS",
         help="An operating system (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a "
-        "public image (ghcr.io/acme/app@sha256:...), or an image id from vms image list.",
+        "public image (ghcr.io/acme/app@sha256:...), or an image id from vms image list. With --gpu also "
+        "pytorch: Ubuntu with PyTorch and CUDA.",
     ),
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
     name: Optional[str] = typer.Option(None, "--name", help="Its name (the site adds a short suffix)."),
@@ -1050,9 +1184,12 @@ def create(
     tee: Optional[str] = typer.Option(None, "--tee", help="tdx or snp (default: any)."),
     region: Optional[str] = typer.Option(None, "--region", help="A Traditional Cloud region, e.g. us-central1."),
     offer: Optional[str] = typer.Option(None, "--offer", help="An offer id from vms offers."),
-    vcpus: int = typer.Option(2, "--vcpus", min=1, max=64, help="Bare metal: vCPUs (default 2)."),
-    memory: float = typer.Option(2, "--memory", min=0.5, max=1024, help="Bare metal: memory in GiB (default 2)."),
-    disk: int = typer.Option(10, "--disk", min=1, max=1024, help="Scratch disk in GiB (default 10)."),
+    gpu: Optional[str] = typer.Option(None, "--gpu", help=vms_gpus.GPU_HELP),
+    vcpus: Optional[int] = typer.Option(None, "--vcpus", min=1, max=64, help="Bare metal: vCPUs (default 2)."),
+    memory: Optional[float] = typer.Option(None, "--memory", min=0.5, max=1024, help="Bare metal: memory in GiB (default 2)."),
+    disk: Optional[int] = typer.Option(
+        None, "--disk", min=1, max=1024, help="Scratch disk in GiB (default 10; with GPUs all of the size's, which its price includes)."
+    ),
     command: Optional[str] = typer.Option(None, "--command", help="Your image's command (split like a shell)."),
     port: Optional[List[int]] = typer.Option(None, "--port", help="An application port to open (repeat)."),
     egress: bool = typer.Option(False, "--egress", help="Allow outbound internet access."),
@@ -1081,14 +1218,15 @@ def create(
     ttl: Optional[str] = typer.Option(None, "--ttl", help=TTL_HELP),
     label: Optional[List[str]] = typer.Option(None, "--label", help=LABEL_HELP),
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until it runs and is verified (default)."),
-    timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
+    timeout: Optional[str] = typer.Option(None, "--timeout", help=CREATE_TIMEOUT_HELP),
     idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
 ):
     """Run a confidential container: review, save its trust file, launch, wait and verify, in one
     command (alias: vms run). It never asks; its result names the price and the base-image policy
     it accepted. Verification is always on: a container that does not verify exits 10 and is left
     for you to inspect or remove. On a volume whose key you hold it sends the key itself once the
-    machine is verified (the phrase this computer keeps, or --volume-phrase-file)."""
+    machine is verified (the phrase this computer keeps, or --volume-phrase-file). With --gpu it runs
+    on GPUs by the hour, for --ttl (1h to 24h; 24h without it), and everything on it is erased then."""
     try:
         site = required_profile(profile)
         result = create_container(
@@ -1096,7 +1234,8 @@ def create(
             vcpus=vcpus, memory_gib=memory, disk=disk, command=command, ports=port or (),
             egress=egress, root=root, volume=volume,
             endpoint=_endpoint(endpoint, endpoint_port, route, caller),
-            policy=policy_sha256, wait=wait, timeout=duration(timeout), key=idempotency_key,
+            policy=policy_sha256, wait=wait, timeout=None if timeout is None else duration(timeout),
+            key=idempotency_key, gpu=gpu,
             ttl=ttl, labels=label, easy_connect=easy_connect,
             volume_phrase=(volume_phrase_file, volume_phrase_fd),
         )
@@ -1108,7 +1247,10 @@ def create(
         typer.echo(f"Launched: {result['id']} ({result['name']}), {result['waiting']['text']}")
     else:
         typer.echo(f"Launched: {result['id']} ({result['name']})")
-    typer.echo(f"Trust file: {result['trust_file']}")
+    if result["trust_file"]:
+        typer.echo(f"Trust file: {result['trust_file']}")
+    for line in vms_gpus.container_lines(result):
+        typer.echo(line)
     if result.get("easy_connect"):
         typer.echo(
             f"Easy connect: vms exec {result['id']} --via gateway -- COMMAND, or ssh "
@@ -1123,6 +1265,13 @@ def create(
 
 def _line(item: dict) -> str:
     waits = (item.get("waiting") or {}).get("text")
+    rental = item.get("rental") or {}
+    if item.get("gpu"):
+        ends = f"  ends {vms_gpus.ends_text(rental)}" if item["phase"] == "running" and rental.get("ends_at") else ""
+        return _inert(
+            f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  {item.get('tee') or '-'}  "
+            f"{vms_gpus.gpus_text(item['gpu'])}{ends}" + (f"  {waits}" if waits else "")
+        )
     return (
         f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  "
         f"{item.get('tee') or '-'}  {item.get('vcpus') or '-'} vCPU"
@@ -1165,7 +1314,28 @@ def get_container(
     typer.echo(_line(resource))
     if resource.get("message"):
         typer.echo(_inert(resource["message"]))
+    for line in vms_gpus.container_lines(resource):
+        typer.echo(line)
     cli_contract.result(**resource)
+
+
+@container_app.command("ttl")
+def ttl_container(
+    container_id: str = typer.Argument(..., metavar="ID"),
+    length: str = typer.Argument(..., metavar="DURATION", help=TTL_ARGUMENT_HELP),
+    profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+):
+    """End a container this long from now, instead of when it would (with GPUs at most 24 hours after
+    it started running)."""
+    try:
+        site = required_profile(profile)
+        resource = read(site, container_id)
+        root = "/traditional-cloud/containers" if resource["runtime"] == "gcp" else "/containers"
+        timer = change_ttl(site, f"{root}/{resource['id']}/ttl", length)
+    except ERRORS as exc:
+        cli_contract.fail(exc)
+    typer.echo(_inert(f"{resource['id']} ends at {timer['expires_at']}."))
+    cli_contract.result("ttl", resource["id"], resource="container", ttl=timer)
 
 
 @container_app.command("wait")
@@ -1184,14 +1354,8 @@ def wait_container(
         deadline = _monotonic() + seconds
         resource = wait_for(site, container_id, "running" if for_ == "verified" else for_, seconds)
         if for_ == "verified":
-            path = resource.get("trust_file")
-            if not path:
-                raise cli_contract.CliError(
-                    "trust_file_required",
-                    f"No trust file for job {resource.get('job_id')} on this computer: it was saved where the container was made.",
-                    exit_code=cli_contract.EXIT_USAGE,
-                )
-            resource["verification"] = _verify_running(site, resource, path, deadline)
+            verifiable(resource)
+            resource["verification"] = _verify_running(site, resource, resource.get("trust_file"), deadline)
             resource["verified"] = True
     except ERRORS as exc:
         cli_contract.fail(exc)
@@ -1235,6 +1399,8 @@ def stop(
     except ERRORS as exc:
         cli_contract.fail(exc)
     typer.echo(_line(resource))
+    for line in vms_gpus.container_lines(resource):
+        typer.echo(line)
     cli_contract.result(**resource)
 
 
@@ -1345,8 +1511,9 @@ def verify(
     details: bool = typer.Option(False, "--details", help="Show every check and measurement."),
     timeout: float = typer.Option(30.0, "--timeout", help="Per-request timeout (seconds)."),
 ):
-    """Verify a running container again now, against the trust file saved when it was made
-    (alias: vms verify). Exit 10 if it does not verify."""
+    """Verify a running container again now, against the trust file saved when it was made, or on GPUs
+    without one against Chutes' published reference (alias: vms verify). Exit 10 if it does not
+    verify."""
     from chutes.entrypoint.vms_verify import verify_job
 
     try:
@@ -1357,15 +1524,11 @@ def verify(
                 "not_running", f"Container {resource['id']} is {resource['phase']}, not running.",
                 exit_code=cli_contract.EXIT_CONFLICT, details={"resource": resource},
             )
-        if not resource.get("trust_file"):
-            raise cli_contract.CliError(
-                "trust_file_required",
-                f"No trust file for job {resource.get('job_id')} on this computer.",
-                exit_code=cli_contract.EXIT_USAGE,
-            )
+        verifiable(resource)
         verification = verify_job(
             job=resource["job_id"], profile=site, trust_file=resource["trust_file"], details=details,
             timeout=timeout,
+            **({"server_id": resource.get("server_id")} if resource["trust_file"] is None else {}),
         )
     except ERRORS as exc:
         cli_contract.fail(exc)

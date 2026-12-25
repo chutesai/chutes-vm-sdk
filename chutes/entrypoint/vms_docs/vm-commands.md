@@ -21,6 +21,7 @@ verified it and released the disk keys; until then the VM does not boot your OS.
 |---|---|
 | `vms vm unlock VM_ID` | Verifies the boot stage and releases the VM's keys to it. `--watch` checks every 15 seconds and unlocks after every cold boot; `--rescue` unlocks into a root shell in the boot stage, outside your OS, to repair it. |
 | `vms vm connect VM_ID [-- COMMAND]` | Unlocks if needed, then runs SSH as root (the command, or a shell) through the client's WireGuard tunnel in user space (`vms-tunnel`: no root), pinned to the host key the boot stage reported. `--tunnel-only` prints that `ssh` line instead. `--wg-quick` brings the tunnel up as a network interface with `wg-quick` (root for the tun device), as a client without `vms-tunnel` does. |
+| `vms vm ttl VM_ID DURATION` | Ends the VM this long from now, instead of when it would. |
 | `vms vm start VM_ID` | Starts a stopped VM, which then waits for your unlock. `vms vm stop` keeps the OS volume; `vms vm delete` deletes a stopped VM with its OS volume, then this computer's state for it. |
 | `vms vm key-backup VM_ID --out FILE` | Writes the offline key backup (scrypt and AES-256-GCM) and verifies it by decrypting it once. The first unlock is refused until a backup is verified; after it, make the backup again (it then holds the volume's pins) or `connect` refuses. `--status` reports whether the backup restores access. |
 | `vms vm key-restore FILE` | Restores or merges an owner VM's state from its key backup. |
@@ -38,6 +39,18 @@ is sent. Your trust file names the GPUs you ordered: a release for other GPUs is
 the file and at a boot update. The check asks NVIDIA's attestation service, so your computer has to
 reach `nras.attestation.nvidia.com`. `vms vm get VM_ID` says why such a VM ended when you did not
 stop it.
+
+`vms vm create --gpu h200` (or `h200:8`) orders a VM with GPUs by the hour, `vms offers --kind gpu`
+lists the sizes:
+
+| Command | What it does with GPUs |
+|---|---|
+| `vms vm create --gpu h200 --ttl 8h --backup-dir DIR --passphrase-file FILE` | Orders it, unlocks it and prepares its disk (`--os-volume`, 100 GiB without it). It stops 8 hours after its charge started; `--ttl` is 1h to 24h, 24h without it. |
+| `vms vm ttl VM_ID 3h` | Moves the end: 3 hours from now, at most 24 hours after the charge started. |
+| `vms vm stop VM_ID` | Ends the charge. The disk is kept for a day, then erased; `vms vm get VM_ID` says when. |
+| `vms vm start VM_ID --ttl 4h` | Starts it for a new time of its own, when a GPU is free. Then `vms vm unlock VM_ID`: the charge begins once it waits for your unlock, and it stops after an hour without one. |
+
+[agents.md](agents.md#gpus-by-the-hour) has the price, the charge and the limits.
 
 Every passphrase these commands ask for can come from `--passphrase-file FILE` (`-` reads standard
 input) or `--passphrase-fd N` instead; `delete` (of a VM, an image or a volume) asks before it

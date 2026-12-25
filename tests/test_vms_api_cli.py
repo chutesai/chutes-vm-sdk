@@ -656,19 +656,18 @@ def test_vm_create_without_a_backup_dir_or_passphrase_source_sends_nothing(api, 
 
 
 @pytest.mark.parametrize("gpus, most", [(None, 512), (1, 1024), (8, 4096)])
-def test_the_os_disk_may_be_larger_only_with_gpus(api, monkeypatch, tmp_path, gpus, most):
-    from chutes.entrypoint import vms_vms
-
-    size = {"id": "size", "where": "bare-metal", "tee": "tdx", "vcpus": 4, "memory_mib": 16384,
-            "release": "s0-2604.1", **({"gpu": {"identifier": "h200", "count": gpus}} if gpus else {})}
-    monkeypatch.setattr(vms_vms, "choose_size", lambda *args, **kwargs: size)
+def test_the_os_disk_may_be_larger_only_with_gpus(api, tmp_path, gpus, most):
+    """A trust file takes no larger one, whatever the site offers."""
+    for size in api.offer_gpus().offers["owner_vm"]["gpu"]["sizes"]:
+        size["disk_gb"]["max"] = 9999
     backups, passphrase = tmp_path / "backups", tmp_path / "pass.txt"
     backups.mkdir()
     passphrase.write_text("a long passphrase for the test\n")
 
     def create(gib):
         return run("vm", "create", "--profile", "vms", "--backup-dir", str(backups),
-                   "--passphrase-file", str(passphrase), "--os-volume", str(gib), "--json")
+                   "--passphrase-file", str(passphrase), "--os-volume", str(gib), "--json",
+                   *(["--gpu", f"h200:{gpus}"] if gpus else []))
 
     if most < 4096:
         outcome = create(most + 1)

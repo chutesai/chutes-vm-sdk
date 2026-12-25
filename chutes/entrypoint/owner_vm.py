@@ -1139,7 +1139,8 @@ STOP_CAUSES = {
 GPU_FAILURES = {
     "vm_gpu_no_capacity": "No GPU of this size came free within an hour, so the VM did not start. Start it later.",
     "vm_gpu_unlock_timeout": (
-        "Nobody unlocked the VM within an hour, so it was stopped. Start it again and unlock it within the hour."
+        "Nobody unlocked the VM within an hour, so it was stopped, and that hour is charged. Start it again and "
+        "unlock it within the hour."
     ),
     "vm_gpu_not_offered": "VMs of this size are not open to your account, so it did not start.",
     "vm_gpu_release_changed": "The system of its machine was changed, so the VM was stopped. Start it again.",

@@ -1,0 +1,425 @@
+"""GPUs by the hour, for a container or an owner VM: the sizes the site offers this account
+(``GET /offers``: ``gpu_rental`` for containers, ``owner_vm.gpu`` for VMs), the choice of one, and
+what a rental's page says, for ``vms get`` and ``vms vm get``.
+
+A size is named by its GPU and their number, ``h200:1`` or ``h200:8``, the same for containers and
+VMs; ``--gpu h200`` means one. Nothing here is chosen without being named: a command without
+``--gpu`` (or a size's id) never takes a machine with GPUs. The price, the limits, what is free and
+why not are the site's own, and so are its sentences."""
+
+from __future__ import annotations
+
+import re
+from typing import Optional
+
+from chutes import cli_contract
+from chutes.entrypoint.website_auth import _inert
+
+HOUR = 3600
+# The name of the site's ready-made GPU image, as IMAGE of `vms run --gpu`.
+READY_IMAGE = "pytorch"
+# A plain container on GPUs is checked against Chutes' published reference: its review names this
+# mode, and there is no trust file to save.
+PUBLISHED = "catalog-manifest"
+NOT_OFFERED = "GPU machines are not offered on this site now."
+GPU_HELP = (
+    "GPUs by the hour: h200 (one) or h200:8 (a whole machine), as vms offers --kind gpu lists them. "
+    "Without it, never a machine with GPUs."
+)
+SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
+# The refusal of a size that isn't free, by the site's own state of it (else gpu_machine_taken).
+STATE_CODES = {
+    "unknown": "gpu_availability_unknown",
+    "yours": "gpu_rental_open",
+    "wait": "gpu_rental_wait",
+}
+RUN_KEYS = (
+    "phase", "launched_at", "charged_from", "charged_now", "ends_at", "ends_at_estimated", "latest_end",
+    "ended_at", "wait_until", "free_until", "seconds", "hourly", "low_balance", "new_disk", "end_reason", "message",
+)
+RENTAL_KEYS = (
+    "launched_at", "running_at", "ends_at", "ends_at_estimated", "latest_end", "seconds", "hourly",
+    "low_balance", "machine_unreachable", "early_end_wait_seconds", "end_reason", "message",
+)
+
+
+def _dict(value) -> dict:
+    return value if isinstance(value, dict) else {}
+
+
+def _number(value) -> Optional[float]:
+    return float(value) if type(value) in (int, float) else None
+
+
+def _whole(value) -> Optional[int]:
+    return value if type(value) is int else None
+
+
+def _text(value) -> Optional[str]:
+    return value if isinstance(value, str) and value else None
+
+
+def gpus_text(gpu) -> str:
+    """``1 × NVIDIA H200``."""
+    gpu = _dict(gpu)
+    name = _text(gpu.get("model")) or (_text(gpu.get("identifier")) or "GPU").upper()
+    return _inert(f"{gpu.get('count')} × {name}")
+
+
+# --- the sizes the site offers ------------------------------------------------------------------
+
+
+def _item(workload: str, size: dict, identifier: str, count: int, model: dict, limits: dict) -> dict:
+    """One size as ``vms offers`` lists it: the fields every offer has, and a rental's own."""
+    price, free = _dict(size.get("price")), size.get("availability")
+    free = free if isinstance(free, dict) else None
+    return {
+        "kind": "offer",
+        "id": f"{identifier}:{count}",
+        "workload": workload,
+        "where": "bare-metal",
+        "tee": size.get("tee_type"),
+        "family": None,
+        "location": None,
+        "zone": None,
+        "region": None,
+        "machine_type": None,
+        "policy_sha256": None,
+        "gpu": {
+            "identifier": identifier,
+            "count": count,
+            "model": _text(model.get("model")),
+            "vram_gb": _whole(model.get("vram_gb")),
+        },
+        "hourly_usd": _number(price.get("hourly")),
+        "per_gpu_hourly_usd": _number(price.get("per_gpu_hour")),
+        "full_day_usd": _number(price.get("full_day")),
+        "balance_needed_usd": _number(size.get("balance_needed")),
+        "seconds": {name: _whole(limits.get(f"{name}_seconds")) for name in ("min", "max", "default")},
+        "start_seconds": _whole(size.get("start_seconds")),
+        "disk_gb": {name: _whole(_dict(size.get("disk_gb")).get(name)) for name in ("min", "max", "default")}
+        if isinstance(size.get("disk_gb"), dict)
+        else None,
+        "available": free is not None and free.get("available") is True,
+        "availability": {name: free.get(name) for name in ("state", "free", "until", "text")} if free else None,
+    }
+
+
+def container_offers(catalog) -> tuple:
+    """``(items, notes)``: the sizes of ``gpu_rental``, also those that aren't free now (their
+    ``availability`` says until about when)."""
+    block = _dict(_dict(catalog).get("gpu_rental"))
+    identifier = str(block.get("id") or "").removeprefix("gpu_")
+    limits = _dict(block.get("limits"))
+    ready = next(
+        (item for item in block.get("images") or () if isinstance(item, dict) and item.get("ready_made") is True), None
+    )
+    items = []
+    for size in block.get("sizes") or ():
+        count = size.get("gpu_count") if isinstance(size, dict) else None
+        if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
+            continue
+        item = _item("container", size, identifier, count, _dict(size.get("gpu")), limits)
+        machine = _dict(size.get("machine"))
+        memory = _whole(machine.get("memory_gib"))
+        item.update(
+            vcpus=_whole(machine.get("vcpus")),
+            memory_mib=memory * 1024 if memory is not None else None,
+            cache_gib=_whole(machine.get("cache_gib")),
+            account_gpus=_whole(limits.get("account_gpus")),
+            images={
+                "ready_made": {"name": READY_IMAGE, "id": ready.get("id"), "title": ready.get("title")} if ready else None,
+                "os": [name for name in block.get("os_templates") or () if isinstance(name, str)],
+            },
+            reason=None if item["available"] else _reason(item, block.get("reason")),
+        )
+        items.append(item)
+    # Why nothing is offered at all; what is only taken now, each size says itself.
+    closed = items and not any(item["availability"] and item["availability"]["text"] in str(block.get("reason")) for item in items)
+    return items, [f"GPUs: {_inert(block['reason'])}"] if closed and block.get("reason") and not block.get("available") else []
+
+
+def vm_offers(catalog) -> tuple:
+    """``(items, notes)``: the sizes of ``owner_vm.gpu``, also those that aren't free now."""
+    block = _dict(_dict(_dict(catalog).get("owner_vm")).get("gpu"))
+    limits = _dict(block.get("limits"))
+    items = []
+    for size in block.get("sizes") or ():
+        gpu = _dict(size.get("gpu")) if isinstance(size, dict) else {}
+        identifier, count = gpu.get("identifier"), gpu.get("count")
+        if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
+            continue
+        item = _item("vm", size, identifier, count, _dict(size.get("model")), limits)
+        item["available"] = item["available"] and size.get("available") is True
+        item.update(
+            vcpus=_whole(size.get("vcpus")),
+            memory_mib=_whole(size.get("memory_mib")),
+            release=size.get("release"),
+            os=size.get("os"),
+            account_gpus=_whole(block.get("account_gpus")),
+            disk_keep_hours=_whole(size.get("disk_keep_hours")),
+            disk_day_per_100_gb_usd=_number(block.get("disk_day_per_100_gb")),
+            format_seconds_per_gb=_number(block.get("format_seconds_per_gb")),
+            reason=None if item["available"] else _reason(item, size.get("reason")),
+        )
+        items.append(item)
+    return items, []
+
+
+def _reason(item: dict, otherwise) -> str:
+    free = item["availability"]
+    if free and free.get("state") not in ("free", "after_handover") and _text(free.get("text")):
+        return free["text"]
+    return _text(otherwise) or "Not available right now."
+
+
+def offer_line(item: dict) -> str:
+    """One size on the terminal: what it is, its price and whether it is free."""
+    machine = f"{item['vcpus']} vCPU {item['memory_mib'] // 1024} GiB  " if item["vcpus"] and item["memory_mib"] else ""
+    state = item["reason"] or _dict(item["availability"]).get("text") or ""
+    return _inert(f"{item['id']}  {item['workload']}  {gpus_text(item['gpu'])}  {machine}{hourly_text(item['hourly_usd'])}  {state}")
+
+
+def terms(items) -> list:
+    """What holds for every size, once below the list."""
+    lines = []
+    for item in items[:1]:
+        low, high = item["seconds"]["min"], item["seconds"]["max"]
+        if low and high:
+            kinds = {entry["workload"] for entry in items}
+            commands = [name for kind, name in (("container", "vms run IMAGE"), ("vm", "vms vm create")) if kind in kinds]
+            lines.append(
+                f"GPUs are by the hour, for {low // HOUR} to {high // HOUR} hours at a time (--ttl; {high // HOUR} without "
+                f"it), charged once they run: {' or '.join(commands)} with --gpu {item['id']}."
+            )
+    images = next((item["images"] for item in items if item.get("images")), None)
+    if images:
+        names = ([f"{READY_IMAGE} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
+                 if images["ready_made"] else []) + [_inert(name) for name in images["os"]]
+        if names:
+            lines.append(f"Images for a container on GPUs: {', '.join(names)}, or your own.")
+    return lines
+
+
+def hours(seconds: int) -> str:
+    return f"{seconds // HOUR} hour{'' if seconds == HOUR else 's'}" if seconds % HOUR == 0 else f"{seconds} seconds"
+
+
+# --- the choice ------------------------------------------------------------------------------------
+
+
+def asked(gpu: Optional[str], other: Optional[str], flag: str) -> Optional[str]:
+    """The size a command names, as an id (``h200:8``): from ``--gpu``, or from ``flag`` (``--offer``
+    or ``--size``) when its value is a GPU size's id; None when it names none."""
+    named = SIZE_ID.fullmatch(other) if isinstance(other, str) else None
+    if gpu is None:
+        return named.group(0) if named else None
+    text = gpu.strip().lower()
+    found = SIZE_ID.fullmatch(text if ":" in text else f"{text}:1")
+    if found is None:
+        raise cli_contract.InputError("--gpu takes a GPU and how many of them: h200, h200:1 or h200:8.")
+    if other is not None and (named is None or named.group(0) != found.group(0)):
+        raise cli_contract.InputError(f"--gpu {gpu} and {flag} {_inert(other)} name different sizes: give one of them.")
+    return found.group(0)
+
+
+def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> dict:
+    """The size ``wanted`` among ``items``, free now; else a refusal in the site's own words, before
+    anything is sent. ``repeat``: the command may have ordered these very GPUs before
+    (``vms_api.may_repeat``), so whether they are free is the site's to say, which answers the first
+    result again."""
+    what = "VM" if workload == "vm" else "container"
+    item = next((entry for entry in items if entry["id"] == wanted), None)
+    if item is None:
+        others = ", ".join(entry["id"] for entry in items)
+        raise cli_contract.CliError(
+            "gpu_size_unavailable",
+            f"The site offers no {wanted} for a {what} now" + (f"; it offers {others}." if others else "."),
+            exit_code=cli_contract.EXIT_CAPACITY, hint=cli_contract._CODE_HINTS["gpu_machine_taken"],
+        )
+    if not item["available"] and not (repeat and item["disk_gb"]):
+        code = STATE_CODES.get(_dict(item["availability"]).get("state"), "gpu_machine_taken")
+        exit_code = cli_contract._code_exit(code) or cli_contract.EXIT_CONFLICT
+        raise cli_contract.CliError(
+            code, f"{gpus_text(item['gpu'])} for a {what}: {_inert(item['reason'])}", exit_code=exit_code,
+            retryable=exit_code == cli_contract.EXIT_PLATFORM, hint=cli_contract._CODE_HINTS.get(code),
+        )
+    return item
+
+
+def check_seconds(seconds: Optional[int], item: dict) -> None:
+    """``--ttl`` within the rental's limits, before anything is made (the site refuses it only at the
+    launch)."""
+    low, high = item["seconds"]["min"] or HOUR, item["seconds"]["max"] or 24 * HOUR
+    if seconds is not None and not low <= seconds <= high:
+        raise cli_contract.CliError(
+            "gpu_rental_too_long",
+            f"These GPUs are rented for {low // HOUR} to {high // HOUR} hours, counted from when they are running: "
+            f"--ttl takes {low // HOUR}h to {high // HOUR}h with --gpu.",
+            exit_code=cli_contract.EXIT_USAGE,
+        )
+
+
+def choose_disk(value: Optional[int], item: dict, flag: str) -> int:
+    """The disk asked for, or the size's own default; outside what the machine has now, a refusal."""
+    disk = item["disk_gb"] or {}
+    if value is None:
+        if disk.get("default") is None:
+            raise cli_contract.InputError(f"The site states no disk for this size now: name one with {flag}.")
+        return disk["default"]
+    low, high = disk.get("min"), disk.get("max")
+    if (low is not None and value < low) or (high is not None and value > high):
+        raise cli_contract.InputError(f"{flag} is {low} to {high} GiB for {gpus_text(item['gpu'])} now.")
+    return value
+
+
+def wait_seconds(item: dict, disk_gb: int = 0) -> int:
+    """How long a command waits without ``--timeout``: twice the usual start (and a new VM disk's
+    preparation) and 20 minutes."""
+    start, per_gb = item["start_seconds"] or 0, item.get("format_seconds_per_gb") or 0
+    return int(min(1200 + 2 * start + 2 * per_gb * disk_gb, 24 * HOUR))
+
+
+# --- what a rental says of itself --------------------------------------------------------------------
+
+
+def container_rental(raw: dict) -> Optional[dict]:
+    """A container's ``rental``: its time, its price and how it ended. ``step``: where its start is."""
+    rental = raw.get("rental")
+    if not isinstance(rental, dict):
+        return None
+    return {**{name: rental.get(name) for name in RENTAL_KEYS}, "step": raw.get("phase_label")}
+
+
+def vm_gpu(raw: dict) -> dict:
+    """A VM's ordered GPUs, with their name when its rental says it."""
+    model = _dict(_dict(raw.get("rental")).get("gpu")).get("model")
+    return {**raw["gpu"], **({"model": model} if _text(model) else {})}
+
+
+def vm_rental(raw: dict) -> Optional[dict]:
+    """A VM's ``rental``: the price of its next start, its disk and its last run (from a Start to the
+    stop)."""
+    rental = raw.get("rental")
+    if not isinstance(rental, dict):
+        return None
+    run = rental.get("run")
+    return {
+        "hourly_usd": _number(_dict(rental.get("price")).get("hourly")),
+        "balance_needed_usd": _number(rental.get("balance_needed")),
+        "disk": rental.get("disk") if isinstance(rental.get("disk"), dict) else None,
+        "run": {name: run.get(name) for name in RUN_KEYS} if isinstance(run, dict) else None,
+    }
+
+
+def hourly_text(value) -> str:
+    return f"${value:.2f}/hr" if _number(value) is not None else "price not published"
+
+
+def ends_text(rental: dict) -> str:
+    """``at 2026-12-26T14:00:00Z``; "about" that until the site has seen it run, within a minute."""
+    return f"{'about' if rental['ends_at_estimated'] else 'at'} {_inert(rental['ends_at'])}"
+
+
+def container_lines(resource: dict) -> list:
+    """What the owner of a container on GPUs has to know now, a sentence each."""
+    rental = resource.get("rental")
+    if not rental:
+        return []
+    if rental["end_reason"] is not None:
+        lines = [_inert(rental["message"])] if rental["message"] else []
+        if rental["end_reason"] == "stopped" and rental["running_at"] is None:
+            lines.append(
+                "It had not run yet, so you pay nothing, and you can't rent GPUs again for "
+                f"{hours(rental['early_end_wait_seconds'] or HOUR)}."
+            )
+        return lines
+    lines = []
+    if resource.get("phase") == "starting":
+        lines.append(
+            f"{_inert(rental['step'] or 'Starting')}. Starting is free. If you stop it before it runs, you can't rent "
+            f"GPUs again for {hours(rental['early_end_wait_seconds'] or HOUR)}."
+        )
+    elif resource.get("phase") == "running":
+        since = f" since {_inert(rental['running_at'])}" if rental["running_at"] else ""
+        lines.append(
+            f"{hourly_text(rental['hourly'])}{since}. It ends {ends_text(rental)}, and everything on it is erased then."
+        )
+    if rental["machine_unreachable"]:
+        lines.append("The site can't reach its machine right now.")
+    if rental["low_balance"]:
+        lines.append("Your balance covers less than one more hour.")
+    return lines
+
+
+def review_lines(rental, seconds: Optional[int]) -> list:
+    """What the owner of a VM with GPUs has to know before its launch, a sentence each, from the
+    review's ``rental``."""
+    rental = _dict(rental)
+    keep, day = _whole(rental.get("disk_keep_hours")), _number(rental.get("disk_day"))
+    cost = f" and costs ${day:.2f} a day" if day is not None else ""
+    kept = (
+        f"Its disk is kept for {keep} hours after that{cost}, then it is erased." if keep
+        else f"Its disk is kept until you delete the VM{cost}." if keep == 0
+        else f"Its disk is kept for a while after that{cost}, then it is erased."
+    )
+    length = hours(seconds or _whole(_dict(rental.get("limits")).get("default_seconds")) or 24 * HOUR)
+    return [
+        "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing.",
+        "If nobody unlocks the VM within an hour, it stops, and that hour is charged.",
+        f"It stops {length} after the charge started. {kept}",
+    ]
+
+
+def unlock_line(resource: dict) -> str:
+    """After a Start of a VM with GPUs: what its owner has to do, and from when it is charged."""
+    run = (resource.get("rental") or {}).get("run") or {}
+    charged = "The charge starts when its new disk is ready" if run.get("new_disk") else "The charge starts then"
+    return (
+        f"Unlock it as soon as it waits: vms vm unlock {resource.get('id')}. {charged}; if nobody unlocks it within an "
+        "hour, it stops, and that hour is charged."
+    )
+
+
+def kept_line(resource: dict) -> Optional[str]:
+    """What becomes of the disk of a VM with GPUs that was just stopped."""
+    disk = (resource.get("rental") or {}).get("disk") or {}
+    keep, day = _whole(disk.get("keep_hours")), _number(disk.get("day"))
+    if not keep:
+        return None
+    cost = f" and costs ${day:.2f} a day" if day is not None else ""
+    return (
+        f"Its disk is kept for {keep} hours after the stop{cost}, then it is erased "
+        f"(vms vm get {resource.get('id')} says when), unless the VM was started before."
+    )
+
+
+def vm_lines(resource: dict) -> list:
+    """What the owner of a VM with GPUs has to know now: its charge, its end, how it ended and its
+    disk, a sentence each."""
+    rental = resource.get("rental")
+    if not rental:
+        return []
+    run, disk, lines = rental["run"], rental["disk"] or {}, []
+    if run is not None and run["ended_at"] is None:
+        waits = _inert(run["wait_until"] or "an hour after the start")
+        if run["phase"] == "waiting_for_gpu":
+            lines.append(f"It waits for a free GPU until {waits}. Waiting costs nothing.")
+        elif run["phase"] == "waiting_for_unlock":
+            lines.append(f"It waits for your unlock until {waits}. If nobody unlocks it by then, it stops, and that hour is charged.")
+        elif run["phase"] == "preparing_disk":
+            lines.append("Its new disk is being prepared, which costs nothing.")
+        if run["charged_from"]:
+            lines.append(f"{hourly_text(run['hourly'])} since {_inert(run['charged_from'])}. It stops {ends_text(run)}.")
+        if run["low_balance"]:
+            lines.append("Your balance covers less than one more hour.")
+    elif run is not None and run["message"]:
+        lines.append(_inert(run["message"]))
+    if run is not None and run["ended_at"] is not None and run["new_disk"]:
+        lines.append("Nothing is on its disk yet, and it costs nothing.")
+    elif disk.get("erased_at"):
+        lines.append(
+            f"Its disk is kept until {_inert(disk['erased_at'])} and costs ${_number(disk.get('day')) or 0:.2f} a day. Then it "
+            "is erased, unless the VM was started before; that needs a free GPU."
+        )
+    return lines

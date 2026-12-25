@@ -299,10 +299,22 @@ def _site_action(site, vm_id, op):
         answer = owner_vm.BrokerPlatform(site).act({"vm_id": vm_id}, "status")
     cli_contract.result("vm", vm_id, state=answer["state"], vm=answer)
     typer.echo(f"{op}: the VM is {answer['state']}")
+    if op == "stop":
+        _say_disk(site, vm_id)
     line = owner_vm.stop_line(answer)
     if line:
         typer.echo(line)
     return answer
+
+
+def _say_disk(site, vm_id):
+    """After a Stop of a VM with GPUs: how long its disk is kept, which only such a VM loses."""
+    from chutes.entrypoint import vms_gpus, vms_vms
+
+    current = vms_vms.with_gpus(site, vm_id)
+    line = vms_gpus.kept_line(current) if current is not None else None
+    if line:
+        typer.echo(line)
 
 
 @vm_app.command("stop")
@@ -1206,6 +1218,8 @@ def _owner_action(vm_id, op, profile=None, **body):
         answer = owner_vm.BrokerPlatform(state["profile"]).act(state, op, **body)
         cli_contract.result("vm", state["vm_id"], state=answer["state"], vm=answer)
         typer.echo(f"{op}: the VM is {answer['state']}")
+        if op == "stop":
+            _say_disk(state["profile"], state["vm_id"])
         # Why the platform stopped it, when the answer says (start_failed with its code, e.g. a
         # data volume's re-seat).
         line = owner_vm.stop_line(answer)
@@ -1214,9 +1228,36 @@ def _owner_action(vm_id, op, profile=None, **body):
         return answer
 
 
+def _start_with_gpus(vm_id, profile, ttl) -> bool:
+    """``start`` of a VM with GPUs: over the vms API, which takes how long it runs and whose refusal
+    says why, e.g. until about when every GPU is taken."""
+    from chutes.entrypoint import vms_gpus, vms_vms
+
+    with _owner_errors():
+        site = _owner_state(vm_id, profile)["profile"] if _owner_vm(vm_id) else resolve_profile(profile)
+        started = vms_vms.start_with_gpus(site, vm_id, ttl) if site is not None else None
+        if started is None:
+            return False
+        cli_contract.result("vm", started["id"], state=started["state"], vm=started)
+        typer.echo(f"start: the VM is {started['state']}")
+        for line in vms_gpus.vm_lines(started):
+            typer.echo(line)
+        typer.echo(vms_gpus.unlock_line(started))
+        return True
+
+
 @vm_app.command("start")
-def start(vm_id: str, profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP)):
-    """Start a stopped owner-administered VM (it then waits for your unlock)."""
+def start(
+    vm_id: str,
+    profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
+    ttl: Optional[str] = typer.Option(
+        None, "--ttl", help="A VM with GPUs: stop it this long after its charge starts, 1h to 24h (default 24h)."
+    ),
+):
+    """Start a stopped owner-administered VM (it then waits for your unlock). One with GPUs starts when
+    one is free, for a time of its own (--ttl)."""
+    if _start_with_gpus(vm_id, profile, ttl):
+        return
     if not _owner_vm(vm_id):
         with _owner_errors():
             found = _site_vm(vm_id, profile)

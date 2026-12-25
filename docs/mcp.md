@@ -54,6 +54,9 @@ args = ["mcp"]
 tool_timeout_sec = 900
 ```
 
+With GPUs the start takes longer: set `tool_timeout_sec` to 5400, or have the agent pass
+`wait: false` and call `container_wait` with `until: "verified"` until it answers.
+
 `default_tools_approval_mode = "writes"` in that table makes Codex ask before every tool that is not
 read-only.
 
@@ -78,12 +81,14 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 | `container_verify` | `vms verify` | read |
 | `container_stop` | `vms stop` | destructive, needs `confirm` |
 | `container_start` | `vms start` | changes |
+| `container_ttl` | `vms container ttl` | changes |
 | `container_delete` | `vms rm` | destructive, needs `confirm` |
 | `container_exec` | `vms exec` | runs a command (destructive) |
 | `container_logs` | `vms logs` (without `--follow`) | read |
 | `container_cp` | `vms cp` | copies (destructive) |
 | `vm_create` | `vms vm create` | creates (billed) |
 | `vm_list`, `vm_get`, `vm_wait` | `vms vm list`, `vm get`, `vm wait` | read |
+| `vm_start`, `vm_unlock`, `vm_ttl` | `vms vm start`, `vm unlock`, `vm ttl` | changes |
 | `vm_stop` | `vms vm stop` | destructive, needs `confirm` |
 | `vm_delete` | `vms vm rm` | destructive, needs `confirm` |
 | `volume_list`, `volume_get` | `vms volume list`, `volume get` | read |
@@ -110,6 +115,15 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
   private key: any such field or string is replaced by `[redacted]`.
 - **Passphrases** (`vm_create`) and endpoint keys (`endpoint_call`) are read from files named in
   the arguments, never passed as values.
+
+### GPUs
+
+`offers` with `kind: "gpu"` lists the GPU sizes, their price per hour and whether they are free.
+`container_create` and `vm_create` take one with `gpu: "h200"` or `gpu: "h200:8"`, and only then: no
+tool chooses GPUs by itself. The server's instructions tell the agent to take them only when you asked
+for GPUs and to name the price first. A key's budget (`vms auth login --budget 50`) refuses an order
+whose first hour doesn't fit it; what runs goes on until its `ttl`, so have the agent pass one.
+[agents.md](agents.md#gpus-by-the-hour) describes the time, the charge and what is erased when.
 
 ### Commands, logs and files in a container
 

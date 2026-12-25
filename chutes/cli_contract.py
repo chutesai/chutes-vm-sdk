@@ -154,6 +154,14 @@ _CODE_EXITS = {
     "pool_none_offered": EXIT_CAPACITY,
     "pool_tee_not_offered": EXIT_CAPACITY,
     "offer_unavailable": EXIT_CAPACITY,
+    # GPUs by the hour: none free, or not offered to this account now.
+    "gpu_machine_taken": EXIT_CAPACITY,
+    "gpu_size_unavailable": EXIT_CAPACITY,
+    "gpu_closed": EXIT_CAPACITY,
+    "gpu_vm_closed": EXIT_CAPACITY,
+    "gpu_references_unavailable": EXIT_CAPACITY,
+    "gpu_availability_unknown": EXIT_PLATFORM,
+    "gpu_vm_disk_out_of_range": EXIT_USAGE,
     "deployment_failed": EXIT_ERROR,
     "platform_error": EXIT_PLATFORM,
     "upstream_unavailable": EXIT_PLATFORM,
@@ -188,6 +196,9 @@ _CODE_HINTS = {
     "idempotency_key_reused": "This idempotency key was used for a different request: use a new one.",
     "idempotency_unresolved": "Check the resource first; send a new idempotency key if it is still needed.",
     "wait_timeout": "The resource still exists: wait again (vms wait ID) or remove it (vms rm ID --yes).",
+    "gpu_machine_taken": "vms offers --kind gpu lists the sizes, which are free and until about when the rest is taken.",
+    "gpu_availability_unknown": "Run the command again in a minute.",
+    "gpu_rental_open": "End a container or VM with GPUs first: vms ps and vms vm list show yours.",
     "key_budget_exceeded": "This key's budget does not cover this launch: raise it on the Account page, or use "
     "another key.",
     "insufficient_balance": "Fund the hotkey's Chutes account with gamma (see "

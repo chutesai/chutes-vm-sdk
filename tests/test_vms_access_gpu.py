@@ -1,6 +1,7 @@
 """``vms exec``, ``cp``, ``logs`` and ``container ssh`` on a GPU machine: the session is made with
 chutes-attest's real GPU owner verification against the manifest of the signed catalog. The SSH key
-and the tunnel request go to a machine only once every check has passed."""
+and the tunnel request go to a machine only once every check has passed. ``vms run`` and ``vms
+verify`` make the same checks and send the machine nothing."""
 
 import json
 
@@ -9,7 +10,7 @@ import pytest
 import typer
 
 from chutes import cli_contract
-from chutes.entrypoint import confidential, owner_trust, vms_access
+from chutes.entrypoint import confidential, owner_trust, vms_access, vms_verify
 from chutes.entrypoint import website_auth as auth
 from runtime_statement_support import attest_fixture  # noqa: F401 - registers "attest"
 import test_website_gpu_owner_evidence as evidence
@@ -100,8 +101,40 @@ def test_a_machine_that_does_not_verify_gets_nothing(
         assert seen["evidence"] == []
 
 
-def test_a_cpu_machine_is_refused_before_any_contact(
+def verify(**options):
+    return vms_verify.verify_job(job="w1", profile="vms", trust_file=None, **options)
+
+
+def test_a_container_without_a_trust_file_is_verified_with_its_gpus_and_gets_nothing(
     monkeypatch, tmp_path, attest, consoles, sent
+):
+    seen, binding = machine(monkeypatch, tmp_path, attest)
+    found = verify(server_id=binding["server_id"])
+    assert found["verified"] is True and found["tee"] == "tdx" and found["runtime_statement"] is False
+    assert found["gpu_count"] == MANIFEST["gpu"]["count"] and found["server_id"] == binding["server_id"]
+    assert len(seen["evidence"]) == len(seen["nvidia"]) == 1 and sent == []
+
+
+@pytest.mark.parametrize("case", ["other measurements", "another placement", "NVIDIA refuses", "another server"])
+def test_a_container_whose_machine_does_not_verify_is_never_verified(
+    monkeypatch, tmp_path, attest, consoles, sent, case
+):
+    edges = {
+        "other measurements": {"measurements": {**MEASUREMENTS, "rtmr2": "66" * 48}},
+        "another placement": {"attested": {"config_id": "00000000-0000-4000-8000-0000000000ff"}},
+        "NVIDIA refuses": {"nvidia": ValueError("NVIDIA refuses GPU 0")},
+    }.get(case, {})
+    seen, binding = machine(monkeypatch, tmp_path, attest, **edges)
+    with pytest.raises(REFUSALS) as refused:
+        verify(server_id="other" if case == "another server" else binding["server_id"])
+    assert refused.value.exit_code == cli_contract.EXIT_VERIFICATION
+    if case in ("other measurements", "another server"):
+        assert seen["evidence"] == []
+
+
+@pytest.mark.parametrize("command", ["session", "check"])
+def test_a_cpu_machine_is_refused_before_any_contact(
+    monkeypatch, tmp_path, attest, consoles, sent, command
 ):
     """The website names a CPU machine, with a published reference for it, for a container it had
     said was on a GPU machine. Every check of the reference passes: only the missing GPU refuses."""
@@ -123,7 +156,7 @@ def test_a_cpu_machine_is_refused_before_any_contact(
         attest.verifier, "_fetch_leaf_cert_der", lambda *args: contacts.append(args) or leaf_der()
     )
     with pytest.raises(REFUSALS):
-        establish()
+        establish() if command == "session" else verify()
     assert contacts == [] and sent == [] and seen["evidence"] == []
     assert "not on a GPU machine" in consoles[1].getvalue()
 

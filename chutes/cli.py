@@ -224,6 +224,7 @@ app.command(name="verify", help="Verify a running container again (container ver
 vm_app.command("create")(vms_vms.create)
 vm_app.command("get")(vms_vms.get)
 vm_app.command("wait")(vms_vms.wait)
+vm_app.command("ttl")(vms_vms.ttl)
 vm_app.command("rm", help="Delete an owner VM (vm delete).")(vm_module.delete)
 vms_resources.register(app, endpoint_app, image_app)
 # For coding agents: the MCP server (stdio), the skill (SKILL.md) and the docs, offline.

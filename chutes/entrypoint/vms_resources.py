@@ -11,7 +11,7 @@ import typer
 from chutes import cli_contract, vms_api
 from chutes.entrypoint import vms_account, vms_containers
 from chutes.entrypoint.vms_containers import (
-    IDEMPOTENCY_HELP, TIMEOUT_HELP, canonical, duration, import_image,
+    IDEMPOTENCY_HELP, TIMEOUT_HELP, canonical, duration, import_body, import_image,
 )
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
 
@@ -112,6 +112,7 @@ def _import_view(item) -> dict:
         "id": item.get("import_id"),
         "reference": item.get("reference"),
         "image_id": item.get("image_id"),
+        "compute_type": "gpu" if item.get("compute_type") == "gpu" else "cpu",
         "state": item.get("state"),
         "created_at": item.get("created_at"),
     }
@@ -120,6 +121,7 @@ def _import_view(item) -> dict:
 def image_import(
     reference: str = typer.Argument(..., help="A public image: a Docker Hub, GHCR, Quay, public ECR or registry.k8s.io reference with a tag or digest."),
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
+    gpu: bool = typer.Option(False, "--gpu", help="The image is for containers on GPUs (an import is for one kind of machine)."),
     wait: bool = typer.Option(True, "--wait/--no-wait", help="Wait until it is ready (default)."),
     timeout: str = typer.Option("10m", "--timeout", help=TIMEOUT_HELP),
     idempotency_key: Optional[str] = typer.Option(None, "--idempotency-key", help=IDEMPOTENCY_HELP),
@@ -130,11 +132,13 @@ def image_import(
         site = required_profile(profile)
         key = vms_api.idempotency_key(idempotency_key)
         if wait:
-            imported = import_image(site, reference, key, vms_containers._monotonic() + duration(timeout))
-            item = _import_view({**imported, "state": "ready"})
+            imported = import_image(
+                site, reference, key, vms_containers._monotonic() + duration(timeout), **({"gpu": True} if gpu else {})
+            )
+            item = _import_view({**imported, "state": "ready", "compute_type": "gpu" if gpu else "cpu"})
         else:
             item = _import_view(vms_api.request(
-                site, "POST", "/images", body={"reference": reference},
+                site, "POST", "/images", body=import_body(reference, gpu),
                 idempotency=vms_api.derived_uuid(key, "import"),
             ))
     except ERRORS as exc:
@@ -151,7 +155,8 @@ def image_imports(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)
         cli_contract.fail(exc)
     items = [_import_view(item) for item in (answer or {}).get("items") or ()]
     for item in items:
-        typer.echo(_inert(f"{item['id']}  {item['reference']}  {item['state']}  image {item['image_id'] or '-'}"))
+        kind = "  for GPUs" if item["compute_type"] == "gpu" else ""
+        typer.echo(_inert(f"{item['id']}  {item['reference']}  {item['state']}  image {item['image_id'] or '-'}{kind}"))
     if not items:
         typer.echo("No imports.")
     cli_contract.items("image_import_list", items)

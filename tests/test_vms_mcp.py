@@ -40,7 +40,10 @@ ACCESS_TOOLS = {"container_exec", "container_cp"}
 DESTRUCTIVE_TOOLS = {
     "container_stop", "container_delete", "vm_stop", "vm_delete", "volume_delete", "image_delete", "endpoint_delete",
 }
-OTHER_TOOLS = {"container_create", "container_start", "vm_create", "volume_create", "image_import", "endpoint_call"}
+OTHER_TOOLS = {
+    "container_create", "container_start", "container_ttl", "vm_create", "vm_start", "vm_unlock", "vm_ttl", "volume_create",
+    "image_import", "endpoint_call",
+}
 ALL_TOOLS = READ_TOOLS | ACCESS_TOOLS | DESTRUCTIVE_TOOLS | OTHER_TOOLS
 
 

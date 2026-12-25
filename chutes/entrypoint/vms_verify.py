@@ -7,13 +7,51 @@ The machine's hardware evidence is verified under the vendor's chain, bound to t
 and the attested TLS key, and its measurements against the trust file's signed base-image
 manifest; the agent-signed runtime statement is checked against the trust file's pins (owner, job,
 image digest, code hash) and, on bare metal, the release receipt. Nothing is pushed to the
-machine. A failure exits 10 (``verification_failed``)."""
+machine. A failure exits 10 (``verification_failed``).
+
+A container on GPUs has no trust file, unless its image is encrypted or it serves an endpoint: its
+machine is verified against the signed reference Chutes publishes for it, with NVIDIA's verdict on
+its GPUs."""
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Optional
 
 from chutes.entrypoint.website_auth import with_connection_profile
+
+
+def require_same_server(instance, server_id: Optional[str]) -> None:
+    """``server_id``: the server the website listed for the container. A connection to another one is
+    refused before any contact with it."""
+    from chutes.entrypoint import confidential as c
+
+    if server_id is not None and instance != server_id:
+        c.err_console.print(
+            "[red]the website lists this container on another machine than it connects to: nothing "
+            "was sent. Try again.[/red]"
+        )
+        raise c._verification_failed()
+
+
+def require_gpu_machine(target: dict) -> None:
+    """Without a trust file only a GPU machine is verified (against the site's signed catalog); any
+    other one is refused before any contact with it."""
+    from chutes.entrypoint import confidential as c
+
+    if target.get("compute_type") != "gpu" or target.get("placement_binding") is None:
+        c.err_console.print(
+            "[red]this container is not on a GPU machine: verifying it needs the trust file saved "
+            "when it was made[/red]"
+        )
+        raise c._refused("trust_file_required")
+
+
+def signed_gpu_count(manifest_path) -> Optional[int]:
+    """How many GPUs the verified machine's signed manifest names; None for a machine without."""
+    gpu = json.loads(Path(manifest_path).read_text()).get("gpu")
+    return gpu.get("count") if isinstance(gpu, dict) else None
 
 
 @with_connection_profile("job")
@@ -32,14 +70,18 @@ def verify_job(
     timeout: float = 30.0,
     nonce: Optional[str] = None,
     allow_advisories: bool = False,
+    server_id: Optional[str] = None,
 ) -> dict:
-    """Verify job ``job`` of ``profile`` against ``trust_file`` (its v2 trust file). Returns what
-    was verified; every refusal prints its reason and exits (10 for a verification failure)."""
+    """Verify job ``job`` of ``profile`` against ``trust_file`` (its v2 trust file), or without one
+    against the published reference of its GPU machine, which must then be ``server_id`` when that is
+    given. Returns what was verified; every refusal prints its reason and exits (10 for a verification
+    failure)."""
     from chutes.entrypoint import confidential as c
     from chutes.entrypoint.website_auth import _presentation
 
     c._require_verifier()
     instance = c._lookup_or_exit(c._server_id_from_job, job)
+    require_same_server(instance, server_id)
     target = c._lookup_or_exit(
         c._resolve_target,
         instance,
@@ -52,6 +94,9 @@ def verify_job(
         None,
         receipt_mode=False,
     )
+    if trust_file is None:
+        require_gpu_machine(target)
+    gpu_count = signed_gpu_count(target["manifest_path"]) if target.get("compute_type") == "gpu" else None
     inputs = c._connection_inputs(
         target,
         direct_host=False,
@@ -99,6 +144,7 @@ def verify_job(
         "trust": presentation.get("policy"),
         "runtime_statement": statement_inputs is not None,
         "container_root": (statement_inputs or {}).get("container_root"),
+        "gpu_count": gpu_count,
         "checks": checks,
         "gcp_instance": getattr(result, "gcp_instance_identity", None),
     }

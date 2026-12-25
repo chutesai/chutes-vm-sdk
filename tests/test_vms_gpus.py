@@ -1,0 +1,558 @@
+"""GPUs by the hour from the command line and over MCP: ``vms offers`` lists the sizes, ``vms run`` and
+``vms vm create`` order one only when it is named, what the site refuses is said before anything is
+made and in the site's words, and the commands after the order show the charge, the end and the disk.
+The site is the stand-in of tests/vms_api_support.py with its catalog of GPUs."""
+
+from __future__ import annotations
+
+import copy
+import json
+import uuid
+
+import pytest
+
+from chutes import cli_contract
+from chutes.entrypoint import vms_containers, vms_gpus, vms_vms
+from test_owner_vm_gpu import gpus
+from test_vms_api_cli import Saved, api, document, error, no_terminal, run  # noqa: F401 - fixtures
+from vms_api_support import (
+    GPU_IMAGE_ID, IMAGE_ID, KEY, POLICY, Refusal, Response, container_rental, vm_rental,
+)
+
+REVIEWS = "/api/v1/containers/reviews"
+LAUNCH = "/api/v1/containers/reviews/{review_id}/launch"
+VM_REVIEWS = "/api/v1/vms/reviews"
+VM_LAUNCH = "/api/v1/vms/reviews/{review_id}/launch"
+
+
+@pytest.fixture
+def site(api):  # noqa: F811
+    return api.offer_gpus()
+
+
+@pytest.fixture
+def saved(monkeypatch, tmp_path):
+    """``trust save`` and the machine's check, faked; the machine has as many GPUs as was ordered."""
+    found = Saved(monkeypatch, tmp_path)
+    found.count = None
+
+    def verify_job(job, profile=None, trust_file=None, server_id=None, **options):
+        found.verifications.append((job, trust_file, server_id))
+        return {"verified": True, "job_id": job, "tee": "tdx", "gpu_count": found.count, "checks": []}
+
+    from chutes.entrypoint import vms_verify
+
+    monkeypatch.setattr(vms_verify, "verify_job", verify_job)
+    return found
+
+
+def order(*arguments):
+    return run("container", "create", *arguments, "--profile", "vms", "--json")
+
+
+# --- the list -----------------------------------------------------------------------------------
+
+
+def test_offers_list_the_sizes_of_both_kinds_with_price_and_what_is_free(site):
+    outcome = run("offers", "--kind", "gpu", "--profile", "vms", "--json")
+    items = document(outcome)["items"]
+    assert [(item["workload"], item["id"], item["hourly_usd"], item["available"]) for item in items] == [
+        ("container", "h200:1", 3.95, True), ("container", "h200:8", 31.6, True),
+        ("vm", "h200:1", 3.95, True), ("vm", "h200:8", 31.6, True),
+    ]
+    whole = items[1]
+    assert whole["gpu"] == {"identifier": "h200", "count": 8, "model": "NVIDIA H200", "vram_gb": 141}
+    assert whole["full_day_usd"] == 758.4 and whole["balance_needed_usd"] == 36.6
+    assert whole["seconds"] == {"min": 3600, "max": 86400, "default": 86400}
+    assert whole["images"]["ready_made"]["name"] == "pytorch" and whole["images"]["os"] == ["ubuntu-24-04"]
+    assert items[3]["disk_gb"] == {"min": 20, "max": 600, "default": 100} and items[3]["disk_keep_hours"] == 24
+    text = run("offers", "--kind", "gpu", "--profile", "vms").stdout
+    assert "h200:8  container  8 × NVIDIA H200  116 vCPU 1684 GiB  $31.60/hr  Free now." in text
+    assert "h200:1  vm  1 × NVIDIA H200  14 vCPU 224 GiB  $3.95/hr  3 GPUs free now." in text
+    assert "for 1 to 24 hours at a time" in text and "pytorch (Ubuntu with PyTorch and CUDA), ubuntu-24-04" in text
+
+
+def test_the_other_lists_keep_the_cheapest_first_and_add_the_sizes_with_gpus(site):
+    for kind in ("container", "vm"):
+        items = document(run("offers", "--kind", kind, "--profile", "vms", "--json"))["items"]
+        with_gpus = [item["id"] for item in items if item.get("gpu")]
+        assert with_gpus == ["h200:1", "h200:8"] == [item["id"] for item in items][-2:]
+        assert not items[0].get("gpu") and items[0]["hourly_usd"] < 1
+
+
+def test_a_site_or_account_without_gpus_lists_none(api):  # noqa: F811
+    listed = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))
+    assert listed["items"] == [] and listed["notes"] == [vms_gpus.NOT_OFFERED]
+    outcome = order("pytorch", "--gpu", "h200")
+    assert outcome.exit_code == 9 and error(outcome)["message"] == "The site offers no h200:1 for a container now."
+
+
+def test_a_size_that_is_taken_says_until_when(site):
+    size = site.offers["gpu_rental"]["sizes"][1]
+    size["availability"] = {"state": "in_use", "available": False, "free": None, "until": "2026-12-25T18:00:00Z",
+                            "text": "In use until about 18:00 UTC."}
+    items = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"]
+    assert items[1]["available"] is False and items[1]["reason"] == "In use until about 18:00 UTC."
+    assert "$31.60/hr  In use until about 18:00 UTC." in run("offers", "--profile", "vms").stdout
+
+
+def test_a_closed_catalog_says_why_once(site):
+    site.offers["gpu_rental"].update(available=False, reason="H200 GPUs could not be loaded.", images=[])
+    for size in site.offers["gpu_rental"]["sizes"]:
+        size["availability"] = None
+    listed = document(run("offers", "--profile", "vms", "--json"))
+    assert listed["notes"] == ["GPUs: H200 GPUs could not be loaded."]
+    outcome = order("pytorch", "--gpu", "h200")
+    assert outcome.exit_code == 9 and "could not be loaded" in error(outcome)["message"]
+
+
+# --- a container --------------------------------------------------------------------------------------
+
+
+def test_an_order_names_the_size_its_time_and_the_whole_disk(site, saved):
+    saved.count = 1
+    outcome = order("pytorch", "--gpu", "h200", "--ttl", "3h", "--root", "--egress", "--label", "run=1")
+    assert outcome.exit_code == 0, outcome.output
+    result = document(outcome)
+    (body,) = site.bodies(REVIEWS)
+    assert body["destination"] == "gpu_h200" and body["gpu_count"] == 1 and body["image_id"] == GPU_IMAGE_ID
+    assert body["scratch_gb"] == 100 and body["container_root"] is True and body["allow_external_egress"] is True
+    assert site.bodies(LAUNCH) == [{"ttl_seconds": 10800, "labels": {"run": "1"}}]
+    # No trust file: the published reference, on the machine the site names.
+    assert saved.saves == [] and saved.verifications == [(result["id"], None, "chute-1")]
+    assert result["verified"] is True and result["trust_file"] is None
+    assert result["policy"]["trust_mode"] == "catalog-manifest" and result["ttl_seconds"] == 10800
+    assert result["price"]["hourly_usd"] == 3.95 and result["price"]["full_day_usd"] == 94.8
+    assert result["gpu"]["count"] == 1 and result["rental"]["ends_at"] == "2026-12-25T16:50:00Z"
+    assert "The rental ends by itself after the time you choose." in outcome.stderr
+    assert "$3.95/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z, and everything on it is erased then." in outcome.stderr
+
+
+@pytest.mark.parametrize("arguments", [["--gpu", "h200:8"], ["--gpu", "H200:8"], ["--offer", "h200:8"], ["--gpu", "h200:8", "--offer", "h200:8"]])
+def test_eight_gpus_by_name_or_by_offer(site, saved, arguments):
+    saved.count = 8
+    outcome = order("ubuntu-24.04", *arguments)
+    assert outcome.exit_code == 0, outcome.output
+    (body,) = site.bodies(REVIEWS)
+    assert body["gpu_count"] == 8 and body["os_template_id"] == "ubuntu-24-04" and body["scratch_gb"] == 400
+    # Without --ttl the site's own length, which the result names.
+    assert site.bodies(LAUNCH) == [None] and document(outcome)["ttl_seconds"] == 86400
+
+
+def test_without_its_name_no_gpu_is_ever_ordered(site, saved):
+    """Also when nothing else is offered."""
+    assert order("ubuntu-24.04").exit_code == 0
+    assert "gpu_count" not in site.bodies(REVIEWS)[0]
+    site.offers.update(available=False)
+    site.cloud["enabled"] = False
+    outcome = order("ubuntu-24.04")
+    assert outcome.exit_code == 9 and len(site.bodies(REVIEWS)) == 1
+
+
+@pytest.mark.parametrize("arguments, code, exit_code, words", [
+    (["--gpu", "h200:4"], "gpu_size_unavailable", 9, "it offers h200:1, h200:8"),
+    (["--gpu", "h200:"], "usage_error", 2, "h200, h200:1 or h200:8"),
+    (["--gpu", "h200", "--offer", "h200:8"], "usage_error", 2, "different sizes"),
+    (["--gpu", "h200", "--offer", "bare-metal-tdx"], "usage_error", 2, "different sizes"),
+    (["--gpu", "h200", "--ttl", "25h"], "gpu_rental_too_long", 2, "1 to 24 hours"),
+    (["--gpu", "h200", "--ttl", "59m"], "gpu_rental_too_long", 2, "1 to 24 hours"),
+    (["--gpu", "h200", "--disk", "101"], "usage_error", 2, "10 to 100 GiB"),
+    (["--gpu", "h200", "--vcpus", "8", "--memory", "64"], "usage_error", 2, "--vcpus, --memory"),
+    (["--gpu", "h200", "--where", "cloud", "--tee", "snp"], "usage_error", 2, "--where cloud, --tee snp"),
+])
+def test_what_the_size_does_not_have_is_refused_before_anything_is_sent(site, saved, arguments, code, exit_code, words):
+    outcome = order("pytorch", *arguments)
+    assert outcome.exit_code == exit_code and error(outcome)["code"] == code, outcome.output
+    assert words in error(outcome)["message"]
+    assert not any(method != "GET" for method, _ in site.calls())
+
+
+@pytest.mark.parametrize("state, code, exit_code", [
+    ("in_use", "gpu_machine_taken", 9), ("restarting", "gpu_machine_taken", 9), ("unavailable", "gpu_machine_taken", 9),
+    ("yours", "gpu_rental_open", 6), ("wait", "gpu_rental_wait", 6), ("unknown", "gpu_availability_unknown", 12),
+])
+def test_a_size_that_is_not_free_is_refused_in_the_sites_words_before_an_import(site, saved, state, code, exit_code):
+    site.offers["gpu_rental"]["sizes"][0]["availability"] = {
+        "state": state, "available": False, "free": None, "until": None, "text": "The site's own sentence."}
+    outcome = order("ghcr.io/acme/train:1", "--gpu", "h200")
+    assert outcome.exit_code == exit_code
+    found = error(outcome)
+    assert found["code"] == code and found["message"].endswith("The site's own sentence.")
+    assert found["retryable"] is (exit_code == 12)
+    assert not any(method != "GET" for method, _ in site.calls())
+
+
+def test_the_same_command_with_its_key_answers_the_first_result(site, saved):
+    """Also when those GPUs are the last ones, or all that the account may have."""
+    saved.count = 8
+    first = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-1")
+    size = site.offers["gpu_rental"]["sizes"][1]
+    size["availability"] = {"state": "yours", "available": False, "free": None, "until": None,
+                            "text": "You are renting 8 of these GPUs now."}
+    again = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-1")
+    assert again.exit_code == 0 and document(again)["id"] == document(first)["id"] and len(site.containers) == 1
+    # Another command is refused by the site itself, or here without a key.
+    site.answers.append(("POST", REVIEWS, Refusal(409, "gpu_rental_open", "You are renting 8 of these GPUs now.")))
+    other = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-2")
+    assert other.exit_code == 6 and error(other)["code"] == "gpu_rental_open"
+    assert error(order("pytorch", "--gpu", "h200:8"))["code"] == "gpu_rental_open"
+
+
+@pytest.mark.parametrize("status, code, exit_code", [
+    (402, "chutes_balance_required", 7), (409, "gpu_machine_taken", 9), (409, "gpu_rental_open", 6),
+    (409, "gpu_references_unavailable", 9), (422, "gpu_disk_out_of_range", 2),
+])
+def test_the_sites_refusal_passes_through(site, saved, status, code, exit_code):
+    site.answers.append(("POST", REVIEWS, Refusal(status, code, "Launching needs at least $8.95.")))
+    outcome = order("pytorch", "--gpu", "h200")
+    assert outcome.exit_code == exit_code and error(outcome)["message"] == "Launching needs at least $8.95."
+
+
+def test_an_image_of_ones_own_is_imported_for_gpus(site, saved):
+    saved.count = 1
+    reference = "ghcr.io/acme/train:1"
+    site.images.append({"import_id": str(uuid.uuid4()), "reference": reference, "image_id": str(uuid.uuid4()), "state": "ready"})
+    assert order(reference, "--gpu", "h200", "--command", "sleep infinity").exit_code == 0
+    # The import of the same reference for CPU machines is another one.
+    assert site.bodies("/api/v1/images")[-1] == {"reference": reference, "compute_type": "gpu"}
+    (body,) = site.bodies(REVIEWS)
+    assert body["image_id"] == IMAGE_ID and body["container_command"] == ["sleep", "infinity"]
+    site.images[-1]["compute_type"] = "gpu"
+    assert order(reference, "--gpu", "h200").exit_code == 0
+    assert len([1 for method, path in site.calls() if (method, path) == ("POST", "/api/v1/images")]) == 1
+
+
+def test_an_import_for_gpus(site):
+    result = document(run("image", "import", "ghcr.io/acme/train:1", "--gpu", "--profile", "vms", "--json"))
+    assert result["compute_type"] == "gpu" and result["state"] == "ready"
+    assert site.bodies("/api/v1/images")[-1]["compute_type"] == "gpu"
+    site.images[-1]["compute_type"] = "gpu"
+    assert "for GPUs" in run("image", "imports", "--profile", "vms").stdout
+
+
+def test_an_operating_system_that_does_not_run_on_gpus(site, saved):
+    outcome = order("debian-13", "--gpu", "h200")
+    assert outcome.exit_code == 9 and error(outcome)["code"] == "os_template_not_ready"
+    assert "Choose pytorch, ubuntu-24-04, or your own image." in error(outcome)["message"]
+    outcome = order("ubuntu-24.04", "--gpu", "h200", "--command", "true")
+    assert outcome.exit_code == 2 and site.bodies(REVIEWS) == []
+
+
+def test_an_encrypted_image_or_an_endpoint_keeps_its_trust_file(site, saved):
+    site.gpu_trust_mode, saved.count = "bare-metal-receipt-statement", 1
+    result = document(order(str(uuid.uuid4()), "--gpu", "h200"))
+    assert saved.saves == [result["review_id"]] and saved.verifications[0][1] == result["trust_file"]
+
+
+def test_a_machine_with_other_gpus_than_ordered_does_not_verify(site, saved):
+    saved.count = 1
+    outcome = order("pytorch", "--gpu", "h200:8")
+    assert outcome.exit_code == 10 and error(outcome)["code"] == "verification_failed"
+    assert "You ordered 8 × NVIDIA H200" in error(outcome)["message"]
+
+
+def test_a_container_without_a_trust_file_verifies_only_on_gpus(site, saved):
+    saved.count = 1
+    rented = document(order("pytorch", "--gpu", "h200", "--no-wait"))["id"]
+    assert run("wait", rented, "--for", "verified", "--profile", "vms").exit_code == 0
+    assert run("verify", rented, "--profile", "vms").exit_code == 0
+    assert saved.verifications == [(rented, None, "chute-1")] * 2
+    other = str(uuid.uuid4())
+    site.containers[other] = {**copy.deepcopy(site.containers[rented]), "id": other, "gpu": None, "rental": None}
+    for command in (["verify", other], ["wait", other, "--for", "verified"]):
+        outcome = run(*command, "--profile", "vms", "--json")
+        assert outcome.exit_code == 2 and error(outcome)["code"] == "trust_file_required"
+
+
+def test_how_long_a_command_waits_for_gpus(site, saved, monkeypatch):
+    seen = []
+    monkeypatch.setattr(vms_containers, "wait_for", lambda *args, **options: seen.append(args[3]) or pytest.exit("stop"))
+    minutes = {}
+    for name, arguments in {"one": ["--gpu", "h200"], "eight": ["--gpu", "h200:8"], "none": [], "own": ["--gpu", "h200", "--timeout", "5m"]}.items():
+        with pytest.raises(BaseException):  # noqa: B017 - the wait is cut short
+            raise SystemExit(order("ubuntu-24.04", *arguments).exit_code or 1)
+        minutes[name] = seen[-1] // 60 + 1
+    assert minutes == {"one": 30, "eight": 70, "none": 10, "own": 5}
+
+
+def test_a_wait_that_ends_before_the_start_does_not_advise_to_remove_it(site, saved, monkeypatch):
+    site.reads_until_running = 10**6
+    outcome = order("pytorch", "--gpu", "h200", "--timeout", "30")
+    assert outcome.exit_code == 8 and "an hour's wait before you can rent GPUs again" in error(outcome)["hint"]
+
+
+def test_ps_and_get_name_the_gpus_the_price_and_the_end(site, saved):
+    saved.count = 1
+    rented = document(order("pytorch", "--gpu", "h200", "--no-wait"))["id"]
+    site.reads_until_running = 10**6
+    text = run("get", rented, "--profile", "vms").stdout
+    assert "1 × NVIDIA H200" in text and "Getting a GPU. Starting is free." in text and "for 1 hour" in text
+    site.containers[rented].update(state="running", rental=container_rental(1, 10800, running=True, low_balance=True))
+    assert "1 × NVIDIA H200  ends at 2026-12-25T16:50:00Z" in run("ps", "--profile", "vms").stdout
+    assert "less than one more hour" in run("get", rented, "--profile", "vms").stdout
+    site.containers[rented].update(state="deleted", desired_state="completed", rental=container_rental(
+        1, 10800, running=True, end_reason="time_up", message="The rental reached its end time."))
+    assert run("get", rented, "--profile", "vms").stdout.splitlines()[-1] == "The rental reached its end time."
+    outcome = run("wait", rented, "--profile", "vms", "--json")
+    assert outcome.exit_code == 1 and error(outcome)["message"] == "The rental reached its end time."
+
+
+def test_a_launch_without_a_wait_and_a_stop_say_what_they_cost(site, saved):
+    outcome = run("container", "create", "pytorch", "--gpu", "h200", "--no-wait", "--profile", "vms")
+    assert "Getting a GPU. Starting is free." in outcome.stdout
+    (rented,) = site.containers
+    stopping = {"state": "deletion_pending", "desired_state": "stopping", "actions": []}
+    site.op_container_action = lambda args, params, body, headers: site.containers[rented].update(
+        stopping, rental=container_rental(1, 86400, end_reason="stopped", message="You ended this rental.")) or (200, {})
+    text = run("stop", rented, "--profile", "vms").stdout
+    assert "You ended this rental." in text and "you pay nothing, and you can't rent GPUs again for 1 hour" in text
+    # Between its stop and its end nothing is said of a start or a charge.
+    assert vms_gpus.container_lines({"phase": "stopping", "rental": {**container_rental(1, 3600), "step": "Ending"}}) == []
+
+
+def test_the_end_of_a_container_or_vm_can_be_moved(site, saved):
+    saved.count = 1
+    rented = document(order("pytorch", "--gpu", "h200"))["id"]
+    outcome = run("container", "ttl", rented, "90m", "--profile", "vms", "--json")
+    assert document(outcome)["ttl"]["expires_at"] == "2026-12-25T15:00:00Z"
+    assert site.bodies("/api/v1/containers/{resource_id}/ttl") == [{"ttl_seconds": 5400}]
+    site.answers.append(("PUT", None, Refusal(422, "gpu_rental_too_long", "These GPUs are rented for 1 to 24 hours.")))
+    outcome = run("container", "ttl", rented, "30h", "--profile", "vms", "--json")
+    assert outcome.exit_code == 2 and error(outcome)["code"] == "gpu_rental_too_long"
+    saved.policy = POLICY
+    cloud = document(order("ubuntu-24.04", "--where", "cloud", "--no-wait"))["id"]
+    assert run("container", "ttl", cloud, "2h", "--profile", "vms").exit_code == 0
+    assert site.bodies("/api/v1/traditional-cloud/containers/{resource_id}/ttl") == [{"ttl_seconds": 7200}]
+    vm_id = rented_vm(site)
+    assert "ends at 2026-12-25T15:00:00Z" in run("vm", "ttl", vm_id, "1h", "--profile", "vms").stdout
+    assert site.bodies("/api/v1/vms/{resource_id}/ttl") == [{"ttl_seconds": 3600}]
+
+
+# --- a VM ------------------------------------------------------------------------------------------------
+
+
+def rented_vm(site, count=1, state="stopped", **rental):
+    vm_id = str(uuid.uuid4())
+    site.vms[vm_id] = {
+        "vm_id": vm_id, "name": "trainer", "backend": "bare-metal", "tee_type": "tdx", "state": state, "os_volume_gb": 100,
+        "actions": [], "gpu": {"identifier": "h200", "count": count}, "rental": vm_rental(count, 100, **{"phase": state, **rental}),
+    }
+    return vm_id
+
+
+@pytest.fixture
+def make(tmp_path):
+    keys, passphrase = tmp_path / "keys", tmp_path / "pass.txt"
+    keys.mkdir()
+    passphrase.write_text("a long passphrase for the test\n")
+    return lambda *arguments: run("vm", "create", "--profile", "vms", "--backup-dir", str(keys), "--passphrase-file",
+                                  str(passphrase), *arguments, "--json")
+
+
+@pytest.mark.parametrize("count", [1, 8])
+def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monkeypatch, tmp_path, count):
+    """With the real trust file: the GPUs ordered are the ones the signed release names."""
+    from owner_vm_support import OWNER, REVIEW, VM_ID, World
+    from chutes.entrypoint import owner_vm as ovm
+    from chutes.entrypoint import owner_vm_state as st
+
+    world = World(tmp_path / "world", monkeypatch, backup=False, gpu=gpus(count))
+    try:
+        st.delete(VM_ID)
+        site.user = OWNER
+        ordered = {"identifier": "h200", "count": count}
+        record = {
+            "schema": ovm.TRUST_RECORD_SCHEMA, "review_id": REVIEW, "vm_id": VM_ID, "reviewed_at": 1792250000.0,
+            "expires_at": 1792250600.0, "owner": OWNER, "backend": "bare-metal", "tee_type": "tdx",
+            "selector": dict(world.selector), "release": "s0-2604.1", "os_volume_gb": 300, "source": {"type": "seed"},
+            "ssh_public_key": None, "zone": None, "gpu": ordered,
+        }
+        reviewed = site.op_vm_review
+
+        def review(args, params, body, headers):
+            status, answer = reviewed(args, params, body, headers)
+            site.vm_reviews[REVIEW] = {**site.vm_reviews.pop(answer["review_id"]), "review_id": REVIEW, "vm_id": VM_ID}
+            record["ssh_public_key"] = body["ssh_public_key"]
+            return status, site.vm_reviews[REVIEW]
+
+        def broker(method, path, body, headers):
+            assert headers["Authorization"] == "Bearer " + KEY
+            if path == "/api/v1/trust":
+                return Response(200, {"schema": ovm.TRUST_ANSWER_SCHEMA, "review_id": REVIEW, "record": copy.deepcopy(record),
+                                      "trust_catalog": world.publisher.envelope(world.catalog_entries)})
+            assert path == "/api/v1/trust-saved"
+            return Response(200, {"schema": ovm.TRUST_SAVED_SCHEMA, "review_id": REVIEW})
+
+        def unlock(self, rescue=False, accept_reinitialise=False):
+            site.vms[VM_ID].update(state="running", rental=vm_rental(
+                count, 300, "running", charged_from="2026-12-25T14:00:00Z", charged_now=True, ends_at="2026-12-25T19:00:00Z",
+                ends_at_estimated=False, new_disk=False, wait_until=None))
+            return ovm.Outcome("unlocked", st.load(VM_ID), {"endpoint": {"host": "h"}})
+
+        site.op_vm_review, site.broker = review, broker
+        monkeypatch.setattr(ovm.OwnerVmClient, "run", unlock)
+        outcome = make("--gpu", f"h200:{count}", "--name", "trainer", "--os-volume", "300", "--ttl", "5h")
+        assert outcome.exit_code == 0, outcome.output
+        result = document(outcome)
+        (body,) = site.bodies(VM_REVIEWS)
+        # The site chooses the part of the machine and its boot stage.
+        assert body["gpu_count"] == count and "artifact_id" not in body and body["os_volume_gb"] == 300
+        assert site.bodies(VM_LAUNCH) == [{"ttl_seconds": 18000}]
+        assert result["unlocked"] is True and result["gpu"]["count"] == count and result["ttl_seconds"] == 18000
+        assert result["price"] == {"hourly_usd": round(3.95 * count, 2), "currency": "USD", "per_gpu_hourly_usd": 3.95,
+                                   "full_day_usd": round(94.8 * count, 2), "disk_day_usd": 0.1}
+        assert result["rental"]["run"]["charged_from"] == "2026-12-25T14:00:00Z"
+        for words in ("that hour is charged", "It stops 5 hours after the charge started", "kept for 24 hours",
+                      "since 2026-12-25T14:00:00Z. It stops at 2026-12-25T19:00:00Z."):
+            assert words in outcome.stderr
+    finally:
+        world.close()
+
+
+@pytest.mark.parametrize("arguments, exit_code, words", [
+    (["--gpu", "h200:4"], 9, "no h200:4 for a VM now; it offers h200:1, h200:8"),
+    (["--gpu", "h200", "--ttl", "2d"], 2, "1 to 24 hours"),
+    (["--gpu", "h200", "--os-volume", "601"], 2, "20 to 600 GiB"),
+    (["--gpu", "h200", "--size", "h200:8"], 2, "different sizes"),
+    (["--gpu", "h200", "--os", "debian-13"], 9, "starts with ubuntu-26.04"),
+    (["--gpu", "h200", "--where", "cloud"], 2, "runs on bare metal with Intel TDX"),
+])
+def test_what_a_vm_with_gpus_does_not_have_is_refused_before_its_review(site, make, arguments, exit_code, words):
+    outcome = make(*arguments)
+    assert outcome.exit_code == exit_code and words in error(outcome)["message"], outcome.output
+    assert not any(method != "GET" for method, _ in site.calls())
+
+
+def test_a_vm_size_without_room_says_the_sites_reason(site, make):
+    site.offers["owner_vm"]["gpu"]["sizes"][0].update(available=False, reason="These GPUs were just taken.")
+    outcome = make("--gpu", "h200")
+    assert outcome.exit_code == 9 and error(outcome)["message"].endswith("These GPUs were just taken.")
+    assert make("--size", "h200:8", "--ttl", "2d").exit_code == 2
+
+
+def test_a_vm_without_its_name_never_has_gpus(site, make, monkeypatch):
+    make()
+    assert "gpu_count" not in site.bodies(VM_REVIEWS)[0]
+    site.offers["owner_vm"]["destinations"]["bare_metal"].update(available=False, reason="Closed.")
+    outcome = make()
+    assert outcome.exit_code == 9 and len(site.bodies(VM_REVIEWS)) == 1
+
+
+def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
+    texts = {
+        rented_vm(site, state="creating", phase="waiting_for_gpu"): "It waits for a free GPU until 2026-12-25T14:46:41Z.",
+        rented_vm(site, state="waiting_for_unlock"): "If nobody unlocks it by then, it stops, and that hour is charged.",
+        rented_vm(site, state="waiting_for_unlock", phase="preparing_disk"): "being prepared, which costs nothing",
+        rented_vm(site, 8, state="running", charged_from="2026-12-25T14:00:00Z", ends_at_estimated=False):
+            "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z.",
+        rented_vm(site, ended_at="2026-12-25T15:00:00Z", new_disk=False, erased_at="2026-12-26T15:00:00Z",
+                  message="Nobody unlocked the VM within an hour, so it was stopped. The time it waited is charged."):
+            "Its disk is kept until 2026-12-26T15:00:00Z and costs $0.10 a day.",
+        rented_vm(site, ended_at="2026-12-25T15:00:00Z", erased_at="2026-12-26T15:00:00Z", message="You stopped this VM."):
+            "Nothing is on its disk yet, and it costs nothing.",
+    }
+    for vm_id, words in texts.items():
+        site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
+        text = run("vm", "get", vm_id, "--profile", "vms").stdout
+        assert words in text, text
+    assert "1 × NVIDIA H200" in run("vm", "list", "--profile", "vms").stdout
+
+
+def test_the_sites_sentence_says_how_a_vm_ended(site):
+    vm_id = rented_vm(site, ended_at="2026-12-25T15:00:00Z", message="No GPU came free. You were not charged for this start.")
+    site.vms[vm_id]["failure_code"] = "vm_gpu_no_capacity"
+    outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
+    assert outcome.exit_code == 1 and error(outcome)["message"].endswith("You were not charged for this start.")
+    assert run("vm", "get", vm_id, "--profile", "vms").stdout.count("You were not charged") == 1
+
+
+def test_start_takes_a_length_and_says_what_is_charged(site):
+    vm_id = rented_vm(site)
+    outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert document(outcome)["state"] == "starting"
+    assert site.bodies("/api/v1/vms/{vm_id}/{action}") == [{"ttl_seconds": 7200}]
+    assert f"vms vm unlock {vm_id}" in outcome.stderr and "The charge starts then" in outcome.stderr
+    assert run("vm", "start", vm_id, "--profile", "vms").exit_code == 0
+    assert site.bodies("/api/v1/vms/{vm_id}/{action}")[-1] is None
+    site.answers.append(("POST", None, Refusal(409, "gpu_machine_taken", "All GPUs are in use. The next one is free at about 18:00 UTC.")))
+    outcome = run("vm", "start", vm_id, "--profile", "vms", "--json")
+    assert outcome.exit_code == 9 and "free at about 18:00 UTC" in error(outcome)["message"]
+
+
+def test_start_of_a_vm_without_gpus_goes_through_the_broker_and_takes_no_length(site, monkeypatch):
+    from chutes.entrypoint import owner_vm
+
+    vm_id = rented_vm(site)
+    del site.vms[vm_id]["gpu"], site.vms[vm_id]["rental"]
+    asked = []
+    monkeypatch.setattr(owner_vm.BrokerPlatform, "act", lambda self, state, op, **body: asked.append(op) or {"state": "starting"})
+    assert run("vm", "start", vm_id, "--profile", "vms").exit_code == 0 and asked == ["start"]
+    outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms", "--json")
+    assert outcome.exit_code == 2 and "for a VM with GPUs" in error(outcome)["message"] and asked == ["start"]
+
+
+def test_stop_says_how_long_the_disk_is_kept(site, monkeypatch):
+    from chutes.entrypoint import owner_vm
+
+    vm_id = rented_vm(site, state="running")
+    monkeypatch.setattr(owner_vm.BrokerPlatform, "act", lambda self, state, op, **body: {"state": "stopping"})
+    text = run("vm", "stop", vm_id, "--profile", "vms").stdout
+    assert "kept for 24 hours after the stop and costs $0.10 a day" in text
+    del site.vms[vm_id]["gpu"]
+    assert "disk" not in run("vm", "stop", vm_id, "--profile", "vms").stdout
+
+
+def test_a_refused_start_through_the_broker_is_a_sentence_too():
+    from chutes.entrypoint import website_auth as auth
+
+    for code in ("gpu_machine_taken", "gpu_rental_open", "gpu_rental_wait", "gpu_availability_unknown", "gpu_vm_closed"):
+        assert str(auth.BrokerRefusal(auth.OWNER_VM_PATH, 409, code)).endswith(auth.OWNER_VM_PROBLEMS[code] + ".")
+
+
+# --- over MCP ----------------------------------------------------------------------------------------------
+
+
+def test_the_mcp_tools_order_gpus(site, saved, make, monkeypatch, tmp_path):
+    from test_vms_mcp import call
+
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count = 8
+    failed, listed = call("offers", {"kind": "gpu"})
+    assert not failed and len(listed["items"]) == 4
+    failed, found = call("container_create", {"image": "pytorch", "gpu": "h200:8", "ttl": "2h"})
+    assert not failed and found["gpu"]["count"] == 8 and site.bodies(REVIEWS)[-1]["gpu_count"] == 8
+    failed, moved = call("container_ttl", {"id": found["id"], "length": "3h"})
+    assert not failed and moved["kind"] == "ttl"
+    failed, refused = call("container_create", {"image": "pytorch", "gpu": "h200", "vcpus": 4})
+    assert failed and refused["error"]["exit_code"] == 2
+    vm_id = rented_vm(site)
+    failed, started = call("vm_start", {"id": vm_id, "ttl": "2h"})
+    assert not failed and started["state"] == "starting"
+    failed, moved = call("vm_ttl", {"id": vm_id, "length": "3h"})
+    assert not failed and site.bodies("/api/v1/vms/{resource_id}/ttl") == [{"ttl_seconds": 10800}]
+    failed, refused = call("vm_create", {"backup_dir": str(tmp_path / "keys"), "passphrase_file": str(tmp_path / "pass.txt"),
+                                         "gpu": "h200", "ttl": "2d"})
+    assert failed and refused["error"]["code"] == "gpu_rental_too_long"
+    failed, found = call("image_import", {"reference": "ghcr.io/acme/train:1", "gpu": True})
+    assert not failed and found["compute_type"] == "gpu"
+
+
+# --- the words ----------------------------------------------------------------------------------------------
+
+
+def test_the_size_a_command_names():
+    assert vms_gpus.asked("h200", None, "--offer") == "h200:1" == vms_gpus.asked(None, "h200:1", "--offer")
+    assert vms_gpus.asked(None, None, "--offer") is None is vms_gpus.asked(None, "bare-metal-tdx", "--offer")
+    # A VM size without GPUs has an id with two colons.
+    assert vms_gpus.asked(None, "a7926ccf-36c7-4008-ad4b-c832597d5a57:4:16384", "--size") is None
+
+
+def test_the_lines_say_nothing_the_site_did_not():
+    assert vms_gpus.container_lines({"rental": None}) == vms_gpus.vm_lines({}) == []
+    assert vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {"run": None}})}) == []
+    assert vms_gpus.kept_line({"rental": {"disk": {"keep_hours": 0}}}) is None
+    assert vms_gpus.review_lines(None, None)[-1].startswith("It stops 24 hours after")
+    assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-1]
+    assert vms_vms.vm_view({"gpu": {"identifier": "h200", "count": 1}})["rental"] is None
+    json.dumps(vms_containers.view({"id": "x", "gpu": {"count": 1}, "rental": container_rental(1, 3600)}, "job"))

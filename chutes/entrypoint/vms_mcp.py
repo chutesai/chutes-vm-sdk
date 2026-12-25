@@ -56,8 +56,9 @@ never retry; 12 a platform error: retry with the same idempotency_key. Pass idem
 creates and a ttl, and delete what you create when you are done. Tools that stop or delete take \
 confirm: set it to true only after the user agrees. container_exec, container_logs and \
 container_cp reach a running container over a session verified here; container_exec answers the \
-command's own exit_code (124 when its timeout ended it). The docs tool reads the documentation \
-offline.\
+command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
+vm_create) cost dollars per GPU and hour: name the price from offers and take them only when the \
+user asked for GPUs. The docs tool reads the documentation offline.\
 """
 
 # MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
@@ -254,7 +255,17 @@ Labels = Annotated[Optional[Dict[str, str]], Field(description="Labels k: v on w
 Ttl = Annotated[
     Optional[str],
     Field(description="End it after this long: 60s to 90d, e.g. 90m, 2h (the site enforces it): a "
-                      "container is stopped and its machine deleted, a VM is stopped and deleted."),
+                      "container is stopped and its machine deleted, a VM is stopped and deleted. With gpu 1h to "
+                      "24h from when it runs (24h without ttl), and a VM is only stopped."),
+]
+Gpu = Annotated[
+    Optional[str],
+    Field(description="GPUs by the hour, only when the user asked for them: h200 (one) or h200:8 (a whole machine), "
+                      "as offers with kind gpu lists them with their price and whether they are free."),
+]
+Length = Annotated[
+    str,
+    Field(description="From now: 60s to 90d, e.g. 90m, 2h; with GPUs up to 24h after it started running."),
 ]
 Where = Annotated[
     Optional[Literal["bare-metal", "cloud"]],
@@ -326,7 +337,11 @@ def build_server(profile: Optional[str] = None):
     def whoami():
         return answer("whoami", call_command, entry("vms_account").whoami, profile=profile)
 
-    @tool("offers", "read", "What can run now and its list price per hour, cheapest first.")
+    @tool(
+        "offers", "read",
+        "What can run now and its list price per hour, cheapest first. GPU sizes are listed too (kind gpu: only they, "
+        "for containers and VMs), each with available, and availability.text when it is taken.",
+    )
     def offers(
         kind: Annotated[Literal["container", "vm", "gpu"], Field(description="container, vm or gpu.")] = "container",
         where: Where = None,
@@ -356,18 +371,20 @@ def build_server(profile: Optional[str] = None):
         "Run a confidential container (vms run): review, save its trust file, launch, wait until it runs and "
         "verify it, in one call. It accepts the reviewed price and base-image policy and names both. Billed "
         "from launch until deleted: pass ttl and idempotency_key. A container that does not verify answers exit "
-        "10 and is left for inspection.",
+        "10 and is left for inspection. With gpu it runs on GPUs by the hour, billed once it runs; it ends by itself "
+        "and everything on it is erased then.",
     )
     def container_create(
-        image: Annotated[str, Field(description="An OS (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a public image by digest, or an image id.")],
+        image: Annotated[str, Field(description="An OS (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a public image by digest, or an image id. With gpu also pytorch: Ubuntu with PyTorch and CUDA.")],
         where: Where = None,
         tee: Tee = None,
         region: Region = None,
         offer: Annotated[Optional[str], Field(description="An offer id from offers.")] = None,
+        gpu: Gpu = None,
         name: Annotated[Optional[str], Field(description="Its name: 1-47 lowercase letters, digits and hyphens.")] = None,
-        vcpus: Annotated[int, Field(ge=1, le=64, description="Bare metal: vCPUs.")] = 2,
-        memory_gib: Annotated[float, Field(ge=0.5, le=1024, description="Bare metal: memory in GiB.")] = 2,
-        disk_gib: Annotated[int, Field(ge=1, le=1024, description="Scratch disk in GiB.")] = 10,
+        vcpus: Annotated[Optional[Annotated[int, Field(ge=1, le=64)]], Field(description="Bare metal: vCPUs (default 2; not with gpu).")] = None,
+        memory_gib: Annotated[Optional[Annotated[float, Field(ge=0.5, le=1024)]], Field(description="Bare metal: memory in GiB (default 2; not with gpu).")] = None,
+        disk_gib: Annotated[Optional[Annotated[int, Field(ge=1, le=1024)]], Field(description="Scratch disk in GiB (default 10; with gpu all of the size's).")] = None,
         command: Annotated[Optional[str], Field(description="Your image's command (split like a shell).")] = None,
         ports: Annotated[Optional[List[int]], Field(description="Application ports to open.")] = None,
         egress: Annotated[bool, Field(description="Allow outbound internet access.")] = False,
@@ -383,12 +400,12 @@ def build_server(profile: Optional[str] = None):
         ttl: Ttl = None,
         labels: Labels = None,
         wait: Annotated[bool, Field(description="Wait until it runs and is verified.")] = True,
-        timeout: Timeout = "10m",
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with one GPU 30m, with eight 70m).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         return answer(
             "run", call_command, entry("vms_containers").create, image=image, profile=profile, name=name, where=where,
-            tee=tee, region=region, offer=offer, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
+            tee=tee, region=region, offer=offer, gpu=gpu, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
             port=ports, egress=egress, root=root, volume=volume_id, volume_phrase_file=_path(volume_phrase_file),
             volume_phrase_fd=None, easy_connect=easy_connect, endpoint=endpoint_mode,
             endpoint_port=endpoint_port, route=routes, caller=callers, policy_sha256=policy_sha256, ttl=ttl,
@@ -420,7 +437,7 @@ def build_server(profile: Optional[str] = None):
             timeout=timeout,
         )
 
-    @tool("container_verify", "read", "Verify a running container again now, against the trust file saved when it was made. Exit 10 if it does not verify.")
+    @tool("container_verify", "read", "Verify a running container again now, against the trust file saved when it was made (on GPUs without one, against Chutes' published reference). Exit 10 if it does not verify.")
     def container_verify(
         id: ContainerId,  # noqa: A002
         details: Annotated[bool, Field(description="Every check and measurement.")] = False,
@@ -445,6 +462,10 @@ def build_server(profile: Optional[str] = None):
     @tool("container_start", "change", "Start a stopped container again, where the site offers it (a container whose machine was deleted at stop answers exit 6).")
     def container_start(id: ContainerId, idempotency_key: IdempotencyKey = None):  # noqa: A002
         return answer("start", call_command, entry("vms_containers").start, container_id=id, profile=profile, idempotency_key=idempotency_key)
+
+    @tool("container_ttl", "change", "Move a container's end: it ends this long from now, instead of when it would.")
+    def container_ttl(id: ContainerId, length: Length):  # noqa: A002
+        return answer("container ttl", call_command, entry("vms_containers").ttl_container, container_id=id, length=length, profile=profile)
 
     @tool(
         "container_delete", "destroy",
@@ -554,7 +575,8 @@ def build_server(profile: Optional[str] = None):
         "vm_create", "create",
         "Create an owner VM and unlock it: review, save its trust file (its keys are made on this computer), write "
         "the key backup into backup_dir, launch, wait and unlock. The backup passphrase is read from a file. Billed "
-        "until deleted: pass ttl and idempotency_key.",
+        "until deleted: pass ttl and idempotency_key. With gpu it has GPUs by the hour, billed from when its new disk "
+        "is ready to its stop; the disk is erased a while after a stop (vm_get: rental.disk.erased_at).",
     )
     def vm_create(
         backup_dir: Annotated[str, Field(description="An existing directory for the key backups.")],
@@ -563,21 +585,22 @@ def build_server(profile: Optional[str] = None):
         where: Where = None,
         tee: Tee = None,
         size: Annotated[Optional[str], Field(description="A size id from offers with kind vm.")] = None,
+        gpu: Gpu = None,
         os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
         image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
-        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, with one GPU up to 1024, with eight up to 4096.")] = None,
+        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, with one GPU up to 1024, with eight up to 4096 (default: the smallest; with GPUs 100).")] = None,
         ssh_public_key: Annotated[Optional[str], Field(description="Root's SSH public key file (default: this computer's profile key).")] = None,
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
         ttl: Ttl = None,
         labels: Labels = None,
         wait: Annotated[bool, Field(description="Wait until the VM waits for its unlock.")] = True,
         unlock: Annotated[bool, Field(description="Unlock it once it waits.")] = True,
-        timeout: Timeout = "30m",
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with eight GPUs 70m, longer for a large disk).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         return answer(
             "vm create", call_command, entry("vms_vms").create, profile=profile, name=name, where=where, tee=tee, size=size,
-            os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
+            gpu=gpu, os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
             backup_dir=_path(backup_dir), passphrase_file=_path(passphrase_file), policy_sha256=policy_sha256,
             ttl=ttl, label=_labels(labels), wait=wait, unlock=unlock, timeout=timeout,
             idempotency_key=idempotency_key,
@@ -598,6 +621,25 @@ def build_server(profile: Optional[str] = None):
         timeout: Timeout = "30m",
     ):
         return answer("vm wait", call_command, entry("vms_vms").wait, vm_id=id, profile=profile, for_=until, timeout=timeout)
+
+    @tool(
+        "vm_start", "change",
+        "Start a stopped owner VM made on this computer. It then waits for its unlock: vm_wait until locked, then "
+        "vm_unlock. One with GPUs starts only while a GPU is free, is billed from when it waits, and stops after ttl.",
+    )
+    def vm_start(
+        id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
+        ttl: Annotated[Optional[str], Field(description="With GPUs: stop it this long after its charge starts, 1h to 24h (default 24h).")] = None,
+    ):
+        return answer("vm start", lambda: call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl))
+
+    @tool("vm_unlock", "change", "Verify an owner VM made on this computer that waits for its unlock, then send it its keys from here.")
+    def vm_unlock(id: Annotated[str, Field(description="A VM id.")]):  # noqa: A002
+        return answer("vm unlock", lambda: call_command(entry("vm").unlock, vm_id=id, profile=site()))
+
+    @tool("vm_ttl", "change", "Move an owner VM's end: it ends this long from now, instead of when it would.")
+    def vm_ttl(id: Annotated[str, Field(description="A VM id.")], length: Length):  # noqa: A002
+        return answer("vm ttl", call_command, entry("vms_vms").ttl, vm_id=id, length=length, profile=profile)
 
     @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. Needs confirm.")
     def vm_stop(id: Annotated[str, Field(description="A VM id.")], confirm: Confirm = False):  # noqa: A002
@@ -664,12 +706,13 @@ def build_server(profile: Optional[str] = None):
     @tool("image_import", "change", "Import a public container image (Docker Hub, GHCR, Quay, public ECR, registry.k8s.io) for your containers; an earlier import of the same reference is reused.")
     def image_import(
         reference: Annotated[str, Field(description="A public image reference with a tag or digest.")],
+        gpu: Annotated[bool, Field(description="For containers on GPUs (an import is for one kind of machine).")] = False,
         wait: Annotated[bool, Field(description="Wait until it is ready.")] = True,
         timeout: Timeout = "10m",
         idempotency_key: IdempotencyKey = None,
     ):
         return answer(
-            "image import", call_command, entry("vms_resources").image_import, reference=reference, profile=profile, wait=wait,
+            "image import", call_command, entry("vms_resources").image_import, reference=reference, profile=profile, gpu=gpu, wait=wait,
             timeout=timeout, idempotency_key=idempotency_key,
         )
 

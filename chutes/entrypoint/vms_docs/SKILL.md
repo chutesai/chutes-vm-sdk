@@ -1,6 +1,6 @@
 ---
 name: vms
-description: Run, verify and clean up confidential containers and VMs on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container or VM on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
+description: Run, verify and clean up confidential containers and VMs, with or without GPUs, on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container, a VM or a GPU (NVIDIA H200) on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
 ---
 
 # vms.chutes.ai with the `vms` command
@@ -37,7 +37,7 @@ Chutes balance until it is deleted.
   | 6 | conflict: another state, or an idempotency key reused | read the state, then decide |
   | 7 | the balance is below what the action needs | ask the user to add credits |
   | 8 | a wait timed out; the resource still exists | wait again, or delete it |
-  | 9 | no capacity or offer for this choice | choose another `--where`, `--tee` or `--region` |
+  | 9 | no capacity or offer for this choice | choose another `--where`, `--tee` or `--region`; with `--gpu` tell the user until when they are taken |
   | 10 | verification failed | stop and report; never retry |
   | 11 | rate limited after the client's own retries | wait, then run it again |
   | 12 | platform or network error | run it again with the same idempotency key |
@@ -89,6 +89,37 @@ The VM's keys are made on this computer and backed up into the backup directory 
 read from the file). Run the VM commands on the computer that created it.
 `vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
 
+## GPUs by the hour
+
+GPUs cost dollars per GPU and hour. Take them only when the user asked for GPUs, and name the price
+and the length first (`hourly_usd` times the hours).
+
+```sh
+vms offers --kind gpu --json            # sizes for containers and VMs: hourly_usd, available, reason
+vms run pytorch --gpu h200 --ttl 3h --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
+vms exec ID --json -- nvidia-smi
+vms cp ID:/tmp/results ./results        # before it ends: everything on it is erased then
+vms rm ID --yes --json                  # done: this ends the charge
+```
+
+- `--gpu h200` is one GPU, `--gpu h200:8` a whole machine. Without `--gpu` no command takes GPUs.
+  `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
+- Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
+  (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
+- Images: `pytorch` (Ubuntu with PyTorch and CUDA), an OS from the offer's `images.os`, or a public
+  image. The rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. Add
+  `--egress` to download models or packages.
+- Starting takes a few minutes with one GPU and about 25 with eight, and costs nothing. Exit 8: it is
+  still starting, so run `vms wait ID --for verified --json`. Don't remove it: ending it before it runs
+  means an hour's wait before the next rental.
+- Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
+  and the site's minimum.
+- A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file
+  pass.txt --json`. The charge begins when its new disk is ready and ends when you stop it
+  (`vms vm stop ID`). Its disk is erased a day after the stop (`rental.disk.erased_at` in `vms vm get`).
+  After `vms vm start ID --ttl 4h`, unlock it at once (`vms vm wait ID --for locked`, then
+  `vms vm unlock ID`): the wait for an unlock is charged.
+
 ## The account
 
 ```sh
@@ -120,7 +151,7 @@ vms whoami --json                                         # "credential": "gamma
 ## MCP
 
 When the `vms` MCP server is connected (`claude mcp add vms -- vms mcp`, or
-`codex mcp add vms -- vms mcp`), its tools (`offers`, `container_create`, `container_list`,
+`codex mcp add vms -- vms mcp`), its tools (`offers`, `container_create` with `gpu` for GPUs, `container_list`,
 `container_verify`, `container_delete`, ...) answer the same JSON as `--json`. Tools that stop or
 delete take `confirm: true`: set it only for what you made in this task, or once the user agrees.
 In a running container, `container_exec` runs a command (`argv`, no shell; it answers `exit_code`,

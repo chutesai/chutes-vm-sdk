@@ -372,6 +372,11 @@ def idempotency_key(value: Optional[str] = None) -> str:
     return value
 
 
+def may_repeat(value: Optional[str]) -> bool:
+    """Whether a command named its idempotency key, so that it may be sent again for the first result."""
+    return value is not None or bool(os.environ.get(IDEMPOTENCY_ENV))
+
+
 def derived_uuid(key: str, purpose: str) -> str:
     """A UUID for one step of a command run with ``key`` (the website keys some steps by UUID):
     the key itself when it is a UUID and the step is the command's own, else a UUID derived from

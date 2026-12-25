@@ -9,6 +9,7 @@ import requests
 import typer
 
 from chutes import cli_contract, vms_api
+from chutes.entrypoint import vms_gpus
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
 
 # The bare-metal sizes the site offers a container (its Deploy page and docs); a custom size is
@@ -102,9 +103,9 @@ def _sort(items) -> list:
 
 
 def container_offers(catalog, cloud, pricing) -> tuple:
-    """``(items, notes)``: where a container can run now, cheapest first: each bare-metal pool
-    TEE (and each Intel TDX location) at its smallest size, and each Traditional Cloud machine
-    offer."""
+    """``(items, notes)``: where a container without GPUs can run now, cheapest first: each
+    bare-metal pool TEE (and each Intel TDX location) at its smallest size, and each Traditional
+    Cloud machine offer."""
     items, notes = [], []
     if isinstance(catalog, dict) and catalog.get("available") and isinstance(catalog.get("pool"), dict):
         pool = catalog["pool"]
@@ -177,7 +178,7 @@ def container_offers(catalog, cloud, pricing) -> tuple:
 
 
 def vm_offers(catalog, pricing) -> tuple:
-    """``(items, notes)``: the owner-VM sizes the site offers now, cheapest first."""
+    """``(items, notes)``: the owner-VM sizes without GPUs the site offers now, cheapest first."""
     block = catalog.get("owner_vm") if isinstance(catalog, dict) else None
     items, notes = [], []
     if not isinstance(block, dict) or not block.get("enabled"):
@@ -222,8 +223,6 @@ def vm_offers(catalog, pricing) -> tuple:
                     "data_volumes": size.get("data_volumes"),
                     "os_volume_gb": volume,
                     "hourly_usd": hourly,
-                    # {"identifier", "count"}, as the review names them; only a size with GPUs has it.
-                    **({"gpu": size["gpu"]} if size.get("gpu") is not None else {}),
                 }
             )
     return _sort(items), notes
@@ -266,7 +265,8 @@ def offers(
     tee: Optional[str] = typer.Option(None, "--tee", help="tdx or snp."),
     region: Optional[str] = typer.Option(None, "--region", help="A Traditional Cloud region, e.g. us-central1."),
 ):
-    """What can run now and its list price, cheapest first (the site's catalogs and rate card)."""
+    """What can run now and its list price, cheapest first (the site's catalogs and rate card). GPU
+    sizes are listed for a container and for a VM (--kind gpu: both), also while none is free."""
     try:
         name = site(profile)
         if kind not in ("container", "vm", "gpu"):
@@ -279,7 +279,13 @@ def offers(
         elif kind == "vm":
             items, notes = vm_offers(catalog, pricing)
         else:
-            items, notes = [], ["GPU machines are not offered on this site now."]
+            items, notes = [], []
+        for name_, found in (("container", vms_gpus.container_offers), ("vm", vms_gpus.vm_offers)):
+            if kind in (name_, "gpu"):
+                more, said = found(catalog)
+                items, notes = items + more, notes + said
+        if kind == "gpu" and not items:
+            notes.append(vms_gpus.NOT_OFFERED)
         items = filtered(items, where=where, tee=tee, region=region)
     except ERRORS as exc:
         cli_contract.fail(exc)
@@ -289,11 +295,16 @@ def offers(
     if not items:
         typer.echo("No offer matches.")
     for item in items:
+        if item.get("gpu"):
+            typer.echo(vms_gpus.offer_line(item))
+            continue
         place = item.get("zone") or item.get("location") or ("chosen at launch" if item["where"] == "bare-metal" else "")
         typer.echo(
             f"{item['id']}  {item['where']}  {TEE_NAMES.get(item['tee'], item['tee'])}  "
             f"{item['vcpus']} vCPU {(item['memory_mib'] or 0) // 1024} GiB  {hourly_text(item['hourly_usd'])}  {place}"
         )
+    for line in vms_gpus.terms([item for item in items if item.get("gpu")]):
+        typer.echo(line)
     cli_contract.items(
         "offer_list", items, workload=kind, notes=notes, account_pricing=account,
         currency="USD", as_of=pricing.get("as_of") if isinstance(pricing, dict) else None,

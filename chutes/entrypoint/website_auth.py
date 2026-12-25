@@ -567,6 +567,12 @@ OWNER_VM_PROBLEMS = {
     "owner_vm_volume_operation_pending": (
         "a data volume attach or detach of this VM is still in progress; try again once it ends"
     ),
+    # Start of a VM with GPUs.
+    "gpu_machine_taken": "no GPU is free for this VM right now; try again later (vms offers --kind gpu)",
+    "gpu_availability_unknown": "the site can't tell right now whether a GPU is free; try again in a minute",
+    "gpu_rental_open": "your account has as many GPUs as it can have at a time; end a container or VM with GPUs first",
+    "gpu_rental_wait": "your last GPUs were given back before they ran; you can start again an hour after that",
+    "gpu_vm_closed": "VMs with GPUs are not offered right now",
 }
 
 

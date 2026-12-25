@@ -43,7 +43,7 @@ from typing import List, Optional
 import typer
 
 from chutes import cli_contract, vms_api
-from chutes.entrypoint import vms_containers, vms_session, vms_tunnel
+from chutes.entrypoint import vms_containers, vms_session, vms_tunnel, vms_verify
 from chutes.entrypoint.container_unlock import container_app
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile, with_connection_profile
 
@@ -174,24 +174,13 @@ def establish(
 
     _, _, pinned_ssl_context, _, _ = c._require_verifier()
     instance = c._lookup_or_exit(c._server_id_from_job, job)
-    if server_id is not None and instance != server_id:
-        c.err_console.print(
-            "[red]the website lists this container on another machine than it connects to: nothing "
-            "was sent. Try again.[/red]"
-        )
-        raise c._verification_failed()
+    vms_verify.require_same_server(instance, server_id)
     target = c._lookup_or_exit(
         c._resolve_target, instance, None, attest_port, provision_port, ssh_port, None, manifest, None,
         receipt_mode=False,
     )
-    if trust_file is None and (
-        target.get("compute_type") != "gpu" or target.get("placement_binding") is None
-    ):
-        c.err_console.print(
-            "[red]this container is not on a GPU machine: verifying it needs the trust file saved "
-            "when it was made[/red]"
-        )
-        raise c._refused("trust_file_required")
+    if trust_file is None:
+        vms_verify.require_gpu_machine(target)
     port = c._overlay_ssh_port(target)
     if port is None:
         c.err_console.print("[red]this container exposes no SSH listener[/red]")

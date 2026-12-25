@@ -299,8 +299,8 @@ vms run pytorch --gpu h200 --ttl 3h --egress --json          # one GPU in a cont
 vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
 
-- **The size:** `--gpu h200` is one GPU, `h200:1` in the list. Without `--gpu` no command takes a machine
-  with GPUs, and the other lists don't name them. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
+- **The size:** `--gpu h200` is one GPU, `h200:1` in the list. Without `--gpu` no order takes a machine
+  with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
 - **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
   the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
@@ -315,7 +315,8 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
   the size's disk unless you name less.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
-  disk (about a second per GiB) cost nothing. `vms vm create` does all of that. When you start it again
+  disk (about a second per GiB) cost nothing. Only after five starts in 24 hours that ended before their
+  disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again
   (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
   If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the
   charge begins, you can't rent GPUs again for an hour. After a stop its disk is kept

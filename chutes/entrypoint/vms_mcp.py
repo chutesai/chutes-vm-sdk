@@ -609,7 +609,8 @@ def build_server(profile: Optional[str] = None):
         "Create an owner VM and unlock it: review, save its trust file (its keys are made on this computer), write "
         "the key backup into backup_dir, launch, wait and unlock. The backup passphrase is read from a file. Billed "
         "until deleted: pass ttl and idempotency_key. With gpu it has GPUs by the hour, billed from when its new disk "
-        "is ready to its stop; the disk is erased a while after a stop (vm_get: rental.disk.erased_at).",
+        "is ready to its stop (after five starts in 24 hours that ended before that, from when it waits for the unlock); "
+        "the disk is erased a while after a stop (vm_get: rental.disk.erased_at).",
     )
     def vm_create(
         backup_dir: Annotated[str, Field(description="An existing directory for the key backups.")],

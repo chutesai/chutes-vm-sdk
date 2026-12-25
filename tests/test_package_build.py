@@ -13,7 +13,7 @@ from packaging.version import Version
 from chutes import _version
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-VERSION = "0.7.1+vms.12"
+VERSION = "0.7.1+vms.13"
 PACKAGE_DATA = (
     "vms-publisher.pem",
     "vms-receipt-anchors.json",
@@ -55,7 +55,7 @@ def test_the_distribution_version_is_the_base_version_with_the_release_label():
     assert version == VERSION
     parsed = Version(version)
     assert parsed.public == _version.version
-    assert parsed.local == "vms.12"
+    assert parsed.local == "vms.13"
 
 
 def test_the_wheel_installs_the_command_as_chutes_and_as_vms(tmp_path):
@@ -90,9 +90,18 @@ def test_the_wheel_carries_the_package_data_byte_for_byte(tmp_path):
 
 
 def test_the_wheel_build_is_reproducible(tmp_path):
-    first, _ = _build(tmp_path, "a")
-    second, _ = _build(tmp_path, "b")
+    """Also between builders whose umask differs: a wheel records its files' modes."""
+    before = os.umask(0o002)
+    try:
+        first, _ = _build(tmp_path, "a")
+        os.umask(0o077)
+        second, _ = _build(tmp_path, "b")
+    finally:
+        os.umask(before)
     assert first.read_bytes() == second.read_bytes()
+    with zipfile.ZipFile(first) as archive:
+        modes = {oct(item.external_attr >> 16 & 0o777) for item in archive.infolist() if not item.filename.endswith("/RECORD")}
+    assert modes == {"0o644"}  # RECORD has a mode of its own, the same everywhere
 
 
 def test_the_runtime_wheel_differs_only_in_an_empty_pin_table(tmp_path):

@@ -661,6 +661,7 @@ def review_lines(rental, seconds: Optional[int]) -> list:
     length = hours(seconds or _whole(_dict(rental.get("limits")).get("default_seconds")) or 24 * HOUR)
     return [
         "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing.",
+        "Only after five starts in 24 hours that ended before their disk was ready, it starts as soon as the VM waits for your unlock.",
         "If nobody unlocks the VM within an hour, it stops, and that hour is charged.",
         f"It stops {length} after the charge started. {kept}",
         "If you stop it before the charge begins, you can't rent GPUs again for "
@@ -671,7 +672,10 @@ def review_lines(rental, seconds: Optional[int]) -> list:
 def unlock_line(resource: dict) -> str:
     """After a Start of a VM with GPUs: what its owner has to do, and from when it is charged."""
     run = (resource.get("rental") or {}).get("run") or {}
-    charged = "The charge starts when its new disk is ready" if run.get("new_disk") else "The charge starts then"
+    charged = (
+        "The charge starts when its new disk is ready (only after five starts in 24 hours that ended before that, as soon as it waits)"
+        if run.get("new_disk") else "The charge starts then"
+    )
     command = first_unlock(resource.get("id")) if run.get("new_disk") else f"vms vm unlock {resource.get('id')}"
     return (
         f"Unlock it as soon as it waits: {command}. {charged}; if nobody unlocks it within an "

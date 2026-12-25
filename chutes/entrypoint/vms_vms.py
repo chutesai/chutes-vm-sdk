@@ -201,7 +201,7 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
     elif vms_api.credential(profile) is None:
         _echo(
             "This computer keeps nothing of this VM, and without a vms API key it can't see whether the VM has GPUs. One with "
-            "GPUs starts for 24 hours at its price per hour, which vms auth login and vms vm get show."
+            "GPUs needs its length: vms auth login, then vms vm start VM_ID --ttl 4h."
         )
         return None
     try:

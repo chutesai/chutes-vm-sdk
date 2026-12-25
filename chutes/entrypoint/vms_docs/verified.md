@@ -106,15 +106,15 @@ A VM’s Easy connect is Unlock over SSH: you unlock its disk with a recovery ph
 
 `vms trust show` prints a trust file’s pins and provenance. `--details` on `vms connect`, `vms ssh`, `vms vm connect` and `vms endpoint call` prints the checks and measurements. See [CLI](https://vms.chutes.ai/docs/cli.md).
 
-The checks of the hardware evidence come from chutes-attest, Chutes’ verifier. To install chutes-attest 0.8.5 on its own, with Python 3.10 to 3.12:
+The checks of the hardware evidence come from chutes-attest, Chutes’ verifier. To install chutes-attest 0.13.0 on its own, with Python 3.10 to 3.12:
 
 Install the verifier:
 
 ```
-pip install git+https://github.com/chutesai/chutes-attest@68b8c85979fdb11b3ae6ed6123fee9a864116ed2
+pip install git+https://github.com/chutesai/chutes-attest@deed6720e8ecb544d855cff14b1bb5fe17974a00
 ```
 
-Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-attest/tree/68b8c85979fdb11b3ae6ed6123fee9a864116ed2), the commit tagged v0.8.5.
+Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-attest/tree/deed6720e8ecb544d855cff14b1bb5fe17974a00), the commit tagged v0.13.0.
 
 The sources of other parts these checks rest on:
 

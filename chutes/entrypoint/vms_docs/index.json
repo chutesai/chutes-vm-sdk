@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "64755d092831af5467f5525732c94bac710d45b153bd7e975811e5fd39f14921"
+      "sha256": "97c0d22f643d6462405802b0796012821fe4e6b481f4670697086f3ce1f9c966"
     },
     {
       "id": "mcp",
@@ -24,7 +24,7 @@
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "62df03756413dded0f98c0a9e1865e87726d898e4eec26dc7952781087c6cee8"
+      "sha256": "4cde50e0bf409ce767cc51eac8de0e98ab3126852bf8d0cd0b3589e4e88ef8bb"
     },
     {
       "id": "start",
@@ -73,7 +73,7 @@
       "title": "What\u2019s verified",
       "file": "verified.md",
       "source": "https://vms.chutes.ai/docs/verified.md",
-      "sha256": "e5e0705402f707298d419785a76d1fe7816603919c43cf370469c6f0396c0c41"
+      "sha256": "3e478a2425b424435fcfd0bd1f555f5a21a75f15d9da6dbc36b4cc337d2629bb"
     },
     {
       "id": "limits",

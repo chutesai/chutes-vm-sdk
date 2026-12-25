@@ -42,7 +42,7 @@
     }
   },
   "sdk_wheel": {
-    "filename": "chutes-0.7.1+vms.12-py3-none-any.whl",
+    "filename": "chutes-0.7.1+vms.13-py3-none-any.whl",
     "sha256": "2bcbd6ea32a372408277df5b502690cd2cf2dc10d2f391bd09e5204bda49c3a4"
   },
   "wheels": [

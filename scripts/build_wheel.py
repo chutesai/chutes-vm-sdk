@@ -129,6 +129,7 @@ def build(source: Path, output: Path, epoch: int, runtime: bool) -> dict:
             [sys.executable, "setup.py", "bdist_wheel", "--dist-dir", str(wheel_dir.resolve())],
             cwd=staged,
             env=environment,
+            umask=0o022,  # the wheel records the modes of the files setuptools writes
             stdout=log,
             stderr=subprocess.STDOUT,
             check=True,

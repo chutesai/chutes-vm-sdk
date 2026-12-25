@@ -102,8 +102,8 @@ vms cp ID:/tmp/results ./results        # before it ends: everything on it is er
 vms rm ID --yes --json                  # done: this ends the charge
 ```
 
-- `--gpu h200` is one GPU. Without `--gpu` no command takes GPUs. `--vcpus`, `--memory`, `--region` and
-  `--volume` don't go with it.
+- `--gpu h200` is one GPU. Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
+  again. `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
@@ -122,8 +122,8 @@ vms rm ID --yes --json                  # done: this ends the charge
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
 - A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file
-  pass.txt --json`. The charge begins when its new disk is ready and ends when you stop it
-  (`vms vm stop ID`). Its disk is erased a day after the stop (`rental.disk.erased_at` in `vms vm get`).
+  pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
+  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). Its disk is erased a day after the stop (`rental.disk.erased_at` in `vms vm get`).
   After `vms vm start ID --ttl 4h`, unlock it at once (`vms vm wait ID --for locked`, then
   `vms vm unlock ID`): the wait for an unlock is charged.
 

@@ -2494,7 +2494,7 @@ def saved_result(trust: "OwnerTrust", existed: bool) -> dict:
         "base_image": selector,
     }
     workload = value.get("workload") if isinstance(value.get("workload"), dict) else {}
-    for name in ("container_manifest_digest", "code_sha256"):
+    for name in ("container_manifest_digest", "code_sha256", OVM_GPU):
         if name in workload:
             fields[name] = workload[name]
     return fields

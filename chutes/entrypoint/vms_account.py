@@ -265,8 +265,8 @@ def offers(
     tee: Optional[str] = typer.Option(None, "--tee", help="tdx or snp."),
     region: Optional[str] = typer.Option(None, "--region", help="A Traditional Cloud region, e.g. us-central1."),
 ):
-    """What can run now and its list price, cheapest first (the site's catalogs and rate card). GPU
-    sizes are listed for a container and for a VM (--kind gpu: both), also while none is free."""
+    """What can run now and its list price, cheapest first (the site's catalogs and rate card). Sizes
+    with GPUs are listed with --kind gpu, for containers and VMs, also while none is free."""
     try:
         name = site(profile)
         if kind not in ("container", "vm", "gpu"):
@@ -280,10 +280,12 @@ def offers(
             items, notes = vm_offers(catalog, pricing)
         else:
             items, notes = [], []
-        for name_, found in (("container", vms_gpus.container_offers), ("vm", vms_gpus.vm_offers)):
-            if kind in (name_, "gpu"):
-                more, said = found(catalog)
-                items, notes = items + more, notes + said
+        for found in (vms_gpus.container_offers, vms_gpus.vm_offers):
+            sizes, said = found(catalog)
+            if kind == "gpu":
+                items, notes = items + sizes, notes + said
+            elif sizes and vms_gpus.LISTED not in notes:
+                notes.append(vms_gpus.LISTED)
         if kind == "gpu" and not items:
             notes.append(vms_gpus.NOT_OFFERED)
         items = filtered(items, where=where, tee=tee, region=region)

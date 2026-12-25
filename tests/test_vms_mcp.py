@@ -44,6 +44,8 @@ OTHER_TOOLS = {
     "container_create", "container_start", "container_ttl", "vm_create", "vm_start", "vm_unlock", "vm_ttl", "volume_create",
     "image_import", "endpoint_call",
 }
+# What orders GPUs or moves their end answers with the price first.
+PRICE_TOOLS = {"container_create", "container_ttl", "vm_create", "vm_start", "vm_ttl"}
 ALL_TOOLS = READ_TOOLS | ACCESS_TOOLS | DESTRUCTIVE_TOOLS | OTHER_TOOLS
 
 
@@ -142,7 +144,7 @@ def test_the_tools_their_annotations_and_confirm():
         assert hints.destructive_hint is (name in DESTRUCTIVE_TOOLS | ACCESS_TOOLS), name
         assert hints.open_world_hint is (name != "docs"), name
         properties = tool.input_schema["properties"]
-        assert ("confirm" in properties) is (name in DESTRUCTIVE_TOOLS), name
+        assert ("confirm" in properties) is (name in DESTRUCTIVE_TOOLS | PRICE_TOOLS), name
         if "confirm" in properties:
             assert properties["confirm"]["default"] is False
     # A command may change anything in the container; a copy again gives the same result.

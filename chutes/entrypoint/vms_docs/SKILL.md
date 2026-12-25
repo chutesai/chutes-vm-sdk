@@ -112,6 +112,9 @@ vms rm ID --yes --json                  # done: this ends the charge
 - Starting takes a few minutes with one GPU and about 25 with eight, and costs nothing. Exit 8: it is
   still starting, so run `vms wait ID --for verified --json`. Don't remove it: ending it before it runs
   means an hour's wait before the next rental.
+- An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look at it,
+  and end it with `vms rm ID --yes` or `vms vm stop ID`. After `order_unconfirmed` run the very same command
+  again: it finds that order and makes no second one.
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
 - A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file
@@ -153,7 +156,9 @@ vms whoami --json                                         # "credential": "gamma
 When the `vms` MCP server is connected (`claude mcp add vms -- vms mcp`, or
 `codex mcp add vms -- vms mcp`), its tools (`offers`, `container_create` with `gpu` for GPUs, `container_list`,
 `container_verify`, `container_delete`, ...) answer the same JSON as `--json`. Tools that stop or
-delete take `confirm: true`: set it only for what you made in this task, or once the user agrees.
+delete take `confirm: true`: set it only for what you made in this task, or once the user agrees. With
+`gpu`, the first call answers the price and the end and orders nothing; tell the user, and call again with the
+same values and `confirm: true` once they agree.
 In a running container, `container_exec` runs a command (`argv`, no shell; it answers `exit_code`,
 `stdout`, `stderr`), `container_logs` reads its output and `container_cp` copies files to or from
 it (absolute paths), as `vms exec`, `vms logs` and `vms cp` do.

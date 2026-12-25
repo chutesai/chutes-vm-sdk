@@ -57,8 +57,10 @@ creates and a ttl, and delete what you create when you are done. Tools that stop
 confirm: set it to true only after the user agrees. container_exec, container_logs and \
 container_cp reach a running container over a session verified here; container_exec answers the \
 command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
-vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, and tell the \
-user first what the time costs (hourly_usd from offers times the hours). ttl is required with them. The docs tool reads the documentation offline.\
+vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, with a ttl. The \
+first call answers confirmation_required with the price and the end, and orders nothing: tell the user, and \
+call again with the same values and confirm: true once they agree. vm_start of a VM with GPUs and an end \
+moved to later work the same way. The docs tool reads the documentation offline.\
 """
 
 # MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
@@ -248,6 +250,11 @@ IdempotencyKey = Annotated[
     Field(description="Send the same key to retry safely: a replay returns the first result."),
 ]
 Confirm = Annotated[bool, Field(description="true only after the user agreed to this.")]
+ConfirmPrice = Annotated[
+    bool,
+    Field(description="With GPUs: true only after the user agreed to the price and end that this tool answered for the "
+                      "same values. Without it the tool answers them and orders nothing."),
+]
 LabelFilter = Annotated[
     Optional[List[str]], Field(description="Only those with these labels: k=v or k (all must match).")
 ]
@@ -331,10 +338,22 @@ def build_server(profile: Optional[str] = None):
     def site() -> str:
         return entry("website_auth").required_profile(profile)
 
-    def with_length(gpu, size, ttl) -> None:
-        """An order of GPUs names its length (``ttl``): refused before anything is sent."""
-        if ttl is None and entry("vms_gpus").asked(gpu, size, "size") is not None:
-            raise entry("vms_gpus").length_required()
+    prices = {}
+
+    def agreed(tool: str, which: str, length: Optional[str], find, confirm: bool, key: Optional[str] = None) -> None:
+        """An order of GPUs, or an end moved to later, goes out only for the price that this server told
+        for the same values (``vms_gpus.Quotes``)."""
+        quotes = prices.setdefault("quotes", entry("vms_gpus").Quotes())
+        quotes.require((tool, which, entry("vms_containers").ttl_seconds(length)), find, confirm, key)
+
+    def send(function, order: Optional[tuple], key: Optional[str], given: dict):
+        """Run an order's command. When its answer got lost, the same call may go out again."""
+        try:
+            return call_command(function, **given)
+        except cli_contract.CliExit as exc:
+            if order is not None and exc.error.code == "order_unconfirmed":
+                prices["quotes"].lost((order[0], order[1], entry("vms_containers").ttl_seconds(order[2])), key)
+            raise
 
     # --- the account ----------------------------------------------------------------------
 
@@ -404,13 +423,23 @@ def build_server(profile: Optional[str] = None):
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact base-image policy.")] = None,
         ttl: Ttl = None,
         labels: Labels = None,
+        confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until it runs and is verified.")] = True,
         timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with one GPU 30m, with eight 70m).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
-            with_length(gpu, offer, ttl)
-            return call_command(entry("vms_containers").create, **given)
+            wanted = entry("vms_gpus").asked(gpu, offer, "offer")
+            if wanted is not None:
+                if ttl is None:
+                    raise entry("vms_gpus").length_required()
+                agreed(
+                    "container_create", wanted, ttl,
+                    lambda: entry("vms_containers").quote_order(site(), gpu, offer, ttl, disk_gib, idempotency_key),
+                    confirm, idempotency_key,
+                )
+            sent = ("container_create", wanted, ttl) if wanted is not None else None
+            return send(entry("vms_containers").create, sent, idempotency_key, given)
 
         return answer(
             "run", order, image=image, profile=profile, name=name, where=where,
@@ -472,9 +501,17 @@ def build_server(profile: Optional[str] = None):
     def container_start(id: ContainerId, idempotency_key: IdempotencyKey = None):  # noqa: A002
         return answer("start", call_command, entry("vms_containers").start, container_id=id, profile=profile, idempotency_key=idempotency_key)
 
-    @tool("container_ttl", "change", "Move a container's end: it ends this long from now, instead of when it would.")
-    def container_ttl(id: ContainerId, length: Length):  # noqa: A002
-        return answer("container ttl", call_command, entry("vms_containers").ttl_container, container_id=id, length=length, profile=profile)
+    @tool(
+        "container_ttl", "change",
+        "Move a container's end: it ends this long from now, instead of when it would. With GPUs a later end costs more: "
+        "it answers the price first, and moves the end with confirm.",
+    )
+    def container_ttl(id: ContainerId, length: Length, confirm: ConfirmPrice = False):  # noqa: A002
+        def move(**given):
+            agreed("container_ttl", id, length, lambda: entry("vms_containers").quote_end(site(), id, length), confirm)
+            return call_command(entry("vms_containers").ttl_container, **given)
+
+        return answer("container ttl", move, container_id=id, length=length, profile=profile)
 
     @tool(
         "container_delete", "destroy",
@@ -602,14 +639,24 @@ def build_server(profile: Optional[str] = None):
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
         ttl: Ttl = None,
         labels: Labels = None,
+        confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until the VM waits for its unlock.")] = True,
         unlock: Annotated[bool, Field(description="Unlock it once it waits.")] = True,
         timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with eight GPUs 70m, longer for a large disk).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
-            with_length(gpu, size, ttl)
-            return call_command(entry("vms_vms").create, **given)
+            wanted = entry("vms_gpus").asked(gpu, size, "size")
+            if wanted is not None:
+                if ttl is None:
+                    raise entry("vms_gpus").length_required()
+                agreed(
+                    "vm_create", wanted, ttl,
+                    lambda: entry("vms_vms").quote_order(site(), gpu, size, ttl, os_volume_gib, idempotency_key),
+                    confirm, idempotency_key,
+                )
+            sent = ("vm_create", wanted, ttl) if wanted is not None else None
+            return send(entry("vms_vms").create, sent, idempotency_key, given)
 
         return answer(
             "vm create", order, profile=profile, name=name, where=where, tee=tee, size=size,
@@ -643,10 +690,10 @@ def build_server(profile: Optional[str] = None):
     def vm_start(
         id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
         ttl: Annotated[Optional[str], Field(description="With GPUs, and required then: stop it this long after its charge starts, 1h to 24h.")] = None,
+        confirm: ConfirmPrice = False,
     ):
         def begin():
-            if ttl is None and entry("vms_vms").read_vm(site(), id).get("gpu") is not None:
-                raise entry("vms_gpus").length_required()
+            agreed("vm_start", id, ttl, lambda: entry("vms_vms").quote_start(site(), id, ttl), confirm)
             return call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl)
 
         return answer("vm start", begin)
@@ -655,9 +702,17 @@ def build_server(profile: Optional[str] = None):
     def vm_unlock(id: Annotated[str, Field(description="A VM id.")]):  # noqa: A002
         return answer("vm unlock", lambda: call_command(entry("vm").unlock, vm_id=id, profile=site()))
 
-    @tool("vm_ttl", "change", "Move an owner VM's end: it ends this long from now, instead of when it would.")
-    def vm_ttl(id: Annotated[str, Field(description="A VM id.")], length: Length):  # noqa: A002
-        return answer("vm ttl", call_command, entry("vms_vms").ttl, vm_id=id, length=length, profile=profile)
+    @tool(
+        "vm_ttl", "change",
+        "Move an owner VM's end: it ends this long from now, instead of when it would. With GPUs a later end costs more: "
+        "it answers the price first, and moves the end with confirm.",
+    )
+    def vm_ttl(id: Annotated[str, Field(description="A VM id.")], length: Length, confirm: ConfirmPrice = False):  # noqa: A002
+        def move(**given):
+            agreed("vm_ttl", id, length, lambda: entry("vms_vms").quote_end(site(), id, length), confirm)
+            return call_command(entry("vms_vms").ttl, **given)
+
+        return answer("vm ttl", move, vm_id=id, length=length, profile=profile)
 
     @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. Needs confirm.")
     def vm_stop(id: Annotated[str, Field(description="A VM id.")], confirm: Confirm = False):  # noqa: A002

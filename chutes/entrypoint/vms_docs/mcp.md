@@ -106,7 +106,7 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
   `"ok": false` with `error.code`, `error.exit_code` and `error.hint`. The exit codes are the
   command line's ([agents.md](agents.md#exit-codes)).
 - **Confirmation:** a tool that stops or deletes sends nothing without `confirm: true`; it answers
-  `confirmation_required` (exit 2) instead.
+  `confirmation_required` (exit 2) instead. So does an order of GPUs, with its price (below).
 - **Annotations:** every tool is marked read-only, destructive or neither, idempotent or not, and
   whether it reaches the site, for the agent's approval prompts.
 - **Scopes and budgets:** the site enforces the key's. A refusal is the site's own code:
@@ -120,10 +120,16 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 
 `offers` with `kind: "gpu"` lists the GPU sizes, their price per hour and whether they are free.
 `container_create` and `vm_create` take one with `gpu: "h200"` or `gpu: "h200:8"`, and only then: no
-tool chooses GPUs by itself. `ttl` is required with them, also for `vm_start` of a VM with GPUs: without
-it nothing is ordered (`gpu_length_required`). The server's instructions tell the agent to take GPUs only
-when you asked for them, and to tell you first what the time costs. A key's budget (`vms auth login
---budget 50`) refuses an order whose whole time doesn't fit it.
+tool chooses GPUs by itself. `ttl` is required with them: without it nothing is ordered
+(`gpu_length_required`).
+
+An order takes two calls. The first answers `confirmation_required` with the price for the time, the most
+it can cost and the end (`error.details.quote`); nothing is ordered or reserved. The agent tells you, and
+calls again with the same values and `confirm: true` once you agree. The second call orders only what the
+first one named: another size or length, or a price that has changed, is answered with its price first.
+`vm_start` of a VM with GPUs works the same way, and so do `container_ttl` and `vm_ttl` when they move the
+end to later. The server's instructions tell the agent to take GPUs only when you asked for them. A key's
+budget (`vms auth login --budget 50`) refuses an order whose whole time doesn't fit it.
 [agents.md](agents.md#gpus-by-the-hour) describes the time, the charge and what is erased when.
 
 ### Commands, logs and files in a container

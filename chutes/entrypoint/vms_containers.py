@@ -28,12 +28,14 @@ import requests
 import typer
 
 from chutes import cli_contract, vms_api
-from chutes.entrypoint import vms_account, vms_gpus
+from chutes.entrypoint import vms_account, vms_gpus, vms_orders
 from chutes.entrypoint.container_unlock import container_app
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
 
 ERRORS = vms_account.ERRORS
 DEFAULT_TIMEOUT = 600
+# A launch whose answer got lost is sent again after these many seconds each.
+ORDER_DELAYS = (2, 5, 10, 20)
 POLL_SECONDS = 5
 MAX_POLL_SECONDS = 15
 GCP_TERMINAL = frozenset({"retired", "cancelled", "refused"})
@@ -145,6 +147,85 @@ def launch_body(profile: str, kind: str, ttl, labels) -> Optional[dict]:
         vms_api.require_feature(profile, f"{kind}_labels", "--label")
         body["labels"] = labels
     return body or None
+
+
+def _lost(exc) -> bool:
+    """Whether the site may have done what this request asked for, although no answer says so."""
+    if isinstance(exc, vms_api.ApiError):
+        return (exc.http_status or 0) >= 500 or exc.code in ("idempotency_in_progress", "idempotency_unresolved")
+    return isinstance(exc, requests.RequestException)
+
+
+def send_order(send, look, order, *, kind: str, identifier: str, advice: Optional[str] = None):
+    """The answer of a launch (``send``), which costs money once the site has taken it. When its answer
+    gets lost, the same launch goes out again with its own idempotency key, which never makes a second
+    one; without any answer ``look`` reads what the launch makes. Returns None when only that read shows
+    it. ``order`` (``vms_orders``) keeps the key until the answer is known, so that the same command
+    finds it. Without any answer the refusal says what may exist, and what to do (``advice``)."""
+    order.sending(kind, identifier)
+    error, refused = None, False
+    for delay in (*ORDER_DELAYS, None):
+        try:
+            answer = send()
+            order.done()
+            return answer
+        except (requests.RequestException, vms_api.ApiError) as exc:
+            refused = not _lost(exc)
+            if refused and error is None and not order.found:
+                order.done()
+                raise
+            error = cli_contract.classify(exc)
+        if refused:
+            # Refused now, after an answer that got lost: the first one may have been taken.
+            break
+        if delay is not None:
+            _echo(f"No answer to the order ({error.code}); sending the same order again in {delay} s.")
+            _sleep(delay)
+    absent = False
+    try:
+        if look():
+            order.done()
+            return None
+    except vms_api.ApiError as exc:
+        absent = exc.http_status == 404
+    except ERRORS:
+        pass
+    if refused and absent:
+        order.done()
+        error.hint = "The order before this one was never taken. Run the command again for a new one."
+        raise error
+    what, command = ("VM", "vms vm get") if kind == "vm" else ("Container", "vms get")
+    raise cli_contract.CliError(
+        "order_unconfirmed",
+        f"The site's answer to the order got lost. {what} {identifier} may have been ordered, and costs money then. "
+        + (advice or f"Run the same command again: it finds this order and makes no second one. {command} {identifier} "
+           "shows whether it exists."),
+        exit_code=cli_contract.EXIT_PLATFORM, http_status=error.http_status, retryable=advice is None,
+        request_id=error.request_id, hint=f"{command} {identifier} shows whether it exists.",
+        details={"resource": {"kind": kind, "id": identifier}, "idempotency_key": order.key, "last_answer": error.code},
+    )
+
+
+@contextlib.contextmanager
+def after_order(kind: str, identifier: str, key: str, *, costs: Optional[str] = None):
+    """What fails once something was ordered: the error names it and the key. ``costs``: GPUs, which
+    go on costing until somebody ends them, so that is said too."""
+    try:
+        yield
+    except (cli_contract.CliExit, *ERRORS) as exc:
+        error = cli_contract.classify(exc)
+        details = dict(error.details or {})
+        found = details["resource"] = details.get("resource") or {"kind": kind, "id": identifier}
+        details.setdefault("idempotency_key", key)
+        error.details = details
+        ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopped", "failed", "deleted")
+        # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
+        if costs and not ended and error.code != "wait_timeout":
+            error.hint = f"{costs} {error.hint}" if error.hint else costs
+            _echo(costs)
+        if isinstance(exc, cli_contract.CliExit) or error is exc:
+            raise
+        raise error from exc
 
 
 def change_ttl(profile: str, path: str, length: str) -> dict:
@@ -709,6 +790,29 @@ def deployment_ids(owner: str, review_id: str, where: str) -> tuple:
 # --- create ---------------------------------------------------------------------------------------
 
 
+def quote_order(profile: str, gpu: str, offer_id, ttl, disk, key) -> dict:
+    """What an order of a container with GPUs would cost and when it would end (``vms_gpus.quote``), with
+    the refusals of the order itself. Orders nothing."""
+    wanted = vms_gpus.asked(gpu, offer_id, "offer")
+    catalog = vms_api.request(profile, "GET", "/offers")
+    size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", repeat=vms_api.may_repeat(key))
+    seconds = ttl_seconds(ttl)
+    vms_gpus.check_seconds(seconds, size)
+    vms_gpus.choose_disk(disk, size, "disk_gib", repeat=vms_api.may_repeat(key))
+    vms_gpus.require_verifier()
+    return vms_gpus.quote(f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], seconds, size["start_seconds"] or 0)
+
+
+def quote_end(profile: str, container_id: str, length: str) -> Optional[dict]:
+    """What a container on GPUs costs more when it ends ``length`` from now; None when it doesn't end
+    later than it would, or has none."""
+    resource = read(profile, container_id)
+    rental = resource.get("rental")
+    if not rental or rental["end_reason"] is not None:
+        return None
+    return vms_gpus.quote_later(rental, ttl_seconds(length), resource["id"])
+
+
 def verifiable(resource: dict) -> None:
     """Refuse a container this computer has nothing to verify against: neither its trust file nor
     GPUs (a container on GPUs is verified against Chutes' published reference)."""
@@ -872,15 +976,20 @@ class _VolumeUnlocker:
         return None
 
 
-def _launch(profile: str, review_id: str, options, deadline: float, *, easy: bool):
+def _launch(profile: str, review_id: str, options, deadline: float, *, easy: bool, deployment_id: str, where: str,
+            order):
     """The launch of the review. With Easy connect it waits, until the deadline, for Chutes to save
     the review's own trust file (409 ``trust_file_not_saved`` until then; a refusal frees the
     launch's idempotency key, so the same launch is sent again)."""
     delay, told = POLL_SECONDS, False
+    runtime = "gcp" if where == "cloud" else "job"
     while True:
         try:
-            return vms_api.request(
-                profile, "POST", f"/containers/reviews/{review_id}/launch", body=options, idempotency=review_id
+            return send_order(
+                lambda: vms_api.request(
+                    profile, "POST", f"/containers/reviews/{review_id}/launch", body=options, idempotency=review_id
+                ),
+                lambda: read(profile, deployment_id, runtime), order, kind="container", identifier=deployment_id,
             )
         except vms_api.ApiError as exc:
             if not easy or exc.code != "trust_file_not_saved" or _monotonic() + delay > deadline:
@@ -892,10 +1001,51 @@ def _launch(profile: str, review_id: str, options, deadline: float, *, easy: boo
             delay = min(MAX_POLL_SECONDS, delay + 2)
 
 
-def create_container(
+def create_container(profile: str, source_text: str, *, key: Optional[str] = None, **given) -> dict:
+    """Run a container (:func:`_create_container`). When the site's answer to an earlier order with the
+    same values got lost, this is that order again (``vms_orders``)."""
+    credential = vms_api.require(profile)
+    told = {name: value for name, value in given.items() if name not in ("wait", "timeout", "volume_phrase")}
+    with vms_orders.order(
+        profile, credential.user_id or credential.cache_id, "container", {"image": source_text, **told}, key,
+        has_ended("Container", lambda identifier: read(profile, identifier)["state"] in STOPPED_PHASES),
+    ) as order:
+        say_found(order)
+        return _create_container(profile, source_text, order, repeat=order.found or vms_api.may_repeat(key), **given)
+
+
+def say_found(order) -> None:
+    if order.found:
+        _echo(f"The same order went out at {_at(order.sent_at)} and got no answer: sending that one again, not a second one.")
+
+
+def _at(moment: float) -> str:
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(moment))
+
+
+def has_ended(what: str, look):
+    """For ``vms_orders.order``: whether an earlier order, by its id, is over (``look``), and says so. What
+    cannot be read now has not ended."""
+
+    def ended(identifier: str, sent_at: float) -> bool:
+        try:
+            over = look(identifier)
+        except ERRORS:
+            return False
+        if over:
+            _echo(f"The same order went out at {_at(sent_at)} and got no answer. {what} {identifier} came of it and has "
+                  "ended since, so this is a new order.")
+        return over
+
+    return ended
+
+
+def _create_container(
     profile: str,
     source_text: str,
+    order,
     *,
+    repeat,
     name=None,
     where=None,
     tee=None,
@@ -913,7 +1063,6 @@ def create_container(
     policy=None,
     wait=True,
     timeout=None,
-    key=None,
     ttl=None,
     labels=None,
     easy_connect=None,
@@ -923,7 +1072,7 @@ def create_container(
     from chutes.entrypoint import owner_trust
 
     deadline = _monotonic() + (timeout or DEFAULT_TIMEOUT)
-    repeat = vms_api.may_repeat(key)
+    key = order.key
     wanted = vms_gpus.asked(gpu, offer_id, "--offer")
     if wanted is not None:
         _only_with_gpus(where=where, tee=tee, region=region, vcpus=vcpus, memory=memory_gib, volume=volume, policy=policy)
@@ -932,7 +1081,6 @@ def create_container(
     credential = vms_api.require(profile)
     options = launch_body(profile, "container", ttl, labels)
     owner, _username = vms_api.owner_of(credential)
-    key = vms_api.idempotency_key(key)
     where, tee = vms_account.where_choice(where), vms_account.tee_choice(tee)
     if policy is not None and not re.fullmatch(r"[a-f0-9]{64}", policy):
         raise cli_contract.InputError("--policy-sha256 is 64 lowercase hex characters.")
@@ -944,7 +1092,8 @@ def create_container(
         # The site refuses these at the review and the launch: said before an image is imported.
         size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", repeat=repeat)
         vms_gpus.check_seconds(ttl_seconds(ttl), size)
-        disk = vms_gpus.choose_disk(disk, size, "--disk")
+        disk = vms_gpus.choose_disk(disk, size, "--disk", repeat=repeat)
+        vms_gpus.require_verifier()
         if timeout is None:
             deadline += vms_gpus.wait_seconds(size) - DEFAULT_TIMEOUT
     disk = disk or 10
@@ -1012,6 +1161,8 @@ def create_container(
     deployment_id, job_id = deployment_ids(owner, review_id, place["where"])
     reviewed = review.get("configuration") if isinstance(review.get("configuration"), dict) else {}
     offer = ((review.get("placement") or {}).get("offer") or {}) if place["where"] == "cloud" else {}
+    if size is not None and reviewed.get("gpu_count") != size["gpu"]["count"]:
+        raise vms_gpus.count_mismatch(size["gpu"], reviewed.get("gpu_count"))
     if size is not None:
         hourly = vms_gpus._number((review.get("pricing") or {}).get("amount")) or size["hourly_usd"]
     elif place["where"] == "cloud":
@@ -1061,7 +1212,10 @@ def create_container(
                 exit_code=cli_contract.EXIT_CONFLICT,
                 details={"review_id": review_id, "trust_file": saved.get("path"), "idempotency_key": key},
             )
-    launch = _launch(profile, review_id, options, deadline, easy=easy is not None)
+    launch = _launch(
+        profile, review_id, options, deadline, easy=easy is not None, deployment_id=deployment_id, where=place["where"],
+        order=order,
+    )
     if isinstance(launch, dict) and launch.get("state") == "failed":
         raise cli_contract.CliError(
             "launch_failed",
@@ -1119,6 +1273,7 @@ def create_container(
     if owner_volume is not None:
         # Who sent the volume's key: vms run, once it has (else the owner, as the note says).
         result["volume_key"] = {"volume_id": owner_volume["id"], "sent_by": None}
+    costs = vms_gpus.goes_on("container", deployment_id, hourly) if size is not None else None
     if not wait:
         if size is not None and repeat:
             # A launch sent again answers as the first one did; the container may run by now.
@@ -1131,7 +1286,8 @@ def create_container(
         return result
     remaining = max(1, int(deadline - _monotonic()))
     unlocker = _VolumeUnlocker(profile, job_id, saved["path"], phrase) if owner_volume is not None else None
-    resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, on_waiting=unlocker)
+    with after_order("container", deployment_id, key, costs=costs):
+        resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, on_waiting=unlocker)
     result.update(phase=resource["phase"], state=resource["state"], server_id=resource.get("server_id"),
                   ttl=resource.get("ttl"), waiting=resource.get("waiting"),
                   **({"rental": resource.get("rental")} if size is not None else {}))
@@ -1154,14 +1310,10 @@ def create_container(
             exit_code=cli_contract.EXIT_VERIFICATION,
             details={"resource": resource},
         )
-    verification = _verify_running(profile, {**resource, "job_id": job_id}, saved.get("path"), deadline)
-    if size is not None and verification.get("gpu_count") != size["gpu"]["count"]:
-        raise cli_contract.CliError(
-            "verification_failed",
-            f"You ordered {vms_gpus.gpus_text(size['gpu'])}, and the verified machine's signed reference names "
-            f"{verification.get('gpu_count') or 'no'} GPUs.",
-            exit_code=cli_contract.EXIT_VERIFICATION, details={"resource": resource},
-        )
+    with after_order("container", deployment_id, key, costs=costs):
+        verification = _verify_running(profile, {**resource, "job_id": job_id}, saved.get("path"), deadline)
+        if size is not None:
+            vms_gpus.check_count(size["gpu"], verification, resource)
     result.update(verified=True, verification=verification)
     return result
 
@@ -1373,6 +1525,7 @@ def wait_container(
         if for_ == "verified":
             verifiable(resource)
             resource["verification"] = _verify_running(site, resource, resource.get("trust_file"), deadline)
+            vms_gpus.check_count(resource.get("gpu"), resource["verification"], resource)
             resource["verified"] = True
     except ERRORS as exc:
         cli_contract.fail(exc)
@@ -1547,6 +1700,7 @@ def verify(
             timeout=timeout,
             **({"server_id": resource.get("server_id")} if resource["trust_file"] is None else {}),
         )
+        vms_gpus.check_count(resource.get("gpu"), verification, resource)
     except ERRORS as exc:
         cli_contract.fail(exc)
     typer.echo(f"Verified: {resource['id']} (job {resource['job_id']})")

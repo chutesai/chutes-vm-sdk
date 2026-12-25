@@ -100,7 +100,7 @@ and `stderr` (`exec` also `duration_ms`). `doctor` reports `passed` and its chec
 | `retry_after` | Seconds the website asked to wait (a rate limit), or `null` |
 | `hint` | What to do next, or `null` |
 | `request_id` | The site's request id (`X-Request-Id`), or `null` |
-| `details` | What the failure names besides its text, or `null`: `resource` (the last state of what a wait gave up on), `idempotency_key` (the key to retry with), `validation` (the API's field errors) |
+| `details` | What the failure names besides its text, or `null`: `resource` (what was ordered, or the last state of what a wait gave up on), `idempotency_key` (the key to retry with), `validation` (the API's field errors), `quote` (the price before an order over MCP) |
 
 ## Exit codes
 
@@ -160,12 +160,14 @@ This client adds:
 | `access_denied` | 4 | The device login was denied in the browser |
 | `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
 | `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |
+| `order_unconfirmed` | 12 | The answer to an order got lost; what it names may exist. The same command finds that order again |
 | `policy_mismatch` | 6 | The saved trust file names another policy than the one chosen; nothing was launched |
 | `not_restartable` | 6 | `start` of a container whose machine was deleted at Stop |
 | `gpu_machine_taken`, `gpu_size_unavailable` | 9 | No GPUs of this size are free, or the site offers none; the message says until about when |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
 | `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
+| `gpu_count_mismatch` | 6 | The site's review names another number of GPUs than you ordered; nothing was launched |
 | `gpu_availability_unknown` | 12 | The site can't tell right now whether GPUs are free |
 | `http_<status>` | by status | A website refusal without a code |
 | `internal_error` | 1 | An unexpected failure in this client |
@@ -248,6 +250,12 @@ vms run alpine-3.24 --json
 - **Verify:** always. A container that does not verify exits 10 and is left for you to inspect or
   remove; it is never retried. `vms verify ID` checks it again; `vms wait ID --for verified` waits
   and verifies.
+- **A lost answer:** when the site's answer to an order doesn't arrive, the command sends the same order
+  again, which never makes a second one. If none comes at all, it exits 12 (`order_unconfirmed`) and names
+  what may exist (`details.resource`). Run the same command again: it finds that order by itself, for 23
+  hours, also after it was interrupted. If what came of it has ended since, the command says so and makes a
+  new order. The key is kept in `~/.chutes/profiles/orders` until the answer is known. `vms vm create` does
+  the same.
 - **Idempotency:** `--idempotency-key K` (or `CHUTES_VMS_IDEMPOTENCY_KEY`); without one a new key is
   made and named in the result and in a failure's `details`. The same command with the same key
   returns the same container; another command with it is exit 6 (`idempotency_key_reused`).
@@ -280,14 +288,14 @@ vms run ghcr.io/acme/train:1 --gpu h200:8 --ttl 6h --json    # a whole machine, 
 vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
 
-- **The size:** `--gpu h200` is one GPU, `--gpu h200:8` a whole machine; an offer's `id` works too
-  (`--offer h200:8`, `vm create --size h200:8`). Without it no command takes a machine with GPUs. The
+- **The size:** `--gpu h200` is one GPU, `--gpu h200:8` a whole machine, as the `id` in the list.
+  Without `--gpu` no command takes a machine with GPUs, and the other lists don't name them. The
   size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
 - **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
   the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
   command exits 7. Before it orders, the command says the most the chosen time can cost, on standard
-  error; the result names it too (`price.at_most_usd`).
+  error; the result names it too (`price.at_most_usd`). A VM's disk costs on its own after the stop.
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
@@ -298,7 +306,7 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
   run on GPUs are in the offer's `images.os`; your own is imported for GPUs (`vms image import REF
   --gpu`, or by `vms run` itself). NVIDIA's driver comes with the machine, CUDA with the image. The
   image's command runs, and the rental ends when it ends: `--command "sleep infinity"` keeps it up.
-  `--disk` is all of the size's disk unless you name less.
+  `--disk` is all of the size's disk unless you name less. `--root` gives you root in the container.
 - **Your encrypted image:** launch it with `--no-wait` and send its key with `vms image unlock ID` when
   `vms get ID` says "waiting for image key". The machine waits 30 minutes for the key, which costs
   nothing; without the key the rental ends.
@@ -314,6 +322,8 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.
 - **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and 70 with eight
   (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
+- **After a failure** (exit 10, or a wait that ended) what was ordered goes on costing until you end it:
+  `vms rm ID --yes`, or `vms vm stop ID`.
 - **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
   `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`) and

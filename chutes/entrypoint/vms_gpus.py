@@ -3,14 +3,16 @@
 what a rental's page says, for ``vms get`` and ``vms vm get``.
 
 A size is named by its GPU and their number, ``h200:1`` or ``h200:8``, the same for containers and
-VMs; ``--gpu h200`` means one. Nothing here is chosen without being named: a command without
-``--gpu`` (or a size's id) never takes a machine with GPUs. The price, the limits, what is free and
+VMs; ``--gpu h200`` means one. Nothing here is chosen without being named: a command without ``--gpu``
+never takes a machine with GPUs, and a list without ``--kind gpu`` names none. The price, the limits, what is free and
 why not are the site's own, and so are its sentences."""
 
 from __future__ import annotations
 
 import math
 import re
+import time
+from datetime import datetime, timezone
 from typing import Optional
 
 from chutes import cli_contract
@@ -23,6 +25,10 @@ READY_IMAGE = "pytorch"
 # mode, and there is no trust file to save.
 PUBLISHED = "catalog-manifest"
 NOT_OFFERED = "GPU machines are not offered on this site now."
+LISTED = "GPUs by the hour: vms offers --kind gpu."
+# A new VM's disk when none is named. The site's own default shrinks with the room on the machine, and
+# the same command must ask for the same disk again.
+VM_DISK_GB = 100
 GPU_HELP = (
     "GPUs by the hour: h200 (one) or h200:8 (a whole machine), as vms offers --kind gpu lists them. "
     "Without it, never a machine with GPUs."
@@ -36,7 +42,8 @@ STATE_CODES = {
 }
 RUN_KEYS = (
     "phase", "launched_at", "charged_from", "charged_now", "ends_at", "ends_at_estimated", "latest_end",
-    "ended_at", "wait_until", "free_until", "seconds", "hourly", "low_balance", "new_disk", "end_reason", "message",
+    "ended_at", "wait_until", "free_until", "seconds", "start_seconds", "hourly", "low_balance", "new_disk", "end_reason",
+    "message",
 )
 RENTAL_KEYS = (
     "launched_at", "running_at", "ends_at", "ends_at_estimated", "latest_end", "seconds", "hourly",
@@ -218,11 +225,14 @@ def hours(seconds: int) -> str:
 
 
 def asked(gpu: Optional[str], other: Optional[str], flag: str) -> Optional[str]:
-    """The size a command names, as an id (``h200:8``): from ``--gpu``, or from ``flag`` (``--offer``
-    or ``--size``) when its value is a GPU size's id; None when it names none."""
+    """The size ``--gpu`` names, as an id (``h200:8``); None without it. A size's id as ``flag``
+    (``--offer`` or ``--size``) alone orders nothing: a script that takes the first offer of a list never
+    gets GPUs."""
     named = SIZE_ID.fullmatch(other) if isinstance(other, str) else None
     if gpu is None:
-        return named.group(0) if named else None
+        if named:
+            raise cli_contract.InputError(f"{other} is a size with GPUs: name it with --gpu {other}.")
+        return None
     text = gpu.strip().lower()
     found = SIZE_ID.fullmatch(text if ":" in text else f"{text}:1")
     if found is None:
@@ -246,7 +256,7 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
             f"The site offers no {wanted} for a {what} now" + (f"; it offers {others}." if others else "."),
             exit_code=cli_contract.EXIT_CAPACITY, hint=cli_contract._CODE_HINTS["gpu_machine_taken"],
         )
-    if not item["available"] and not (repeat and item["disk_gb"]):
+    if not item["available"] and not repeat:
         code = STATE_CODES.get(_dict(item["availability"]).get("state"), "gpu_machine_taken")
         exit_code = cli_contract._code_exit(code) or cli_contract.EXIT_CONFLICT
         raise cli_contract.CliError(
@@ -254,6 +264,32 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
             retryable=exit_code == cli_contract.EXIT_PLATFORM, hint=cli_contract._CODE_HINTS.get(code),
         )
     return item
+
+
+def require_verifier() -> None:
+    """Before an order: this computer can check the machine's GPUs. Found out only afterwards, they
+    would go on costing."""
+    from chutes.entrypoint import confidential
+
+    confidential._require_verifier()
+    problem = confidential.gpu_verifier_problem()
+    if problem is not None:
+        raise cli_contract.CliError(
+            "verifier_unsupported", f"{problem}. Nothing was ordered.", exit_code=cli_contract.EXIT_ERROR,
+            hint="vms doctor says what this computer lacks.",
+        )
+
+
+def check_count(gpu, verification: dict, resource: dict) -> None:
+    """The verified machine has as many GPUs as ``gpu`` names."""
+    count = _dict(gpu).get("count")
+    if count is not None and verification.get("gpu_count") != count:
+        raise cli_contract.CliError(
+            "verification_failed",
+            f"You ordered {gpus_text(gpu)}, and the verified machine's signed reference names "
+            f"{verification.get('gpu_count') or 'none'}.",
+            exit_code=cli_contract.EXIT_VERIFICATION, details={"resource": resource},
+        )
 
 
 def check_seconds(seconds: Optional[int], item: dict) -> None:
@@ -276,12 +312,24 @@ def at_most(hourly: Optional[float], seconds: Optional[int]) -> Optional[float]:
     return math.ceil(round(hourly * seconds / HOUR * 100, 6)) / 100
 
 
-def cost_line(hourly: Optional[float], seconds: Optional[int]) -> str:
-    """Before an order is sent: its price, its length and the most it can cost."""
+def cost_line(hourly: Optional[float], seconds: Optional[int], *, vm: bool = False) -> str:
+    """Before an order is sent: its price, its length and the most it can cost. A VM's disk costs on
+    its own after the stop."""
     most = at_most(hourly, seconds)
     if most is None:
         return f"{hourly_text(hourly)}."
-    return f"{hourly_text(hourly)} for {hours(seconds)}: ${most:,.2f} at most. If you stop it earlier, you pay until then."
+    disk = ", and its disk after the stop" if vm else ""
+    return f"{hourly_text(hourly)} for {hours(seconds)}: ${most:,.2f} at most{disk}. If you stop it earlier, you pay until then."
+
+
+def goes_on(kind: str, identifier: str, hourly: Optional[float]) -> str:
+    """After a command that ordered GPUs failed: that they exist and cost, and what ends them."""
+    if kind == "vm":
+        return (
+            f"VM {identifier} still exists and costs {hourly_text(hourly)}, also while it waits for its unlock (after an "
+            f"hour without one it stops). vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it."
+        )
+    return f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. vms rm {identifier} --yes ends it."
 
 
 def length_required() -> cli_contract.CliError:
@@ -294,13 +342,33 @@ def length_required() -> cli_contract.CliError:
     )
 
 
-def choose_disk(value: Optional[int], item: dict, flag: str) -> int:
-    """The disk asked for, or the size's own default; outside what the machine has now, a refusal."""
+def count_mismatch(ordered: dict, reviewed, where: str = "review") -> cli_contract.CliError:
+    return cli_contract.CliError(
+        "gpu_count_mismatch",
+        f"You ordered {gpus_text(ordered)}, and the site's {where} names {reviewed or 'none'}. Nothing was launched.",
+        exit_code=cli_contract.EXIT_CONFLICT,
+    )
+
+
+def check_review(ordered: dict, review: dict, saved: dict) -> None:
+    """A VM's review and its trust file name the GPUs that were ordered; else nothing is launched."""
+    reviewed = _dict(_dict(review.get("rental")).get("gpu")).get("count")
+    if reviewed != ordered["count"]:
+        raise count_mismatch(ordered, reviewed)
+    if saved.get("gpu") != ordered:
+        raise count_mismatch(ordered, gpus_text(saved["gpu"]) if saved.get("gpu") else None, "trust file for this VM")
+
+
+def choose_disk(value: Optional[int], item: dict, flag: str, *, default: Optional[int] = None, repeat: bool = False) -> int:
+    """The disk asked for, else ``default``, else the size's own; outside what the machine has now, a
+    refusal. ``repeat``: the first order may have taken that room, so the site judges it."""
     disk = item["disk_gb"] or {}
     if value is None:
-        if disk.get("default") is None:
+        value = default if default is not None else disk.get("default")
+        if value is None:
             raise cli_contract.InputError(f"The site states no disk for this size now: name one with {flag}.")
-        return disk["default"]
+    if repeat:
+        return value
     low, high = disk.get("min"), disk.get("max")
     if (low is not None and value < low) or (high is not None and value > high):
         raise cli_contract.InputError(f"{flag} is {low} to {high} GiB for {gpus_text(item['gpu'])} now.")
@@ -312,6 +380,98 @@ def wait_seconds(item: dict, disk_gb: int = 0) -> int:
     preparation) and 20 minutes."""
     start, per_gb = item["start_seconds"] or 0, item.get("format_seconds_per_gb") or 0
     return int(min(1200 + 2 * start + 2 * per_gb * disk_gb, 24 * HOUR))
+
+
+# --- the price before an agent's order ---------------------------------------------------------------
+
+
+def _iso(at: float) -> str:
+    return datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def _at(value) -> Optional[float]:
+    try:
+        return datetime.fromisoformat(str(value).replace("Z", "+00:00")).timestamp()
+    except ValueError:
+        return None
+
+
+def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float, *, vm: bool = False) -> dict:
+    """What an order would cost and when it would end if it were sent now: ``quote`` for the agent and
+    ``text`` for the user."""
+    ends = _iso(math.ceil((time.time() + start_seconds + seconds) / 300) * 300)
+    return {
+        "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}.",
+        "quote": {
+            "what": what, "seconds": seconds, "hourly_usd": hourly, "at_most_usd": at_most(hourly, seconds), "ends_at": ends,
+        },
+    }
+
+
+def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
+    """The same for an end that is moved to ``seconds`` from now; None unless that is later. Before a
+    rental runs its length counts from its start."""
+    if rental["ends_at_estimated"]:
+        extra, ends = seconds - (rental["seconds"] or 0), None
+    else:
+        now, latest = time.time(), _at(rental["latest_end"])
+        extra, ends = now + seconds - (_at(rental["ends_at"]) or now), _iso(now + seconds)
+        if latest is not None and now + seconds > latest + 120:
+            raise cli_contract.CliError(
+                "gpu_rental_too_long",
+                f"It ends at {_inert(rental['latest_end'])} at the latest, 24 hours after it started running.",
+                exit_code=cli_contract.EXIT_USAGE,
+            )
+    if extra < 60:
+        return None
+    most = at_most(rental["hourly"], extra)
+    until = f"at {ends} instead of {_inert(rental['ends_at'])}" if ends else f"{hours(seconds)} after its start"
+    return {
+        "text": f"It would end {until}, which costs up to ${most or 0:,.2f} more at {hourly_text(rental['hourly'])}.",
+        "quote": {"what": identifier, "seconds": seconds, "hourly_usd": rental["hourly"], "more_usd": most, "ends_at": ends},
+    }
+
+
+class Quotes:
+    """The prices one MCP server has told its agent. An order goes out only for a size, a length and a
+    price that it told before, once for each; the same call with its idempotency key goes out again."""
+
+    def __init__(self):
+        self.told, self.sent = set(), set()
+
+    def require(self, order: tuple, find, confirm: bool, key: Optional[str]) -> None:
+        """Return for an order (its tool, its size or its container or VM, its length) that was told and
+        is confirmed now; else answer its price. ``find``: the price now, None for what has none."""
+        if confirm and (order, key) in self.sent:
+            if key is None:
+                self.sent.discard((order, key))
+            return
+        found = find()
+        if found is None:
+            return
+        told = (order, found["quote"]["hourly_usd"])
+        if confirm and told in self.told:
+            self.told.discard(told)
+            if key is not None:
+                self.sent.add((order, key))
+            return
+        self.told.add(told)
+        self._ask(found)
+
+    def lost(self, order: tuple, key: Optional[str]) -> None:
+        """The answer to this order got lost: the same call may go out again without another price."""
+        self.sent.add((order, key))
+
+    @staticmethod
+    def _ask(found: dict) -> None:
+        raise cli_contract.CliError(
+            "confirmation_required",
+            f"{found['text']} Nothing was ordered and nothing is reserved.",
+            exit_code=cli_contract.EXIT_USAGE,
+            hint="Tell the user this price and end. Once they agree, call again with confirm: true and the same values; "
+            "another size, length or price is answered with its price first.",
+            details={"quote": found["quote"]},
+        )
 
 
 # --- what a rental says of itself --------------------------------------------------------------------

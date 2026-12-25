@@ -372,6 +372,58 @@ def test_a_computer_that_cannot_keep_an_order(shop, monkeypatch, tmp_path, what,
     assert "the same command makes one more" in found["message"]
 
 
+@pytest.mark.parametrize("lost", [False, True])
+@pytest.mark.parametrize("what", ["container with GPUs", "VM with GPUs"])
+def test_a_disk_that_is_full_after_the_order(shop, monkeypatch, what, lost):
+    """What went out is kept already: the command goes on, and names what it ordered."""
+    writes, write = [], os.pwrite
+
+    def full(*args):
+        writes.append(1)
+        if len(writes) > 1:
+            raise OSError(28, "No space left on device")
+        return write(*args)
+
+    monkeypatch.setattr(vms_orders, "os", types.SimpleNamespace(**{**vars(os), "pwrite": full}))
+    if lost:
+        out_of_reach(shop, monkeypatch, LOST["connection"])
+    outcome = shop.order(what)
+    assert len(writes) == 2 and len(shop.made(what)) == 1
+    if not lost:
+        assert outcome.exit_code == 0 and kept() == []
+        return
+    found = error(outcome)
+    assert found["code"] == "order_unconfirmed" and found["details"]["resource"]["id"] == shop.made(what)[0] and len(kept()) == 1
+    shop.lose = []
+    assert error(shop.order(what))["code"] == "order_unfinished" and len(shop.made(what)) == 1
+
+
+def test_an_order_on_its_way_is_never_seen_half_written(tmp_path, monkeypatch):
+    """Another command with the same words looks at every step of the first one's write."""
+    monkeypatch.setenv("CHUTES_PROFILE_DIR", str(tmp_path / "profiles"))
+    seen = []
+
+    def look(name):
+        real = getattr(os, name)
+
+        def step(*args, **options):
+            answer = real(*args, **options)
+            if not seen or seen[-1] != "looking":
+                seen.append("looking")
+                with one() as other:
+                    seen[-1] = other.found
+            return answer
+        return step
+
+    with one() as mine:
+        monkeypatch.setattr(vms_orders, "os", types.SimpleNamespace(**{
+            **vars(os), **{name: look(name) for name in ("open", "pwrite", "ftruncate", "fsync")}}))
+        mine.sending(**{key: WHOLE[key] for key in ("kind", "id", "review_id", "options", "result", "wait_seconds")})
+        monkeypatch.setattr(vms_orders, "os", os)
+        assert len(seen) >= 4 and not any(seen) and mine.path.exists() and mine.path.suffix == ".json"
+        assert [path.name for path in mine.folder.iterdir()] == [mine.path.name]
+
+
 def test_an_order_that_never_arrived_is_forgotten(shop, monkeypatch):
     launch = shop.site.op_container_launch
     shop.lose = [LOST["connection"]] * 99

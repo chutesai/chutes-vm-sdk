@@ -55,11 +55,13 @@ class Order:
             return
         path = self.folder / f"{self.name}-{uuid.uuid4().hex}.json"
         try:
-            self.descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
-            self.path = path
-            # Locked before its content is there: nobody takes an order that is on its way for a lost one.
+            # It gets its name once it is locked and whole: nobody takes an order that is on its way for a lost
+            # or a damaged one.
+            self.path = path.with_suffix(".new")
+            self.descriptor = os.open(self.path, os.O_RDWR | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
             fcntl.flock(self.descriptor, fcntl.LOCK_EX)
             self._write()
+            self.path = self.path.rename(path)
         except OSError as exc:
             self._remove()
             _cannot_keep(exc, self.gpus)
@@ -74,16 +76,21 @@ class Order:
     def answered(self) -> None:
         """The site has shown that it took the order. Without GPUs nothing more is kept of it."""
         self.record.update(known=True, repeat_until=None)
-        if self.gpus:
-            self._write()
-        else:
+        if not self.gpus:
             self._remove()
+            return
+        # A full disk now: the order is kept as it went out, and its command goes on.
+        with contextlib.suppress(OSError):
+            self._write()
 
     def unanswered(self) -> bool:
         """No answer says what came of it: for a while the same command is this order again. False when this
         computer doesn't keep it."""
         self.record["repeat_until"] = time.time() + RETRY_SECONDS
-        self._write()
+        try:
+            self._write()
+        except OSError:
+            return False
         return self.descriptor is not None
 
     def repeats(self) -> bool:
@@ -133,7 +140,7 @@ def _folder(profile: str) -> Path:
 
     folder = website_auth._profile_path(profile).parent / "orders"
     folder.mkdir(mode=0o700, exist_ok=True)
-    for path in folder.glob("*.json"):
+    for path in (*folder.glob("*.json"), *folder.glob("*.new")):
         with contextlib.suppress(OSError):
             if path.lstat().st_mtime < time.time() - KEEP_SECONDS:
                 path.unlink()

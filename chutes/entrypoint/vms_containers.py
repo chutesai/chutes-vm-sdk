@@ -54,7 +54,7 @@ _sleep = time.sleep
 _monotonic = time.monotonic
 
 TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m)."
-CREATE_TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m, with eight 70m)."
+CREATE_TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m)."
 IDEMPOTENCY_HELP = (
     "Send the same key to retry safely: a replay returns the first result (default: a new key, "
     "printed in the result and in a failure's details). Also CHUTES_VMS_IDEMPOTENCY_KEY."
@@ -694,7 +694,7 @@ def gpu_source(catalog, item: dict, value: str) -> Optional[dict]:
     if value.strip().lower() == (images["ready_made"] or {"name": vms_gpus.READY_IMAGE})["name"]:
         if images["ready_made"] is None or canonical(images["ready_made"]["id"]) is None:
             raise cli_contract.CliError(
-                "os_template_not_ready", "The site offers no ready-made image for GPUs now. Name your own image.",
+                "os_template_not_ready", "The site offers no ready-made image for GPUs now.",
                 exit_code=cli_contract.EXIT_CAPACITY,
             )
         return {"image_id": canonical(images["ready_made"]["id"]), "reference": images["ready_made"]["title"]}
@@ -705,8 +705,8 @@ def gpu_source(catalog, item: dict, value: str) -> Optional[dict]:
         names = [*([images["ready_made"]["name"]] if images["ready_made"] else []), *images["os"]]
         raise cli_contract.CliError(
             "os_template_not_ready",
-            f"{_inert(template.get('name'))} is not offered on GPUs now. Choose "
-            + (f"{_inert(', '.join(names))}, or " if names else "") + "your own image.",
+            f"{_inert(template.get('name'))} is not offered on GPUs now."
+            + (f" Choose {_inert(', '.join(names))}." if names else ""),
             exit_code=cli_contract.EXIT_CAPACITY,
         )
     return {"os_template_id": template["id"], "reference": template.get("pinned_reference")}

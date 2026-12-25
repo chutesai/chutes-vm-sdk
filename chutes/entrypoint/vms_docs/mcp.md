@@ -54,7 +54,7 @@ args = ["mcp"]
 tool_timeout_sec = 900
 ```
 
-With GPUs the start takes longer: set `tool_timeout_sec` to 5400, or have the agent pass
+With GPUs the start takes longer: set `tool_timeout_sec` to 2400, or have the agent pass
 `wait: false` and call `container_wait` with `until: "verified"` until it answers.
 
 `default_tools_approval_mode = "writes"` in that table makes Codex ask before every tool that is not
@@ -119,9 +119,8 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 ### GPUs
 
 `offers` with `kind: "gpu"` lists the GPU sizes, their price per hour and whether they are free.
-`container_create` and `vm_create` take one with `gpu: "h200"` or `gpu: "h200:8"`, and only then: no
-tool chooses GPUs by itself. `ttl` is required with them: without it nothing is ordered
-(`gpu_length_required`).
+`container_create` and `vm_create` take one with `gpu: "h200"`, and only then: no tool chooses GPUs by
+itself. `ttl` is required with them: without it nothing is ordered (`gpu_length_required`).
 
 An order takes two calls. The first answers `confirmation_required` with the price for the time, the most
 it can cost and the end (`error.details.quote`); nothing is ordered or reserved. The agent tells you, and
@@ -129,8 +128,10 @@ calls again with the same values and `confirm: true` once you agree. The second 
 first one named: another size or length, or a price that has changed, is answered with its price first. A
 price counts for one order and for an hour, and names what the account has on GPUs already. `vm_start` of a
 VM with GPUs works the same way, and so do `container_ttl` and `vm_ttl` when they move the end to later: it
-moves to the time that was named. A confirmed call after a lost answer goes on with that order. The server's instructions tell the agent to take GPUs only when you asked for them. A key's
-budget (`vms auth login --budget 50`) refuses an order whose whole time doesn't fit it.
+moves to the time that was named. After a lost answer a confirmed call goes on with that order.
+
+The server's instructions tell the agent to take GPUs only when you asked for them. A key's budget
+(`vms auth login --budget 50`) refuses an order whose whole time doesn't fit it.
 [agents.md](agents.md#gpus-by-the-hour) describes the time, the charge and what is erased when.
 
 ### Commands, logs and files in a container

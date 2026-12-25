@@ -174,7 +174,7 @@ def test_without_its_name_no_gpu_is_ever_ordered(site, saved):
 
 @pytest.mark.parametrize("arguments, code, exit_code, words", [
     (["--gpu", "h200:4"], "gpu_size_unavailable", 9, "it offers h200:1, h200:8"),
-    (["--gpu", "h200:"], "usage_error", 2, "h200, h200:1 or h200:8"),
+    (["--gpu", "h200:"], "usage_error", 2, "e.g. h200 or h200:1"),
     (["--gpu", "h200", "--offer", "h200:8"], "usage_error", 2, "different sizes"),
     (["--gpu", "h200", "--offer", "bare-metal-tdx"], "usage_error", 2, "different sizes"),
     (["--gpu", "h200", "--ttl", "25h"], "gpu_rental_too_long", 2, "1 to 24 hours"),
@@ -259,7 +259,7 @@ def test_an_import_for_gpus(site):
 def test_an_operating_system_that_does_not_run_on_gpus(site, saved):
     outcome = order("debian-13", "--gpu", "h200")
     assert outcome.exit_code == 9 and error(outcome)["code"] == "os_template_not_ready"
-    assert "Choose pytorch, ubuntu-24-04, or your own image." in error(outcome)["message"]
+    assert "is not offered on GPUs now. Choose pytorch, ubuntu-24-04." in error(outcome)["message"]
     outcome = order("ubuntu-24.04", "--gpu", "h200", "--command", "true")
     assert outcome.exit_code == 2 and site.bodies(REVIEWS) == []
 

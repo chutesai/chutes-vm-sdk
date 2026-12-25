@@ -32,7 +32,7 @@ POLL_SECONDS = 10
 READ_TRIES = 4
 DEFAULT_TIMEOUT = 1800
 CREATE_TIMEOUT_HELP = (
-    "How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs 30m, with eight 70m, and longer for a "
+    "How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs longer for a "
     "large disk)."
 )
 NAME = re.compile(r"[a-z][a-z0-9-]{2,63}")
@@ -364,7 +364,7 @@ def _order_vm(
         vms_gpus.check_seconds(ttl, size)
         if os_name is not None and image_id is None and not same_os(os_name, size["os"]):
             raise cli_contract.CliError(
-                "capacity_unavailable", f"A VM with GPUs starts with {_inert(size['os'])} or your own image (--image).",
+                "capacity_unavailable", f"A VM with GPUs starts with {_inert(size['os'])}.",
                 exit_code=cli_contract.EXIT_CAPACITY,
             )
         disk = vms_gpus.choose_disk(os_volume_gb, size, "--os-volume", default=vms_gpus.VM_DISK_GB, repeat=repeat)
@@ -529,7 +529,7 @@ def create(
     gpu: Optional[str] = typer.Option(None, "--gpu", help=vms_gpus.GPU_HELP),
     os_name: Optional[str] = typer.Option(None, "--os", help="The seed OS, e.g. ubuntu-26.04 (default: the size's)."),
     image: Optional[str] = typer.Option(None, "--image", help="Your own VM image id (vms vm image list) instead of the seed OS."),
-    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB, up to 512, with one GPU up to 1024 and with eight up to 4096 (default: the smallest; with GPUs 100)."),
+    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB, up to 512, with a GPU up to 1024 (default: the smallest; with GPUs 100)."),
     ssh_public_key: Optional[Path] = typer.Option(
         None, "--ssh-public-key", help="Root's SSH public key file (default: this computer's profile key, made at first use)."
     ),

@@ -41,7 +41,7 @@ export CHUTES_VMS_API_KEY=cvk_...         # Account → API keys on vms.chutes.a
 vms whoami
 vms run ubuntu-24.04 --json               # review, trust save, launch, wait and verify
 vms offers --kind gpu                     # GPUs by the hour: sizes, prices, what is free
-vms run pytorch --gpu h200 --ttl 3h       # a container on one GPU (h200:8: a whole machine)
+vms run pytorch --gpu h200 --ttl 3h       # a container on one GPU
 vms ps
 vms exec CONTAINER_ID -- uname -a         # over the verified tunnel, no root
 vms cp ./app CONTAINER_ID:/tmp/app

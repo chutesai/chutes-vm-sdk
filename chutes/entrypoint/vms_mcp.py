@@ -268,7 +268,7 @@ Ttl = Annotated[
 ]
 Gpu = Annotated[
     Optional[str],
-    Field(description="GPUs by the hour, only when the user asked for them: h200 (one) or h200:8 (a whole machine), "
+    Field(description="GPUs by the hour, only when the user asked for them: h200 is one, "
                       "as offers with kind gpu lists them with their price and whether they are free."),
 ]
 Length = Annotated[
@@ -421,7 +421,7 @@ def build_server(profile: Optional[str] = None):
         labels: Labels = None,
         confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until it runs and is verified.")] = True,
-        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with one GPU 30m, with eight 70m).")] = None,
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
@@ -621,7 +621,7 @@ def build_server(profile: Optional[str] = None):
         gpu: Gpu = None,
         os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
         image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
-        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, with one GPU up to 1024, with eight up to 4096 (default: the smallest; with GPUs 100).")] = None,
+        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, with a GPU up to 1024 (default: the smallest; with GPUs 100).")] = None,
         ssh_public_key: Annotated[Optional[str], Field(description="Root's SSH public key file (default: this computer's profile key).")] = None,
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
         ttl: Ttl = None,
@@ -629,7 +629,7 @@ def build_server(profile: Optional[str] = None):
         confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until the VM waits for its unlock.")] = True,
         unlock: Annotated[bool, Field(description="Unlock it once it waits.")] = True,
-        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with eight GPUs 70m, longer for a large disk).")] = None,
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs longer for a large disk).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):

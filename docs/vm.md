@@ -40,7 +40,7 @@ the file and at a boot update. The check asks NVIDIA's attestation service, so y
 reach `nras.attestation.nvidia.com`. `vms vm get VM_ID` says why such a VM ended when you did not
 stop it.
 
-`vms vm create --gpu h200` (or `h200:8`) orders a VM with GPUs by the hour, `vms offers --kind gpu`
+`vms vm create --gpu h200` orders a VM with GPUs by the hour, `vms offers --kind gpu`
 lists the sizes:
 
 | Command | What it does with GPUs |

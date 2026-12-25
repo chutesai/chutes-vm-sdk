@@ -102,23 +102,22 @@ vms cp ID:/tmp/results ./results        # before it ends: everything on it is er
 vms rm ID --yes --json                  # done: this ends the charge
 ```
 
-- `--gpu h200` is one GPU, `--gpu h200:8` a whole machine. Without `--gpu` no command takes GPUs.
-  `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
+- `--gpu h200` is one GPU. Without `--gpu` no command takes GPUs. `--vcpus`, `--memory`, `--region` and
+  `--volume` don't go with it.
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
-- Images: `pytorch` (Ubuntu with PyTorch and CUDA), an OS from the offer's `images.os`, or a public
-  image. The rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. Add
-  `--egress` to download models or packages.
-- Starting takes a few minutes with one GPU and about 25 with eight, and costs nothing. Exit 8: it is
-  still starting, so run `vms wait ID --for verified --json`. Don't remove it: ending it before it runs
-  means an hour's wait before the next rental.
-- An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look at it,
-  and end it with `vms rm ID --yes` or `vms vm stop ID`. After `order_unconfirmed` run the very
-  same command again within 15 minutes: it goes on with that order and makes no second one. When your shell
-  stopped the command (`interrupted`, or no answer at all), go on with `vms wait ID --for verified --json`; without
-  the id run the same command again, which then exits 6 (`order_unfinished`) and names it.
-- The wait takes minutes. Give the command enough time (with eight GPUs over an hour), or use `--no-wait` and
-  then `vms wait ID --for verified --json`.
+- The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
+  `--command "sleep infinity"` keeps it up. Add `--egress` to download models or packages.
+- Starting takes a few minutes and costs nothing. Give the command 30 minutes, or use `--no-wait` and then
+  `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
+  it before it runs means an hour's wait before the next rental.
+- An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look
+  at it, and end it with `vms rm ID --yes` or `vms vm stop ID`.
+- `order_unconfirmed` (exit 12): run the very same command again within 15 minutes. It goes on with that
+  order and makes no second one.
+- Your shell stopped the command: go on with `vms wait ID --for verified --json`. Without the id, run the same
+  command again: with its `--idempotency-key` it goes on with that order, without one it orders nothing, exits
+  6 (`order_unfinished`) and names it.
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
 - A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file

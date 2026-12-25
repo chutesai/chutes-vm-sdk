@@ -33,7 +33,7 @@ LISTED = "GPUs by the hour: vms offers --kind gpu."
 # the same command must ask for the same disk again.
 VM_DISK_GB = 100
 GPU_HELP = (
-    "GPUs by the hour: h200 (one) or h200:8 (a whole machine), as vms offers --kind gpu lists them. "
+    "GPUs by the hour: h200 is one, as vms offers --kind gpu lists them. "
     "Without it, never a machine with GPUs."
 )
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
@@ -213,7 +213,7 @@ def terms(items) -> list:
         names = ([f"{_inert(images['ready_made']['name'])} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
                  if images["ready_made"] else []) + [_inert(name) for name in images["os"]]
         if names:
-            lines.append(f"Images for a container on GPUs: {', '.join(names)}, or your own.")
+            lines.append(f"Images for a container on GPUs: {', '.join(names)}.")
     return lines
 
 
@@ -239,7 +239,7 @@ def asked(gpu: Optional[str], other: Optional[str], flag: str) -> Optional[str]:
     text = gpu.strip().lower()
     found = SIZE_ID.fullmatch(text if ":" in text else f"{text}:1")
     if found is None:
-        raise cli_contract.InputError("--gpu takes a GPU and how many of them: h200, h200:1 or h200:8.")
+        raise cli_contract.InputError("--gpu takes a size of vms offers --kind gpu, e.g. h200 or h200:1.")
     if other is not None and (named is None or named.group(0) != found.group(0)):
         raise cli_contract.InputError(f"--gpu {gpu} and {flag} {_inert(other)} name different sizes: give one of them.")
     return found.group(0)

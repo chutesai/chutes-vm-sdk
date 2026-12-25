@@ -290,19 +290,17 @@ launches, waits and unlocks it (the backup the first unlock asks for goes into `
 
 ## GPUs by the hour
 
-`vms offers --kind gpu` lists the GPU sizes for containers and VMs, one GPU or a whole machine, with
-the price per hour, the machine, and whether they are free:
+`vms offers --kind gpu` lists the GPU sizes for containers and VMs with the price per hour, the machine,
+and whether they are free:
 
 ```sh
 vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, available, reason}'
 vms run pytorch --gpu h200 --ttl 3h --egress --json          # one GPU in a container
-vms run ghcr.io/acme/train:1 --gpu h200:8 --ttl 6h --json    # a whole machine, with your own image
 vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
 
-- **The size:** `--gpu h200` is one GPU, `--gpu h200:8` a whole machine, as the `id` in the list.
-  Without `--gpu` no command takes a machine with GPUs, and the other lists don't name them. The
-  size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
+- **The size:** `--gpu h200` is one GPU, `h200:1` in the list. Without `--gpu` no command takes a machine
+  with GPUs, and the other lists don't name them. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
 - **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
   the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
@@ -311,19 +309,11 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
-- **A container** is charged from when it runs. Starting takes a few minutes with one GPU and about
-  25 with eight, longer with a large image. When it ends, everything on it is erased: copy the results
+- **A container** is charged from when it runs. Starting takes a few minutes. When it ends, everything on it is erased: copy the results
   out before (`vms cp`). If you end it before it runs, you can't rent GPUs again for an hour.
-- **Images:** `pytorch` is the ready-made one, Ubuntu with PyTorch and CUDA; the operating systems that
-  run on GPUs are in the offer's `images.os`; your own is imported for GPUs (`vms image import REF
-  --gpu`, or by `vms run` itself). NVIDIA's driver comes with the machine, CUDA with the image. The
-  image's command runs, and the rental ends when it ends: `--command "sleep infinity"` keeps it up.
-  `--disk` is all of the size's disk unless you name less.
-- **Your encrypted image:** launch it with `--no-wait` and send its key with `vms image unlock ID` when
-  `vms get ID` says "waiting for image key". The machine waits 30 minutes for the key, which costs
-  nothing; without the key the rental ends.
-- **An endpoint** (`--endpoint`) answers only while its rental runs. Its page on vms.chutes.ai starts it
-  again, with the same address, keys and callers.
+- **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
+  rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
+  the size's disk unless you name less.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
   disk (about a second per GiB) cost nothing. `vms vm create` does all of that. When you start it again
   (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
@@ -332,8 +322,7 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
   for `disk_keep_hours` at `disk_day_usd` a day, then erased; `vms vm get ID` names the time
   (`rental.disk.erased_at`).
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.
-- **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and 70 with eight
-  (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
+- **The wait:** without `--timeout` the commands wait 30 minutes (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and
   `vms vm unlock ID` with a VM.
@@ -376,9 +365,6 @@ did not before:
   processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command. The
   reference has to name as many GPUs as you ordered. Which machine runs the container comes from
   the website, and the evidence does not name the container's image.
-- An encrypted image for GPU machines is uploaded with `vms image upload FILE --gpu`; `vms image list`
-  names the kind of machine each image is for. Its container has a trust file, on a GPU machine too.
-  `vms image unlock` has NVIDIA verify the GPUs before it sends the key.
 - NVIDIA's check needs HTTPS from your computer to `nras.attestation.nvidia.com`. Without an answer
   from there the command exits 12 (`verifier_no_answer`), and you can run it again.
 - ssh then runs through `vms-tunnel`, the client's WireGuard tunnel in user space (no tun device,

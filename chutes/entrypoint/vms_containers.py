@@ -280,7 +280,7 @@ def go_on(order, *, look, send, over, ask) -> bool:
 def by_hand(kind: str, identifier: str) -> str:
     """The commands that go on with a container or VM whose own command doesn't."""
     if kind == "vm":
-        return f"vms vm wait {identifier} --for locked, then vms vm unlock {identifier}, go on with it"
+        return f"vms vm wait {identifier} --for locked, then {vms_gpus.first_unlock(identifier)}, go on with it"
     return f"vms wait {identifier} --for verified goes on with it"
 
 

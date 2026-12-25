@@ -268,7 +268,8 @@ def test_with_gpus_an_unfinished_order_is_neither_taken_over_nor_doubled(shop, s
         assert (outcome.exit_code, found["code"], found["retryable"]) == (6, "order_unfinished", False)
         assert found["details"]["resource"]["id"] == identifier and shop.made(what) == [identifier]
         assert f"{identifier} is still there (" in found["message"] and "$31.60/hr), so nothing was ordered now." in found["message"]
-        ways = (f"vms vm wait {identifier} --for locked, then vms vm unlock {identifier}, go on with it, vms vm stop {identifier} ends it."
+        ways = (f"vms vm wait {identifier} --for locked, then vms vm unlock {identifier} --backup-dir DIR --passphrase-file FILE, go on with it, "
+                f"vms vm stop {identifier} ends it."
                 if what.startswith("VM") else f"vms wait {identifier} --for verified goes on with it, vms rm {identifier} --yes ends it.")
         assert ways in found["message"]
     # One beside it, for a run of its own.
@@ -701,7 +702,8 @@ def test_a_vm_whose_unlock_fails_goes_on_costing_and_the_error_says_so(shop, mon
     found = error(outcome)
     (identifier,) = shop.site.vms
     assert outcome.exit_code != 0 and found["code"] == "evidence_failed" and found["details"]["resource"]["id"] == identifier
-    assert f"vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it." in outcome.stderr
+    assert (f"vms vm unlock {identifier} --backup-dir DIR --passphrase-file FILE unlocks it, vms vm stop {identifier} ends it."
+            in outcome.stderr)
 
 
 # --- a Start -------------------------------------------------------------------------------------------------------

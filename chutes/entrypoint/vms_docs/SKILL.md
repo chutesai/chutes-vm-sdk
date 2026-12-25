@@ -115,8 +115,9 @@ vms rm ID --yes --json                  # done: this ends the charge
   at it, and end it with `vms rm ID --yes` or `vms vm stop ID`.
 - `order_unconfirmed` (exit 12): run the very same command again within 15 minutes. It goes on with that
   order and makes no second one.
-- Your shell stopped the command: go on with `vms wait ID --for verified --json`. Without the id, run the same
-  command again: with its `--idempotency-key` it goes on with that order, without one it orders nothing, exits
+- Your shell stopped the command: go on with `vms wait ID --for verified --json`, or for a new VM with `vms vm
+  wait ID --for locked` and `vms vm unlock ID --backup-dir vm-keys --passphrase-file pass.txt`. Without the id,
+  run the same command again: with its `--idempotency-key` it goes on with that order, without one it orders nothing, exits
   6 (`order_unfinished`) and names it.
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.

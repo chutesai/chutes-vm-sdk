@@ -325,12 +325,19 @@ def cost_line(hourly: Optional[float], seconds: Optional[int], *, vm: bool = Fal
     return f"{hourly_text(hourly)} for {hours(seconds)}: ${most:,.2f} at most{disk}. If you stop it earlier, you pay until then."
 
 
+def first_unlock(identifier: str) -> str:
+    """The command for a new VM's first unlock, with the backup after it: only that one opens the disk again,
+    and ``vm connect`` refuses without it."""
+    return f"vms vm unlock {identifier} --backup-dir DIR --passphrase-file FILE"
+
+
 def goes_on(kind: str, identifier: str, hourly: Optional[float]) -> str:
     """After a command that ordered GPUs failed: that they exist and cost, and what ends them."""
     if kind == "vm":
         return (
             f"VM {identifier} still exists and costs {hourly_text(hourly)}, also while it waits for its unlock (after an "
-            f"hour without one it stops). vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it."
+            f"hour without one it stops). {first_unlock(identifier)} unlocks it, vms vm stop "
+            f"{identifier} ends it."
         )
     return f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. vms rm {identifier} --yes ends it."
 
@@ -665,8 +672,9 @@ def unlock_line(resource: dict) -> str:
     """After a Start of a VM with GPUs: what its owner has to do, and from when it is charged."""
     run = (resource.get("rental") or {}).get("run") or {}
     charged = "The charge starts when its new disk is ready" if run.get("new_disk") else "The charge starts then"
+    command = first_unlock(resource.get("id")) if run.get("new_disk") else f"vms vm unlock {resource.get('id')}"
     return (
-        f"Unlock it as soon as it waits: vms vm unlock {resource.get('id')}. {charged}; if nobody unlocks it within an "
+        f"Unlock it as soon as it waits: {command}. {charged}; if nobody unlocks it within an "
         "hour, it stops, and that hour is charged."
     )
 

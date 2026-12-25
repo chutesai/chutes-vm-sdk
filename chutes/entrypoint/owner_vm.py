@@ -764,6 +764,8 @@ class Stage0Client:
     def __init__(self, host, attest_port, owner_port, token, timeout=30.0):
         self.host, self.attest_port, self.owner_port = host, attest_port, owner_port
         self.token, self.timeout = token, timeout
+        # ``() -> token or None``: a newer claim token of the website for the same launch.
+        self.renew: Optional[Callable] = None
 
     def _request(self, method, port, path, *, context, body=None, auth=False, limit=MAX_GUEST_DOCUMENT):
         import httpx
@@ -803,8 +805,18 @@ class Stage0Client:
             raise Stage0Unreachable(f"{path}: HTTP {status}")
         return bytes(raw)
 
-    def _json(self, *args, **kwargs):
-        raw = self._request(*args, **kwargs)
+    def _json(self, method, *args, **kwargs):
+        try:
+            raw = self._request(method, *args, **kwargs)
+        except Stage0Refused as exc:
+            # A claim token admits for ten minutes, and preparing a large new disk takes longer. A read
+            # is repeated once with a newer one; a claim, the keys and a commit are sent once only.
+            read = method == "GET" and exc.code == "claim_token_invalid" and self.renew is not None
+            token = self.renew() if read else None
+            if token is None or token == self.token:
+                raise
+            self.token = token
+            raw = self._request(method, *args, **kwargs)
         try:
             value = st.parse_json(raw)
         except (ValueError, UnicodeDecodeError):
@@ -1121,14 +1133,31 @@ STOP_CAUSES = {
     "provider_instance_missing": "Stopped: Google Cloud no longer reports the machine.",
     "stage0_unreachable": "Stopped: the boot stage did not answer within 30 minutes of the start.",
     "start_failed": "Stopped: Start did not complete. Start it again.",
+    "time_limit": "Stopped: its run reached the end time. Start it again for a new run.",
+}
+# Why a VM with GPUs ended without its owner's Stop: the website's ``failure_code``.
+GPU_FAILURES = {
+    "vm_gpu_no_capacity": "No GPU of this size came free within an hour, so the VM did not start. Start it later.",
+    "vm_gpu_unlock_timeout": (
+        "Nobody unlocked the VM within an hour, so it was stopped. Start it again and unlock it within the hour."
+    ),
+    "vm_gpu_not_offered": "VMs of this size are not open to your account, so it did not start.",
+    "vm_gpu_release_changed": "The system of its machine was changed, so the VM was stopped. Start it again.",
+    "vm_gpu_launch_failed": "Its machine could not start the VM. Start it again.",
 }
 _STOP_DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}(?::[A-Za-z0-9_]{1,128})?")
 
 
 def stop_line(answer) -> Optional[str]:
     """The sentence for a stopped VM's ``stop_cause`` (and, for ``start_failed``, its
-    ``stop_detail`` code), or None when the answer names none. Codes only, never free text."""
-    if not isinstance(answer, dict) or answer.get("state") != "stopped":
+    ``stop_detail`` code) or for the ``failure_code`` of a VM with GPUs, or None when the answer names
+    none. Codes only, never free text."""
+    if not isinstance(answer, dict) or answer.get("state") not in ("stopped", "failed"):
+        return None
+    failure = answer.get("failure_code")
+    if isinstance(failure, str) and failure in GPU_FAILURES:
+        return GPU_FAILURES[failure]
+    if answer["state"] != "stopped":
         return None
     cause, detail = answer.get("stop_cause"), answer.get("stop_detail")
     if not isinstance(cause, str) or not _CODE.fullmatch(cause):
@@ -1970,6 +1999,23 @@ class OwnerVmClient:
             self.echo(f"Warning: {warning}")
         return connection, resolution, status
 
+    def _new_claim_token(self, state, connection) -> Optional[str]:
+        """A newer claim token for the launch that ``connection`` names, or None when the website does
+        not answer or names another launch or address. The guest's channel stays pinned to the key
+        that this session verified."""
+
+        def launch(value):
+            return value["endpoint"], (value["bare_metal"] or {}).get("launch_generation"), value["gcp"]
+
+        try:
+            newer = self._platform(state).connection(state)
+        except OwnerVmRefusal:
+            return None
+        if newer["claim_token"] is None or launch(newer) != launch(connection):
+            return None
+        connection["claim_token"] = newer["claim_token"]
+        return newer["claim_token"]
+
     def _gcp_expected(self, state, connection, entry):
         """The discovery's instance in the signed project and zones and this VM's (else
         ``instance_identity_mismatch`` before any read of the guest); the expected identity for
@@ -2318,6 +2364,7 @@ class OwnerVmClient:
         self._volume_gates(state, connection, entry, resume)
         gcp_identity = self._gcp_expected(state, connection, entry) if state["backend"] == "gcp" else None
         guest = self.stage0_factory(connection)
+        guest.renew = lambda: self._new_claim_token(state, connection)
         with session_lock(self.vm_id):
             try:
                 snp_measurement = (

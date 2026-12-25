@@ -36,7 +36,8 @@ For a VM with GPUs, `unlock` and `connect` also have NVIDIA verify every GPU and
 with fresh evidence for this VM and this launch, before they send a key. If one does not verify, no key
 is sent. Your trust file names the GPUs you ordered: a release for other GPUs is refused, when you save
 the file and at a boot update. The check asks NVIDIA's attestation service, so your computer has to
-reach `nras.attestation.nvidia.com`.
+reach `nras.attestation.nvidia.com`. `vms vm get VM_ID` says why such a VM ended when you did not
+stop it.
 
 Every passphrase these commands ask for can come from `--passphrase-file FILE` (`-` reads standard
 input) or `--passphrase-fd N` instead; `delete` (of a VM, an image or a volume) asks before it

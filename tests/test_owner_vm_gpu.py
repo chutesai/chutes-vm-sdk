@@ -12,7 +12,7 @@ from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import owner_vm_release as rel
 from chutes.entrypoint import owner_vm_ssh_unlock as ssh_unlock
 from chutes.entrypoint import owner_vm_state as st
-from owner_vm_support import HW_TDX, NEXT_RELEASE, RELEASE, VM_ID, World
+from owner_vm_support import HW_TDX, NEXT_RELEASE, OWNER, RELEASE, REVIEW, SSH_KEY, VM_ID, World
 
 EVIDENCE = ("GET", "/gpu/owner-evidence")
 CLAIM = ("POST", "/owner-vm/v1/claim")
@@ -120,6 +120,78 @@ def vm(request, tmp_path, monkeypatch):
     world.boot, world.count = boot, count
     yield world
     world.close()
+
+
+def test_the_capability_stands_for_all_that_a_vm_with_gpus_needs(vm):
+    """The website offers VMs with GPUs to a client that names ``gpu-vms/v1``, and gives it their trust
+    record. Whoever takes one of these parts away takes the capability away too."""
+    from chutes.entrypoint import website_auth as auth
+
+    assert "gpu-vms/v1" in auth.client_capabilities("vms")
+    # The record of the review names the ordered GPUs, with a disk as large as they allow.
+    ordered = {"identifier": "h200", "count": vm.count}
+    record = {
+        "schema": ovm.TRUST_RECORD_SCHEMA, "review_id": REVIEW, "vm_id": VM_ID, "reviewed_at": 1.0,
+        "expires_at": 2.0, "owner": OWNER, "backend": "bare-metal", "tee_type": "tdx",
+        "selector": dict(vm.selector), "release": RELEASE, "source": {"type": "seed"}, "zone": None,
+        "ssh_public_key": SSH_KEY, "gpu": ordered, "os_volume_gb": {1: 1024, 8: 4096}[vm.count],
+    }
+    assert ovm.validate_trust_record(record) == record
+    # The signed release is held to them.
+    entry = rel.verify_entry(vm.entry_dict)
+    assert rel.signed_gpus_problem(entry, ordered) is None
+    assert rel.signed_gpus_problem(entry, {**ordered, "count": 9 - vm.count}) is not None
+    assert rel.signed_gpus_problem(entry, None) is not None
+    # NVIDIA verifies them before a key is sent.
+    vm.refusal = "NVIDIA verdict overall is false"
+    with pytest.raises(ovm.OwnerVmRefusal):
+        unlock(vm)
+    assert vm.asked and sent(vm) == []
+    # A VM that ended without its owner's Stop says why, in a sentence.
+    for code in ("no_capacity", "unlock_timeout", "not_offered", "release_changed", "launch_failed"):
+        for state in ("stopped", "failed"):
+            line = ovm.stop_line({"state": state, "failure_code": f"vm_gpu_{code}"})
+            assert line and line.endswith(".") and "vm_gpu" not in line
+    assert "end time" in ovm.stop_line({"state": "stopped", "stop_cause": "time_limit"})
+
+
+def test_a_disk_that_takes_longer_than_the_claim_token_lives(vm):
+    """The website's token for the VM ends while the boot stage still prepares the disk: the client gets
+    a newer one for the same launch, and sends its claim, keys and commit once."""
+    vm.stage0.polls_needed, waits = 6, []
+
+    def sleep(seconds):
+        waits.append(seconds)
+        if len(waits) in (2, 4):
+            vm.claim_token = f"aaaa.bbbb.new{len(waits)}"
+
+    outcome = unlock(vm, sleep=sleep)
+    assert outcome.kind == "unlocked" and len(waits) >= 4
+    paths = [path for method, path in vm.stage0.requests if method == "POST"]
+    assert paths == ["/owner-vm/v1/claim", "/owner-vm/v1/keys", "/owner-vm/v1/commit"]
+    assert outcome.connection["claim_token"] == "aaaa.bbbb.new4"
+
+
+@pytest.mark.parametrize("change", ["another launch", "no answer"])
+def test_a_token_of_another_launch_is_not_used(vm, monkeypatch, change):
+    vm.stage0.polls_needed, waits, connection = 6, [], vm.platform.connection
+
+    def sleep(seconds):
+        waits.append(seconds)
+        vm.claim_token = "aaaa.bbbb.dddd"
+
+    def newer(state):
+        answer = connection(state)
+        if waits and change == "no answer":
+            raise ovm.OwnerVmRefusal("broker_unavailable", "the website did not answer")
+        if waits:
+            answer["bare_metal"]["launch_generation"] += 1
+        return answer
+
+    monkeypatch.setattr(vm.platform, "connection", newer)
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        unlock(vm, sleep=sleep)
+    assert refused.value.code == "claim_token_invalid" and len(waits) == 1
 
 
 def unlock(world, **options):

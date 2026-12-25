@@ -679,6 +679,22 @@ def test_the_os_disk_may_be_larger_only_with_gpus(api, monkeypatch, tmp_path, gp
     assert body["os_volume_gb"] == most
 
 
+def test_a_vm_with_gpus_that_ended_says_why(api):
+    """``wait`` ends with it, and does not sit out its time."""
+    vm_id = str(uuid.uuid4())
+    api.vms[vm_id] = {
+        "vm_id": vm_id, "name": "box", "backend": "bare-metal", "tee_type": "tdx", "state": "stopped",
+        "failure_code": "vm_gpu_no_capacity", "gpu": {"identifier": "h200", "count": 8},
+    }
+    outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
+    assert outcome.exit_code == 1 and error(outcome)["code"] == "vm_gpu_no_capacity"
+    assert "No GPU of this size came free within an hour" in error(outcome)["message"]
+    outcome = run("vm", "wait", vm_id, "--for", "stopped", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0 and document(outcome)["gpu"]["count"] == 8
+    outcome = run("vm", "get", vm_id, "--profile", "vms")
+    assert outcome.exit_code == 0 and "No GPU of this size came free" in outcome.output
+
+
 def test_vm_list_and_get_read_the_website(api):
     vm_id = str(uuid.uuid4())
     api.vms[vm_id] = {"vm_id": vm_id, "name": "box", "backend": "bare-metal", "tee_type": "tdx", "state": "running"}

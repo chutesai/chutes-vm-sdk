@@ -60,6 +60,7 @@ def vm_view(raw) -> dict:
         "volumes": raw.get("volumes") or [],
         "ttl": raw.get("ttl"),
         "labels": raw.get("labels") if isinstance(raw.get("labels"), dict) else {},
+        **({"gpu": raw["gpu"]} if isinstance(raw.get("gpu"), dict) else {}),
     }
 
 
@@ -74,7 +75,10 @@ def read_vm(profile: str, vm_id: str) -> dict:
 
 def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None) -> dict:
     """Read the VM until its state is one of ``want``; a VM that fails or is deleted first is
-    exit 1; the deadline is exit 8 with the last state in the details."""
+    exit 1, also a VM with GPUs that was stopped before it got there; the deadline is exit 8 with the
+    last state in the details."""
+    from chutes.entrypoint.owner_vm import GPU_FAILURES, stop_line
+
     deadline = _monotonic() + timeout
     last, current = None, None
     while True:
@@ -91,10 +95,12 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None) ->
                 last = current["state"]
             if current["state"] in want:
                 return current
-            if current["state"] in VM_FAILED:
+            ended = current["state"] == "stopped" and current.get("failure_code") in GPU_FAILURES
+            if current["state"] in VM_FAILED or ended:
+                why = stop_line(current)
                 raise cli_contract.CliError(
                     current.get("failure_code") or "vm_failed",
-                    f"VM {current['id']} is {current['state']}.",
+                    f"VM {current['id']} is {current['state']}." + (f" {why}" if why else ""),
                     exit_code=cli_contract.EXIT_ERROR,
                     details={"resource": current, **({"idempotency_key": key} if key else {})},
                 )
@@ -348,11 +354,15 @@ def list_vms(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP), lab
 
 def get(vm_id: str = typer.Argument(..., metavar="ID"), profile: Optional[str] = typer.Option(None, help=PROFILE_HELP)):
     """One owner VM, as the website shows it."""
+    from chutes.entrypoint.owner_vm import stop_line
+
     try:
         current = read_vm(required_profile(profile), vm_id)
     except ERRORS as exc:
         cli_contract.fail(exc)
     typer.echo(_inert(f"{current['id']}  {current['name']}  {current['where']}  {current['state']}"))
+    if current.get("gpu") is not None and (why := stop_line(current)):
+        typer.echo(why)
     cli_contract.result(**current)
 
 

@@ -212,3 +212,33 @@ def test_a_gcp_pcr7_era_variant_is_approved_like_a_platform_variant(make_world):
     assert plan.kind == "variant"
     st.update(VM_ID, lambda value: value.update(stage0=plan.stage0))
     assert rel.resolve(world.state(), era["selector"], fresh(world, [era])).entry.release == RELEASE
+
+
+def test_a_boot_update_stays_on_the_vms_processor_family(tmp_path, monkeypatch):
+    """The catalog has one release for several AMD families: the same size, other measurements."""
+    world = World(tmp_path, monkeypatch, backend="bare-metal", tee="sev-snp")
+
+    def family(model, digit, **options):
+        hw = {**world.hw_snp, "processor_model": model, "measurement": digit * 96}
+        return world.publisher.entry("bare-metal", "sev-snp", hw_snp=hw, **options)
+
+    def plan(*entries, **options):
+        fresh = rel.fresh_entries(world.publisher.envelope([world.entry_dict, *entries]), profile="vms")
+        return rel.plan_boot_update(world.state(), world.selector, fresh, **options)
+
+    other = family("Turin", "c")
+    with pytest.raises(rel.ReleaseRefusal) as refused:
+        plan(other)
+    assert refused.value.code == "boot_update_nothing_new"
+    newer = [
+        family(model, digit, release=NEXT_RELEASE, supersedes=[RELEASE])
+        for model, digit in (("Turin", "d"), ("Genoa", "e"))
+    ]
+    for options in ({}, {"release": NEXT_RELEASE}):
+        assert plan(other, *newer, **options).target.selector == newer[1]["selector"]
+    # Only an entry of its own family will do, also when that one names none or an unknown one.
+    for model in ("Turin", "Venice", None):
+        with pytest.raises(rel.ReleaseRefusal) as refused:
+            plan(family(model, "f", release=NEXT_RELEASE, supersedes=[RELEASE]))
+        assert refused.value.code == "boot_update_nothing_new"
+    world.close()

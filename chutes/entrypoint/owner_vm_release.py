@@ -796,10 +796,12 @@ def revocation(release: str, fresh) -> list:
 def _shape(selector, entry: Stage0Entry):
     """What an update keeps: the VM's size as its ``selector`` names it, and the GPUs that ``entry``
     signs, by model, number and shape. One-GPU VMs on the two halves of a GPU board have the same
-    size, but other GPU slots and another RTMR0."""
+    size, but other GPU slots and another RTMR0. SEV-SNP VMs of one size have another launch
+    measurement on each processor family (``processor_model``; None on TDX)."""
     gpu = entry.gpu or {}
     return (selector["tee_type"], selector["vcpus"], selector["memory_mib"],
-            gpu.get("profile_id"), gpu.get("shape_id"), gpu.get("identifiers"), gpu.get("count"))
+            gpu.get("profile_id"), gpu.get("shape_id"), gpu.get("identifiers"), gpu.get("count"),
+            entry.values.get("processor_model"))
 
 
 def _diff_lines(old: Stage0Entry, new: Stage0Entry) -> list:

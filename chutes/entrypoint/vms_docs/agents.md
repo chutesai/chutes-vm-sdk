@@ -120,6 +120,9 @@ and `stderr` (`exec` also `duration_ms`). `doctor` reports `passed` and its chec
 | 11 | Rate limited, after the client's own retries | Wait, then run it again |
 | 12 | Platform or network error | Run it again; it is safe to retry |
 
+`vms run` and `vms vm create` exit 130 (Ctrl+C) or 143 (SIGTERM, as a shell with a time limit sends it) when
+they are stopped after they ordered: `interrupted`, with what exists in `details.resource`.
+
 Without `--json` the exit codes are the same and the message goes to standard error.
 
 `vms exec` exits with the remote command's own status (0 to 255), as `docker exec` does. When the
@@ -160,7 +163,8 @@ This client adds:
 | `access_denied` | 4 | The device login was denied in the browser |
 | `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
 | `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |
-| `order_unconfirmed` | 12 | The answer to an order got lost; what it names may exist. The same command finds that order again |
+| `order_unconfirmed` | 12 | The answer to an order got lost; what it names may exist. The same command goes on with that order |
+| `interrupted` | 130, 143 | The command was stopped after it ordered. The same command goes on with that order |
 | `policy_mismatch` | 6 | The saved trust file names another policy than the one chosen; nothing was launched |
 | `not_restartable` | 6 | `start` of a container whose machine was deleted at Stop |
 | `gpu_machine_taken`, `gpu_size_unavailable` | 9 | No GPUs of this size are free, or the site offers none; the message says until about when |
@@ -250,12 +254,16 @@ vms run alpine-3.24 --json
 - **Verify:** always. A container that does not verify exits 10 and is left for you to inspect or
   remove; it is never retried. `vms verify ID` checks it again; `vms wait ID --for verified` waits
   and verifies.
+- **An unfinished order:** the command keeps its order in `~/.chutes/profiles/orders` until it has
+  succeeded. If the site's answer gets lost, the command is stopped, or its wait or its check fails, run
+  the same command again within 23 hours: it goes on with that container and never orders a second one. It
+  says so, and it says so too when that one has ended since and it makes a new order. The same command is
+  one with the same choices; `--timeout` and `--wait` don't count. For another container while the first is
+  there, give it a `--name` or a `--label` of its own. Started twice at the same time, a command makes two.
+  `vms vm create` does the same.
 - **A lost answer:** when the site's answer to an order doesn't arrive, the command sends the same order
-  again, which never makes a second one. If none comes at all, it exits 12 (`order_unconfirmed`) and names
-  what may exist (`details.resource`). Run the same command again: it finds that order by itself, for 23
-  hours, also after it was interrupted. If what came of it has ended since, the command says so and makes a
-  new order. The key is kept in `~/.chutes/profiles/orders` until the answer is known. `vms vm create` does
-  the same.
+  again by itself. If none comes at all, it exits 12 (`order_unconfirmed`) and names what may exist
+  (`details.resource`).
 - **Idempotency:** `--idempotency-key K` (or `CHUTES_VMS_IDEMPOTENCY_KEY`); without one a new key is
   made and named in the result and in a failure's `details`. The same command with the same key
   returns the same container; another command with it is exit 6 (`idempotency_key_reused`).
@@ -306,7 +314,7 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
   run on GPUs are in the offer's `images.os`; your own is imported for GPUs (`vms image import REF
   --gpu`, or by `vms run` itself). NVIDIA's driver comes with the machine, CUDA with the image. The
   image's command runs, and the rental ends when it ends: `--command "sleep infinity"` keeps it up.
-  `--disk` is all of the size's disk unless you name less. `--root` gives you root in the container.
+  `--disk` is all of the size's disk unless you name less.
 - **Your encrypted image:** launch it with `--no-wait` and send its key with `vms image unlock ID` when
   `vms get ID` says "waiting for image key". The machine waits 30 minutes for the key, which costs
   nothing; without the key the rental ends.
@@ -322,8 +330,8 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.
 - **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and 70 with eight
   (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
-- **After a failure** (exit 10, or a wait that ended) what was ordered goes on costing until you end it:
-  `vms rm ID --yes`, or `vms vm stop ID`.
+- **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
+  it: `vms rm ID --yes`, or `vms vm stop ID`. The same command goes on with it.
 - **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
   `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`) and

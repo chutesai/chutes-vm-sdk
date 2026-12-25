@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import copy
 import json
+import time
+import types
 import uuid
 
 import pytest
@@ -565,7 +567,7 @@ def test_stop_says_how_long_the_disk_is_kept(site, monkeypatch):
 def test_a_refused_start_through_the_broker_is_a_sentence_too():
     from chutes.entrypoint import website_auth as auth
 
-    for code in ("gpu_machine_taken", "gpu_rental_open", "gpu_rental_wait", "gpu_availability_unknown", "gpu_vm_closed"):
+    for code in ("gpu_machine_taken", "gpu_rental_open", "gpu_rental_wait", "gpu_availability_unknown", "gpu_vm_closed", "gpu_length_required"):
         assert str(auth.BrokerRefusal(auth.OWNER_VM_PATH, 409, code)).endswith(auth.OWNER_VM_PROBLEMS[code] + ".")
 
 
@@ -583,7 +585,7 @@ def test_the_mcp_tools_order_gpus(site, saved, make, monkeypatch, tmp_path):
     (failed, told), (again_failed, found) = calls(("container_create", wanted), ("container_create", {**wanted, "confirm": True}))
     assert failed and told["error"]["code"] == "confirmation_required" and told["error"]["exit_code"] == 2
     assert "8 × NVIDIA H200 in a container: $31.60/hr for 2 hours: $63.20 at most." in told["error"]["message"]
-    assert "It would end about 20" in told["error"]["message"] and "Nothing was ordered and nothing is reserved." in told["error"]["message"]
+    assert "It would end about 20" in told["error"]["message"] and "This call ordered nothing and reserves nothing." in told["error"]["message"]
     quote = told["error"]["details"]["quote"]
     assert (quote["seconds"], quote["hourly_usd"], quote["at_most_usd"]) == (7200, 31.6, 63.2)
     assert not again_failed and found["gpu"]["count"] == 8 and len(site.containers) == 1
@@ -626,7 +628,16 @@ def calls(*wanted):
 
     async def main():
         async with Client(vms_mcp.build_server("vms")) as client:
-            return [await client.call_tool(name, arguments) for name, arguments in wanted]
+            answers = []
+            for item in wanted:
+                # A list of calls goes out at once; a function runs in between.
+                if callable(item):
+                    item()
+                elif isinstance(item, list):
+                    answers += await asyncio.gather(*(client.call_tool(name, arguments) for name, arguments in item))
+                else:
+                    answers.append(await client.call_tool(*item))
+            return answers
 
     return [(result.is_error, json.loads(result.content[0].text)) for result in asyncio.run(main())]
 
@@ -636,34 +647,78 @@ def test_a_confirmed_order_is_the_one_that_was_priced(site, saved, monkeypatch):
     saved.count = 1
     one = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}
     yes = {"confirm": True}
-    answers = calls(
+    answers = [document for _failed, document in calls(
         ("container_create", {**one, **yes}),                      # confirmed without having been told
+        ("container_create", {**one, **yes}),                      # which doesn't tell a price for the next one
+        ("container_create", one),
         ("container_create", {**one, "ttl": "3h", **yes}),         # another length
         ("container_create", {**one, "gpu": "h200:8", **yes}),     # another size
-        ("container_create", {**one, **yes}),                      # the one that was told first
+        ("container_create", {**one, "ttl": "120m", **yes}),       # the one that was told
         ("container_create", {**one, **yes}),                      # a second one needs its own price
-    )
-    assert [document.get("error", {}).get("code") for _failed, document in answers] == [
-        "confirmation_required", "confirmation_required", "confirmation_required", None, "confirmation_required"]
-    assert len(site.containers) == 1
-    # A price that changed in between is told again.
-    first = calls(("container_create", one))
-    del first
-    size = site.offers["gpu_rental"]["sizes"][0]
+        ("container_create", {**one, **yes}),
+    )]
+    assert [document.get("error", {}).get("code") for document in answers] == [
+        *["confirmation_required"] * 5, None, "confirmation_required", "confirmation_required"]
+    (made,) = site.containers
+    assert "This price was not told before, so confirm did not count." in answers[0]["error"]["hint"]
+    # The next price names what is there already: the call that ordered it may have been given up.
+    assert f"The account has on GPUs already: container {made} (" in answers[-1]["error"]["message"]
+    assert "already" not in answers[0]["error"]["message"]
+    # Five confirmed calls at once for one price: one order.
+    answers = calls(("container_create", one), [("container_create", {**one, **yes})] * 5)
+    assert [failed for failed, _document in answers].count(False) == 1 and len(site.containers) == 2
 
-    async def main():
-        from chutes.entrypoint import vms_mcp
-        from mcp import Client
 
-        async with Client(vms_mcp.build_server("vms")) as client:
-            await client.call_tool("container_create", one)
-            size["price"]["hourly"] = 4.95
-            return await client.call_tool("container_create", {**one, **yes})
+@pytest.mark.parametrize("change", ["price", "an hour later"])
+def test_a_told_price_counts_as_it_was_told(site, saved, monkeypatch, change):
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count, now = 1, {"later": 0}
+    monkeypatch.setattr(vms_gpus, "time", types.SimpleNamespace(time=lambda: time.time() + now["later"]))
+    one = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}
 
-    import asyncio
+    def changes():
+        if change == "price":
+            site.offers["gpu_rental"]["sizes"][0]["price"]["hourly"] = 4.95
+        else:
+            now["later"] = 3601
 
-    changed = json.loads(asyncio.run(main()).content[0].text)
-    assert "$4.95/hr for 2 hours: $9.90 at most" in changed["error"]["message"] and len(site.containers) == 1
+    _told, (failed, answered) = calls(("container_create", one), changes, ("container_create", {**one, "confirm": True}))
+    assert failed and answered["error"]["code"] == "confirmation_required" and site.containers == {}
+    assert ("$4.95/hr for 2 hours: $9.90 at most" in answered["error"]["message"]) is (change == "price")
+
+
+@pytest.mark.parametrize("change", [{}, {"gpu": "h200:1"}, {"ttl": "120m"}, {"image": "ubuntu-24.04"}, {"egress": True}])
+def test_after_a_lost_answer_a_confirmed_call_finds_that_order_or_answers_a_price(site, saved, monkeypatch, change):
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    launch, read, lost = site.op_container_launch, site.op_container, [True]
+
+    def lose(take):
+        def taken(args, params, body, headers):
+            answer = take(args, params, body, headers)
+            if lost:
+                raise requests.ConnectionError("lost")
+            return answer
+        return taken
+
+    monkeypatch.setattr(site, "op_container_launch", lose(launch))
+    monkeypatch.setattr(site, "op_container", lose(read))
+    one = {"image": "pytorch", "gpu": "h200", "ttl": "2h", "wait": False}
+    answers = [document for _failed, document in calls(
+        ("container_create", one), ("container_create", {**one, "confirm": True}), lost.clear,
+        ("container_create", {**one, **change}),                     # without a yes nothing goes on either
+        ("container_create", {**one, **change, "confirm": True}),
+        ("container_create", {**one, **change, "confirm": True}),
+    )]
+    codes = [document.get("error", {}).get("code") for document in answers]
+    (first, *more) = site.containers
+    assert codes == ["confirmation_required", "order_unconfirmed", "confirmation_required", None, "confirmation_required"]
+    if set(change) <= {"gpu", "ttl"}:
+        # The same order in other words.
+        assert f"didn't finish: Container {first}. It is there. This call ordered nothing." in answers[2]["error"]["message"]
+        assert answers[3]["id"] == first and more == []
+    else:
+        assert f"already: container {first} (" in answers[2]["error"]["message"]
+        assert more == [answers[3]["id"]]
 
 
 def test_a_later_end_is_priced_first_and_an_earlier_one_is_not(site, saved, monkeypatch):
@@ -683,6 +738,15 @@ def test_a_later_end_is_priced_first_and_an_earlier_one_is_not(site, saved, monk
     (failed, told), (again_failed, _found) = calls(("container_ttl", later), ("container_ttl", {**later, "confirm": True}))
     assert failed and "which costs up to $7.9" in told["error"]["message"] and "more at $3.95/hr" in told["error"]["message"]
     assert not again_failed and site.bodies(moved)[1:] == [{"ttl_seconds": 10800}]
+    # Confirmed later, it ends when it was told to, and so costs what was told.
+    ahead = {"seconds": 0}
+    monkeypatch.setattr(vms_gpus, "time", types.SimpleNamespace(time=lambda: time.time() + ahead["seconds"]))
+    calls(("container_ttl", later), lambda: ahead.update(seconds=1800), ("container_ttl", {**later, "confirm": True}))
+    assert abs(site.bodies(moved)[-1]["ttl_seconds"] - 9000) <= 2
+    _told, (failed, _again) = calls(
+        ("container_ttl", later), lambda: ahead.update(seconds=1800 + 5400), ("container_ttl", {**later, "confirm": True}))
+    assert failed and len(site.bodies(moved)) == 3
+    ahead["seconds"] = 0
     (failed, refused), = calls(("container_ttl", {"id": rented, "length": "2d"}))
     assert failed and refused["error"]["code"] == "gpu_rental_too_long"
     vm_id = rented_vm(site, state="running", charged_from=vms_gpus._iso(now), ends_at_estimated=False, **times)

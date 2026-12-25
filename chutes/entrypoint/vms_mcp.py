@@ -59,7 +59,7 @@ container_cp reach a running container over a session verified here; container_e
 command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
 vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, with a ttl. The \
 first call answers confirmation_required with the price and the end, and orders nothing: tell the user, and \
-call again with the same values and confirm: true once they agree. vm_start of a VM with GPUs and an end \
+call again with the same values and confirm: true once they agree. Each price counts for one order. vm_start of a VM with GPUs and an end \
 moved to later work the same way. The docs tool reads the documentation offline.\
 """
 
@@ -253,7 +253,8 @@ Confirm = Annotated[bool, Field(description="true only after the user agreed to 
 ConfirmPrice = Annotated[
     bool,
     Field(description="With GPUs: true only after the user agreed to the price and end that this tool answered for the "
-                      "same values. Without it the tool answers them and orders nothing."),
+                      "same values without it. Without it the tool answers them and orders nothing. Each price counts for "
+                      "one order."),
 ]
 LabelFilter = Annotated[
     Optional[List[str]], Field(description="Only those with these labels: k=v or k (all must match).")
@@ -340,20 +341,15 @@ def build_server(profile: Optional[str] = None):
 
     prices = {}
 
-    def agreed(tool: str, which: str, length: Optional[str], find, confirm: bool, key: Optional[str] = None) -> None:
-        """An order of GPUs, or an end moved to later, goes out only for the price that this server told
-        for the same values (``vms_gpus.Quotes``)."""
-        quotes = prices.setdefault("quotes", entry("vms_gpus").Quotes())
-        quotes.require((tool, which, entry("vms_containers").ttl_seconds(length)), find, confirm, key)
+    def gpu_call(confirm: bool, key: Optional[str] = None):
+        """A tool call that may order GPUs: only for the price that this server told (``vms_gpus.ask``)."""
+        return entry("vms_gpus").tool_call(prices.setdefault("quotes", entry("vms_gpus").Quotes()), confirm, key)
 
-    def send(function, order: Optional[tuple], key: Optional[str], given: dict):
-        """Run an order's command. When its answer got lost, the same call may go out again."""
-        try:
-            return call_command(function, **given)
-        except cli_contract.CliExit as exc:
-            if order is not None and exc.error.code == "order_unconfirmed":
-                prices["quotes"].lost((order[0], order[1], entry("vms_containers").ttl_seconds(order[2])), key)
-            raise
+    def until(tool: str, which: str, length: str, find, confirm: bool) -> str:
+        """The length to send for a moved end. With GPUs a later end is the one that was told and confirmed."""
+        with gpu_call(confirm):
+            seconds = entry("vms_containers").ttl_seconds(length)
+            return f"{entry('vms_gpus').agreed_seconds(tool, which, seconds, find)}s"
 
     # --- the account ----------------------------------------------------------------------
 
@@ -363,8 +359,8 @@ def build_server(profile: Optional[str] = None):
 
     @tool(
         "offers", "read",
-        "What can run now and its list price per hour, cheapest first. GPU sizes are listed too (kind gpu: only they, "
-        "for containers and VMs), each with available, and availability.text when it is taken.",
+        "What can run now and its list price per hour, cheapest first. Sizes with GPUs only with kind gpu, for "
+        "containers and VMs, each with available, and availability.text when it is taken.",
     )
     def offers(
         kind: Annotated[Literal["container", "vm", "gpu"], Field(description="container, vm or gpu.")] = "container",
@@ -429,17 +425,8 @@ def build_server(profile: Optional[str] = None):
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
-            wanted = entry("vms_gpus").asked(gpu, offer, "offer")
-            if wanted is not None:
-                if ttl is None:
-                    raise entry("vms_gpus").length_required()
-                agreed(
-                    "container_create", wanted, ttl,
-                    lambda: entry("vms_containers").quote_order(site(), gpu, offer, ttl, disk_gib, idempotency_key),
-                    confirm, idempotency_key,
-                )
-            sent = ("container_create", wanted, ttl) if wanted is not None else None
-            return send(entry("vms_containers").create, sent, idempotency_key, given)
+            with gpu_call(confirm, idempotency_key):
+                return call_command(entry("vms_containers").create, **given)
 
         return answer(
             "run", order, image=image, profile=profile, name=name, where=where,
@@ -508,10 +495,10 @@ def build_server(profile: Optional[str] = None):
     )
     def container_ttl(id: ContainerId, length: Length, confirm: ConfirmPrice = False):  # noqa: A002
         def move(**given):
-            agreed("container_ttl", id, length, lambda: entry("vms_containers").quote_end(site(), id, length), confirm)
-            return call_command(entry("vms_containers").ttl_container, **given)
+            until_then = until("container_ttl", id, length, lambda: entry("vms_containers").quote_end(site(), id, length), confirm)
+            return call_command(entry("vms_containers").ttl_container, length=until_then, **given)
 
-        return answer("container ttl", move, container_id=id, length=length, profile=profile)
+        return answer("container ttl", move, container_id=id, profile=profile)
 
     @tool(
         "container_delete", "destroy",
@@ -646,17 +633,8 @@ def build_server(profile: Optional[str] = None):
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
-            wanted = entry("vms_gpus").asked(gpu, size, "size")
-            if wanted is not None:
-                if ttl is None:
-                    raise entry("vms_gpus").length_required()
-                agreed(
-                    "vm_create", wanted, ttl,
-                    lambda: entry("vms_vms").quote_order(site(), gpu, size, ttl, os_volume_gib, idempotency_key),
-                    confirm, idempotency_key,
-                )
-            sent = ("vm_create", wanted, ttl) if wanted is not None else None
-            return send(entry("vms_vms").create, sent, idempotency_key, given)
+            with gpu_call(confirm, idempotency_key):
+                return call_command(entry("vms_vms").create, **given)
 
         return answer(
             "vm create", order, profile=profile, name=name, where=where, tee=tee, size=size,
@@ -693,8 +671,8 @@ def build_server(profile: Optional[str] = None):
         confirm: ConfirmPrice = False,
     ):
         def begin():
-            agreed("vm_start", id, ttl, lambda: entry("vms_vms").quote_start(site(), id, ttl), confirm)
-            return call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl)
+            with gpu_call(confirm):
+                return call_command(entry("vm").start, vm_id=id, profile=site(), ttl=ttl)
 
         return answer("vm start", begin)
 
@@ -709,10 +687,10 @@ def build_server(profile: Optional[str] = None):
     )
     def vm_ttl(id: Annotated[str, Field(description="A VM id.")], length: Length, confirm: ConfirmPrice = False):  # noqa: A002
         def move(**given):
-            agreed("vm_ttl", id, length, lambda: entry("vms_vms").quote_end(site(), id, length), confirm)
-            return call_command(entry("vms_vms").ttl, **given)
+            until_then = until("vm_ttl", id, length, lambda: entry("vms_vms").quote_end(site(), id, length), confirm)
+            return call_command(entry("vms_vms").ttl, length=until_then, **given)
 
-        return answer("vm ttl", move, vm_id=id, length=length, profile=profile)
+        return answer("vm ttl", move, vm_id=id, profile=profile)
 
     @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. Needs confirm.")
     def vm_stop(id: Annotated[str, Field(description="A VM id.")], confirm: Confirm = False):  # noqa: A002

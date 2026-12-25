@@ -9,9 +9,12 @@ why not are the site's own, and so are its sentences."""
 
 from __future__ import annotations
 
+import contextlib
 import math
 import re
+import threading
 import time
+from contextvars import ContextVar
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -327,9 +330,13 @@ def goes_on(kind: str, identifier: str, hourly: Optional[float]) -> str:
     if kind == "vm":
         return (
             f"VM {identifier} still exists and costs {hourly_text(hourly)}, also while it waits for its unlock (after an "
-            f"hour without one it stops). vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it."
+            f"hour without one it stops). vms vm unlock {identifier} or the same command goes on with it, vms "
+            f"vm stop {identifier} ends it."
         )
-    return f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. vms rm {identifier} --yes ends it."
+    return (
+        f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. The same command goes on with it, "
+        f"vms rm {identifier} --yes ends it."
+    )
 
 
 def length_required() -> cli_contract.CliError:
@@ -401,7 +408,8 @@ def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float
     ``text`` for the user."""
     ends = _iso(math.ceil((time.time() + start_seconds + seconds) / 300) * 300)
     return {
-        "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}.",
+        "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}. This call ordered nothing and "
+                "reserves nothing.",
         "quote": {
             "what": what, "seconds": seconds, "hourly_usd": hourly, "at_most_usd": at_most(hourly, seconds), "ends_at": ends,
         },
@@ -427,51 +435,140 @@ def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
     most = at_most(rental["hourly"], extra)
     until = f"at {ends} instead of {_inert(rental['ends_at'])}" if ends else f"{hours(seconds)} after its start"
     return {
-        "text": f"It would end {until}, which costs up to ${most or 0:,.2f} more at {hourly_text(rental['hourly'])}.",
-        "quote": {"what": identifier, "seconds": seconds, "hourly_usd": rental["hourly"], "more_usd": most, "ends_at": ends},
+        "text": f"It would end {until}, which costs up to ${most or 0:,.2f} more at {hourly_text(rental['hourly'])}. This "
+                "call changed nothing.",
+        "quote": {
+            "what": identifier, "seconds": seconds, "hourly_usd": rental["hourly"], "more_usd": most, "ends_at": ends,
+            "ends_at_now": rental["ends_at"],
+        },
     }
 
 
 class Quotes:
-    """The prices one MCP server has told its agent. An order goes out only for a size, a length and a
-    price that it told before, once for each; the same call with its idempotency key goes out again."""
+    """The prices one MCP server has told its agent. Each counts for one order, of the same size and length
+    at the same price, and for an hour; the same call with its idempotency key goes out again."""
+
+    TOLD_SECONDS, SENT_SECONDS = HOUR, 23 * HOUR
 
     def __init__(self):
-        self.told, self.sent = set(), set()
+        self.told, self.sent, self.lock = {}, {}, threading.Lock()
 
-    def require(self, order: tuple, find, confirm: bool, key: Optional[str]) -> None:
-        """Return for an order (its tool, its size or its container or VM, its length) that was told and
-        is confirmed now; else answer its price. ``find``: the price now, None for what has none."""
-        if confirm and (order, key) in self.sent:
-            if key is None:
-                self.sent.discard((order, key))
-            return
-        found = find()
-        if found is None:
-            return
-        told = (order, found["quote"]["hourly_usd"])
-        if confirm and told in self.told:
-            self.told.discard(told)
+    def agreed(self, order: tuple, quote: dict, confirm: bool, key: Optional[str]) -> Optional[dict]:
+        """The price that was told for ``order`` (its tool, its size or its container or VM, its length),
+        when this call confirms it; else None. Only a call without ``confirm`` tells one: ``quote``."""
+        now = time.time()
+        with self.lock:
+            if not confirm:
+                self.told[order] = (now, quote)
+                return None
+            if key is not None and now - self.sent.get((order, key), -math.inf) < self.SENT_SECONDS:
+                return quote
+            at, told = self.told.get(order, (0, None))
+            if told is None or now - at >= self.TOLD_SECONDS or any(
+                told["quote"].get(name) != quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now")
+            ):
+                return None
+            del self.told[order]
             if key is not None:
-                self.sent.add((order, key))
-            return
-        self.told.add(told)
-        self._ask(found)
+                self.sent[order, key] = now
+            return told
 
-    def lost(self, order: tuple, key: Optional[str]) -> None:
-        """The answer to this order got lost: the same call may go out again without another price."""
-        self.sent.add((order, key))
+    def used(self, order: tuple) -> None:
+        """The confirmation went to an order that was there already."""
+        with self.lock:
+            self.told.pop(order, None)
 
-    @staticmethod
-    def _ask(found: dict) -> None:
+
+# Over MCP: ``(quotes, confirm, key)`` of the tool call that runs now. A command line's text is there for
+# its user to read before anything is sent; an agent has to be told to ask.
+_CALL: ContextVar[Optional[tuple]] = ContextVar("chutes_gpu_call", default=None)
+
+
+@contextlib.contextmanager
+def tool_call(quotes: Quotes, confirm: bool, key: Optional[str] = None):
+    token = _CALL.set((quotes, confirm, key))
+    try:
+        yield
+    finally:
+        _CALL.reset(token)
+
+
+def over_mcp() -> bool:
+    return _CALL.get() is not None
+
+
+def ask(profile: Optional[str], tool: str, which: str, seconds: Optional[int], find) -> Optional[dict]:
+    """Over MCP: go on with an order of GPUs, or an end moved to later, only once its price (``find``; None
+    for what has none) was told and confirmed, and return that price. ``profile``: name what runs already."""
+    call = _CALL.get()
+    if call is None:
+        return None
+    if seconds is None:
+        raise length_required()
+    quotes, confirm, key = call
+    found = find()
+    if found is None:
+        return None
+    told = quotes.agreed((tool, which, seconds), found, confirm, key)
+    if told is not None:
+        return told
+    raise cli_contract.CliError(
+        "confirmation_required",
+        found["text"] + (running(profile) if profile is not None else ""),
+        exit_code=cli_contract.EXIT_USAGE,
+        hint="This price was not told before, so confirm did not count. Call without confirm, tell the user the price and "
+        "end, and call with confirm: true once they agree." if confirm else
+        "Tell the user this price and end. Once they agree, call again with confirm: true and the same values. It counts "
+        "for one order, of this size, length and price.",
+        details={"quote": found["quote"]},
+    )
+
+
+def ask_to_go_on(tool: str, which: Optional[str], seconds: Optional[int], earlier: str) -> None:
+    """Over MCP: go on with an unfinished order of GPUs only in a confirmed call, which then counts for that
+    order and for no other."""
+    call = _CALL.get()
+    if call is None or which is None:
+        return
+    quotes, confirm, _key = call
+    if not confirm:
         raise cli_contract.CliError(
-            "confirmation_required",
-            f"{found['text']} Nothing was ordered and nothing is reserved.",
-            exit_code=cli_contract.EXIT_USAGE,
-            hint="Tell the user this price and end. Once they agree, call again with confirm: true and the same values; "
-            "another size, length or price is answered with its price first.",
-            details={"quote": found["quote"]},
+            "confirmation_required", f"{earlier} This call ordered nothing.", exit_code=cli_contract.EXIT_USAGE,
+            hint="Tell the user. Call again with confirm: true and the same values to go on with that order; it makes no "
+            "second one.",
         )
+    quotes.used((tool, which, seconds))
+
+
+def agreed_seconds(tool: str, which: str, seconds: int, find) -> int:
+    """Over MCP: how long from now an end is moved to: to the end that was told, however long ago that
+    was."""
+    told = ask(None, tool, which, seconds, find)
+    ends = _at(told["quote"]["ends_at"]) if told is not None else None
+    return seconds if ends is None else math.ceil(ends - time.time())
+
+
+def running(profile: str) -> str:
+    """What the account has on GPUs now, beside the price of one more."""
+    from chutes import vms_api
+    from chutes.entrypoint import vms_containers, vms_vms
+
+    def listed(path):
+        answer = vms_api.request(profile, "GET", path)
+        return [item for item in _dict(answer).get("items") or () if _dict(item).get("gpu")]
+
+    try:
+        found = [
+            f"container {item['id']} ({item['name']}, {gpus_text(item['gpu'])}, {item['phase']})"
+            for item in (vms_containers.view(raw, "job") for raw in listed("/containers"))
+            if item["phase"] not in vms_containers.STOPPED_PHASES
+        ] + [
+            f"VM {item['id']} ({item['name']}, {gpus_text(item['gpu'])}, {item['state']})"
+            for item in (vms_vms.vm_view(raw) for raw in listed("/vms")) if item["state"] not in vms_vms.VM_STOPPED
+        ]
+    except vms_containers.ERRORS:
+        return " What the account has on GPUs already could not be read."
+    return _inert(" The account has on GPUs already: " + ", ".join(found) + ".") if found else ""
 
 
 # --- what a rental says of itself --------------------------------------------------------------------

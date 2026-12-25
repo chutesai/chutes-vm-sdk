@@ -573,6 +573,7 @@ OWNER_VM_PROBLEMS = {
     "gpu_rental_open": "your account has as many GPUs as it can have at a time; end a container or VM with GPUs first",
     "gpu_rental_wait": "your last GPUs were given back before they ran; you can start again an hour after that",
     "gpu_vm_closed": "VMs with GPUs are not offered right now",
+    "gpu_length_required": "a VM with GPUs starts for a time that you name: vms auth login, then vms vm start ID --ttl 2h",
 }
 
 

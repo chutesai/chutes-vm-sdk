@@ -23,7 +23,7 @@ from chutes import cli_contract, vms_api
 from chutes.entrypoint import vms_account, vms_gpus, vms_orders
 from chutes.entrypoint.vms_containers import (
     IDEMPOTENCY_HELP, LABEL_HELP, TIMEOUT_HELP, TTL_ARGUMENT_HELP, TTL_HELP, after_order, change_ttl, duration,
-    has_ended, label_selectors, labels_match, launch_body, say_found, send_order, ttl_seconds,
+    go_on, label_selectors, labels_match, launch_body, ordering, parse_labels, send_order, ttl_seconds,
 )
 from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profile
 
@@ -177,36 +177,6 @@ def with_gpus(profile: str, vm_id: str) -> Optional[dict]:
     return current if current.get("gpu") is not None else None
 
 
-def quote_order(profile: str, gpu: str, size_id, ttl, os_volume_gb, key) -> dict:
-    """What an order of a VM with GPUs would cost and when it would end (``vms_gpus.quote``), with the
-    refusals of the order itself. Orders nothing."""
-    wanted, repeat = vms_gpus.asked(gpu, size_id, "size"), vms_api.may_repeat(key)
-    size = vms_gpus.choose(
-        vms_gpus.vm_offers(vms_api.request(profile, "GET", "/offers"))[0], wanted, "vm", repeat=repeat
-    )
-    seconds = ttl_seconds(ttl)
-    vms_gpus.check_seconds(seconds, size)
-    disk = vms_gpus.choose_disk(os_volume_gb, size, "os_volume_gib", default=vms_gpus.VM_DISK_GB, repeat=repeat)
-    vms_gpus.require_verifier()
-    ready = (size["start_seconds"] or 0) + disk * (size["format_seconds_per_gb"] or 0)
-    return vms_gpus.quote(f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], seconds, ready, vm=True)
-
-
-def quote_start(profile: str, vm_id: str, ttl) -> Optional[dict]:
-    """The same for the Start of a stopped VM; None for one without GPUs."""
-    if gpus_here(vm_id) is False:
-        return None
-    current = read_again(profile, vm_id)
-    if current.get("gpu") is None:
-        return None
-    if ttl is None:
-        raise vms_gpus.length_required()
-    rental, seconds = current.get("rental") or vms_gpus.vm_rental({"rental": {}}), ttl_seconds(ttl)
-    vms_gpus.check_seconds(seconds, rental)
-    start = ((rental["run"] or {}).get("start_seconds")) or 0
-    return vms_gpus.quote(f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds, start, vm=True)
-
-
 def quote_end(profile: str, vm_id: str, length: str) -> Optional[dict]:
     """What a VM with GPUs costs more when it ends ``length`` from now; None when it doesn't end later
     than it would, or has none."""
@@ -226,9 +196,13 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
         if seconds is not None:
             raise without
         return None
-    if here or seconds is not None:
+    if here or seconds is not None or vms_gpus.over_mcp():
         vms_api.require(profile)
     elif vms_api.credential(profile) is None:
+        _echo(
+            "This computer keeps nothing of this VM, and without a vms API key it can't see whether the VM has GPUs. One with "
+            "GPUs starts for 24 hours at its price per hour, which vms auth login and vms vm get show."
+        )
         return None
     try:
         # Never guessed: a Start through the broker would run the GPUs for a whole day, unannounced.
@@ -243,6 +217,10 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
         return None
     rental = current.get("rental") or vms_gpus.vm_rental({"rental": {}})
     vms_gpus.check_seconds(seconds, rental)
+    vms_gpus.ask(profile, "vm_start", current["id"], seconds, lambda: vms_gpus.quote(
+        f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds,
+        (rental["run"] or {}).get("start_seconds") or 0, vm=True,
+    ))
     _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds or rental["seconds"]["default"], vm=True))
     key = vms_api.idempotency_key()
 
@@ -255,7 +233,7 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
             profile, "POST", f"/vms/{uuid.UUID(vm_id)}/start", body={"ttl_seconds": seconds} if seconds else None,
             idempotency=key,
         ),
-        started, vms_orders.unkept(key), kind="vm", identifier=current["id"],
+        started, vms_orders.unkept(key, "vm", current["id"]),
         advice=f"Look first: vms vm get {current['id']}. If it is stopped, start it again.",
     )
     return vm_view(answer) if answer is not None else read_again(profile, vm_id)
@@ -294,51 +272,16 @@ def choose_size(catalog, pricing, *, where, tee, size_id, os_name) -> dict:
     return matches[0]
 
 
-def create_vm(profile: str, *, key: Optional[str] = None, **given) -> dict:
-    """Create a VM (:func:`_create_vm`). When the site's answer to an earlier order with the same values
-    got lost, this is that order again (``vms_orders``)."""
-    credential = vms_api.require(profile)
-    told = {
-        name: value for name, value in given.items()
-        if name not in ("wait", "unlock", "timeout", "backup_dir", "passphrase")
-    }
-    with vms_orders.order(
-        profile, credential.user_id or credential.cache_id, "vm", told, key,
-        has_ended("VM", lambda vm_id: read_vm(profile, vm_id)["state"] in VM_STOPPED),
-    ) as order:
-        say_found(order)
-        return _create_vm(profile, order, repeat=order.found or vms_api.may_repeat(key), **given)
-
-
-def _create_vm(
-    profile: str,
-    order,
-    *,
-    repeat,
-    name=None,
-    where=None,
-    tee=None,
-    size_id=None,
-    os_name=None,
-    image_id=None,
-    os_volume_gb=None,
-    ssh_public_key=None,
-    backup_dir=None,
-    passphrase=(None, None),
-    wait=True,
-    unlock=True,
-    timeout=1800,
-    policy=None,
-    ttl=None,
-    labels=None,
-    gpu=None,
+def create_vm(
+    profile: str, *, key: Optional[str] = None, wait=True, unlock=True, timeout=None, backup_dir=None, passphrase=(None, None),
+    name=None, where=None, tee=None, size_id=None, gpu=None, policy=None, ttl=None, **given
 ) -> dict:
-    from chutes.entrypoint import owner_trust, owner_vm, owner_vm_state
-    from chutes.entrypoint import owner_vm_release as rel
-    from chutes.entrypoint import owner_vm_volumes as vol
-    from chutes.entrypoint.vm import _guided_after_unlock, _guided_backups
+    """Create a VM: order it (:func:`_order_vm`), or go on with the one that the same command ordered
+    before and didn't finish (``vms_orders``); wait for it, and unlock it."""
+    from chutes.entrypoint.vm import _guided_backups
 
-    began, key = _monotonic(), order.key
+    vms_api.require(profile)
+    began, seconds = _monotonic(), ttl_seconds(ttl)
     where, tee = vms_account.where_choice(where), vms_account.tee_choice(tee)
     wanted = vms_gpus.asked(gpu, size_id, "--size")
     if wanted is not None and (where == "cloud" or tee == "sev-snp" or policy is not None):
@@ -352,15 +295,71 @@ def _create_vm(
         )
     if name is not None and not NAME.fullmatch(name):
         raise cli_contract.InputError("--name is 3-64 lowercase letters, digits and hyphens, starting with a letter.")
-    # Checked before anything is made: the size, its disk and its time with GPUs, the directory and the
-    # passphrase's source.
+    # Checked before anything is made: the directory and the passphrase's source.
     backups = _guided_backups(backup_dir, passphrase)
-    vms_api.require(profile)
+    given = {
+        **given, "name": name, "where": where, "tee": tee, "size_id": None if wanted else size_id, "wanted": wanted,
+        "policy": policy, "ttl": seconds,
+    }
+    told = {**given, "labels": parse_labels(given.get("labels"))}
+
+    def goes_on(order) -> bool:
+        return go_on(
+            order, look=lambda: read_vm(profile, order.record["id"]), send=lambda: _send(profile, order.key, order.record),
+            over=lambda now: now["state"] in VM_STOPPED or now["state"] in ("stopping", "deleting"),
+            ask=lambda earlier: vms_gpus.ask_to_go_on("vm_create", wanted, seconds, earlier),
+        )
+
+    with ordering(profile, "vm", told, key, goes_on) as order:
+        if order.found:
+            deadline = began + (timeout or order.record["wait_seconds"])
+            with contextlib.suppress(*ERRORS):
+                now = read_vm(profile, order.record["id"])
+                order.record["result"].update(state=now["state"], **({"rental": now.get("rental")} if wanted else {}))
+        else:
+            deadline = _order_vm(profile, order, repeat=order.named, began=began, timeout=timeout, backups=backups, **given)
+        return _finish_vm(profile, order, wait=wait, unlock=unlock, deadline=deadline, backups=backups)
+
+
+def _send(profile: str, key: str, record: dict):
+    return vms_api.request(
+        profile, "POST", f"/vms/reviews/{record['review_id']}/launch", body=record["options"],
+        idempotency=vms_api.derived_uuid(key, "vm-launch"),
+    )
+
+
+def _order_vm(
+    profile: str,
+    order,
+    *,
+    repeat,
+    began,
+    timeout,
+    backups,
+    wanted,
+    name=None,
+    where=None,
+    tee=None,
+    size_id=None,
+    os_name=None,
+    image_id=None,
+    os_volume_gb=None,
+    ssh_public_key=None,
+    policy=None,
+    ttl=None,
+    labels=None,
+) -> float:
+    """Review the VM, save its trust file (its keys are made here), back its keys up and launch it. Returns
+    when the command stops waiting."""
+    from chutes.entrypoint import owner_trust, owner_vm_state
+    from chutes.entrypoint import owner_vm_release as rel
+
+    key = order.key
     options = launch_body(profile, "vm", ttl, labels)
     catalog = vms_api.request(profile, "GET", "/offers")
     if wanted is not None:
         size = vms_gpus.choose(vms_gpus.vm_offers(catalog)[0], wanted, "vm", repeat=repeat)
-        vms_gpus.check_seconds(ttl_seconds(ttl), size)
+        vms_gpus.check_seconds(ttl, size)
         if os_name is not None and image_id is None and not same_os(os_name, size["os"]):
             raise cli_contract.CliError(
                 "capacity_unavailable", f"A VM with GPUs starts with {_inert(size['os'])} or your own image (--image).",
@@ -368,14 +367,17 @@ def _create_vm(
             )
         disk = vms_gpus.choose_disk(os_volume_gb, size, "--os-volume", default=vms_gpus.VM_DISK_GB, repeat=repeat)
         vms_gpus.require_verifier()
-        timeout = timeout or vms_gpus.wait_seconds(size, disk)
+        vms_gpus.ask(profile, "vm_create", wanted, ttl, lambda: vms_gpus.quote(
+            f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], ttl,
+            (size["start_seconds"] or 0) + disk * (size["format_seconds_per_gb"] or 0), vm=True,
+        ))
+        wait_seconds = vms_gpus.wait_seconds(size, disk)
     else:
         pricing = vms_api.request(profile, "GET", "/pricing")
         size = choose_size(catalog, pricing, where=where, tee=tee, size_id=size_id,
                            os_name=None if image_id else os_name)
         disk = os_volume_gb or ((catalog.get("owner_vm") or {}).get("os_volume_gb") or {}).get("min") or 20
-        timeout = timeout or DEFAULT_TIMEOUT
-    deadline = began + timeout
+        wait_seconds = DEFAULT_TIMEOUT
     if policy is not None and size["where"] == "cloud" and size.get("policy_sha256") != policy:
         raise cli_contract.CliError(
             "capacity_unavailable", f"Offer {size['id']} does not have policy {policy}.",
@@ -430,15 +432,6 @@ def _create_vm(
     state = owner_vm_state.load(vm_id)
     if not owner_vm_state.backup_current(state):
         state = backups.vm(vm_id)
-    launch = send_order(
-        lambda: vms_api.request(
-            profile, "POST", f"/vms/reviews/{review_id}/launch", body=options,
-            idempotency=vms_api.derived_uuid(key, "vm-launch"),
-        ),
-        lambda: read_vm(profile, vm_id), order, kind="vm", identifier=vm_id,
-    )
-    current = vm_view(launch)
-    costs = vms_gpus.goes_on("vm", vm_id, size["hourly_usd"]) if ordered is not None else None
     result = {
         "kind": "vm",
         "id": vm_id,
@@ -458,26 +451,45 @@ def _create_vm(
         "ssh_identity": identity,
         "ttl_seconds": (options or {}).get("ttl_seconds"),
         "labels": (options or {}).get("labels") or {},
-        "state": current.get("state"),
+        "state": None,
         "unlocked": False,
         "outcome": None,
         "backups": [],
     }
     if ordered is not None:
-        result["gpu"], result["rental"] = size["gpu"], current.get("rental")
+        result["gpu"], result["rental"] = size["gpu"], None
         result["ttl_seconds"] = length
         result["price"].update(
             at_most_usd=vms_gpus.at_most(size["hourly_usd"], length),
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
             disk_day_usd=vms_gpus._number((review.get("rental") or {}).get("disk_day")),
         )
+    record = {"kind": "vm", "id": vm_id, "review_id": review_id, "options": options, "result": result, "wait_seconds": wait_seconds}
+    order.sending(**record)
+    launch = send_order(lambda: _send(profile, key, record), lambda: read_vm(profile, vm_id), order)
+    current = vm_view(launch) if launch is not None else read_again(profile, vm_id)
+    result["state"] = current.get("state")
+    if ordered is not None:
+        result["rental"] = current.get("rental")
+    return began + (timeout or wait_seconds)
+
+
+def _finish_vm(profile: str, order, *, wait: bool, unlock: bool, deadline: float, backups) -> dict:
+    """Wait until the ordered VM waits for its unlock, and unlock it: the command's result."""
+    from chutes.entrypoint import owner_vm
+    from chutes.entrypoint import owner_vm_volumes as vol
+    from chutes.entrypoint.vm import _guided_after_unlock
+
+    result, key = order.record["result"], order.key
+    vm_id, gpus = result["id"], result.get("gpu") is not None
+    costs = vms_gpus.goes_on("vm", vm_id, result["price"]["hourly_usd"]) if gpus else None
     if wait or unlock:
         remaining = max(1, int(deadline - _monotonic()))
-        with after_order("vm", vm_id, key, costs=costs):
-            current = wait_vm(profile, vm_id, ("waiting_for_unlock", "running"), remaining, key=key, gpus=ordered is not None)
+        with after_order(order, costs=costs):
+            current = wait_vm(profile, vm_id, ("waiting_for_unlock", "running"), remaining, key=key, gpus=gpus)
         result["state"] = current["state"]
     if unlock:
-        with after_order("vm", vm_id, key, costs=costs):
+        with after_order(order, costs=costs):
             client = owner_vm.OwnerVmClient(vm_id, echo=_echo, timeout=30.0, backups=backups)
             delay = POLL_SECONDS
             while True:
@@ -491,11 +503,11 @@ def _create_vm(
                     _sleep(delay)
             _guided_after_unlock(backups, outcome, vol.Options())
         result.update(unlocked=True, outcome=outcome.kind, state="running")
-        if ordered is not None:
+        if gpus:
             # Read again: its charge has begun, and its end counts from there.
             with contextlib.suppress(*ERRORS):
                 result["rental"] = read_vm(profile, vm_id).get("rental")
-    elif ordered is not None:
+    elif gpus:
         _echo(vms_gpus.unlock_line(result))
     result["backups"] = [{"kind": kind, "path": str(path), "sha256": digest}
                          for kind, path, digest in backups.written]

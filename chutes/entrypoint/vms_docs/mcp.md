@@ -126,9 +126,10 @@ tool chooses GPUs by itself. `ttl` is required with them: without it nothing is 
 An order takes two calls. The first answers `confirmation_required` with the price for the time, the most
 it can cost and the end (`error.details.quote`); nothing is ordered or reserved. The agent tells you, and
 calls again with the same values and `confirm: true` once you agree. The second call orders only what the
-first one named: another size or length, or a price that has changed, is answered with its price first.
-`vm_start` of a VM with GPUs works the same way, and so do `container_ttl` and `vm_ttl` when they move the
-end to later. The server's instructions tell the agent to take GPUs only when you asked for them. A key's
+first one named: another size or length, or a price that has changed, is answered with its price first. A
+price counts for one order and for an hour, and names what the account has on GPUs already. `vm_start` of a
+VM with GPUs works the same way, and so do `container_ttl` and `vm_ttl` when they move the end to later: it
+moves to the time that was named. A confirmed call after a lost answer goes on with that order. The server's instructions tell the agent to take GPUs only when you asked for them. A key's
 budget (`vms auth login --budget 50`) refuses an order whose whole time doesn't fit it.
 [agents.md](agents.md#gpus-by-the-hour) describes the time, the charge and what is erased when.
 

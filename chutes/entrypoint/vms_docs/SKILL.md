@@ -113,8 +113,10 @@ vms rm ID --yes --json                  # done: this ends the charge
   still starting, so run `vms wait ID --for verified --json`. Don't remove it: ending it before it runs
   means an hour's wait before the next rental.
 - An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look at it,
-  and end it with `vms rm ID --yes` or `vms vm stop ID`. After `order_unconfirmed` run the very same command
-  again: it finds that order and makes no second one.
+  and end it with `vms rm ID --yes` or `vms vm stop ID`. After `order_unconfirmed` or `interrupted`, or when your
+  shell stopped the command, run the very same command again: it goes on with that order and makes no second one.
+- The wait takes minutes. Give the command enough time (with eight GPUs over an hour), or use `--no-wait` and
+  then `vms wait ID --for verified --json`.
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
 - A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file

@@ -86,7 +86,7 @@ def machine(request, attest, monkeypatch, no_cosign):
 
     monkeypatch.setattr(gpu_verify, "verify_nvidia", nvidia)
 
-    def run(*, stated=count, carried=count, manifest_bytes=raw, other_certificates=False):
+    def run(*, stated=count, carried=count, manifest_bytes=raw, other_certificates=False, **dates):
         nonce = secrets.token_hex(32)
         devices, switches = evidence_of(carried)
 
@@ -113,7 +113,7 @@ def machine(request, attest, monkeypatch, no_cosign):
             value["gpu"]["nvidia_nonce"] = statement.nvidia_statement_nonce(model)
 
         receipt = kit.receipt()
-        bundle = A.evidence(attest, nonce, receipt_id=receipt["receipt_id"], mutate=mutate)
+        bundle = A.evidence(attest, nonce, receipt_id=receipt["receipt_id"], mutate=mutate, **dates)
         if stated:
             bundle.update(nvidia_evidence=devices, nvswitch_evidence=switches)
         context = tdx_bm_context(A, nonce, kit, receipt=receipt, manifest=manifest_bytes)
@@ -168,6 +168,13 @@ def test_gpus_that_do_not_verify_fail_the_check(machine, changes, refusal, text)
     passed, rows = machine.check(**changes)
     assert not passed and rows["gpus"]["status"] == "fail" and text in rows["gpus"]["detail"]
     assert bool(machine.asked) == bool(refusal)
+
+
+@pytest.mark.parametrize("age, accepted", [(239, True), (241, False)])
+def test_a_statement_is_good_for_the_240_seconds_it_names(machine, age, accepted):
+    """It is dated before the machine collects its GPUs' evidence."""
+    passed, rows = machine.check(issued_delta=-float(age), lifetime=240.0)
+    assert passed is accepted, failed(rows)
 
 
 def test_without_an_answer_from_nvidia_there_is_no_verdict(machine):

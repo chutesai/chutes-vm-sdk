@@ -609,6 +609,71 @@ def test_a_busy_refusal_is_retryable_and_not_resent(attest, monkeypatch, ca_file
     assert raised.value.retryable is False
 
 
+@pytest.fixture
+def waits(monkeypatch):
+    from chutes.util import rate_limit
+
+    found = []
+    monkeypatch.delenv(rate_limit.WAIT_ENV, raising=False)
+    monkeypatch.setattr(rate_limit, "_sleep", found.append)
+    return found
+
+
+def _busy(retry_after, times=1, detail="EVIDENCE_BUSY"):
+    """The evidence route's answer: busy ``times`` times, then the evidence. Second value: the
+    nonces it was asked for."""
+    asked = []
+
+    def install(validator):
+        def answer(request):
+            asked.append(request["params"]["nonce"])
+            if len(asked) < times:
+                validator.answers["evidence"] = answer
+            headers = {"Retry-After": retry_after} if retry_after else None
+            return FakeResponse(429, {"detail": detail}, headers=headers)
+
+        validator.answers["evidence"] = answer
+
+    return install, asked
+
+
+def test_a_busy_machine_is_asked_again_for_another_nonce(attest, monkeypatch, ca_file, waits):
+    client, validator, _, _ = _setup(attest, monkeypatch, ca_file)
+    install, asked = _busy("10", times=2)
+    install(validator)
+    assert client.call("/v1/compress", {"a": 0})["received"] == {"a": 0}
+    assert waits == [10, 10] and len(set(asked)) == 2
+    assert validator.events.count("evidence") == 3
+
+
+def test_a_machine_that_stays_busy_ends_the_call_before_anything_is_encrypted(
+    attest, monkeypatch, ca_file, waits
+):
+    client, validator, _, _ = _setup(attest, monkeypatch, ca_file)
+    install, _asked = _busy("10", times=9)
+    install(validator)
+    with pytest.raises(EndpointHTTPError) as raised:
+        client.call("/v1/compress", {"a": 0})
+    assert raised.value.status == 429 and raised.value.retryable
+    assert waits == [10] * 4 and "encrypt" not in validator.events
+    # A time beyond the budget is not waited for.
+    waits.clear()
+    install, _asked = _busy("301")
+    install(validator)
+    with pytest.raises(EndpointHTTPError):
+        client.call("/v1/compress", {"a": 0})
+    assert waits == []
+
+
+def test_a_limit_that_names_no_time_is_not_asked_again(attest, monkeypatch, ca_file, waits):
+    client, validator, _, _ = _setup(attest, monkeypatch, ca_file)
+    install, asked = _busy(None, detail={"code": "endpoint_monthly_limit"})
+    install(validator)
+    with pytest.raises(EndpointHTTPError) as raised:
+        client.call("/v1/compress", {"a": 0})
+    assert raised.value.code == "endpoint_monthly_limit" and waits == [] and len(asked) == 1
+
+
 def test_an_unsealed_answer_is_read_only_up_to_its_bound(attest, monkeypatch, ca_file):
     """The client never holds more than ``MAX_UNSEALED_BYTES`` of a plaintext answer."""
     client, validator, _, _ = _setup(attest, monkeypatch, ca_file)

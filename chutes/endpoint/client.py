@@ -31,6 +31,7 @@ import requests
 
 from chutes.endpoint import crypto, extractive, trust as endpoint_trust, verify, vm_verify
 from chutes.endpoint.errors import EndpointError
+from chutes.util import rate_limit
 
 logger = logging.getLogger("chutes.endpoint")
 
@@ -519,6 +520,25 @@ class EndpointClient:
             "/evidence", {"instance_id": instance_id, "nonce": nonce}, MAX_EVIDENCE_BYTES
         )
 
+    def _fresh_evidence(self, instance_id: str) -> tuple[str, dict]:
+        """A fresh nonce and the instance's evidence for it. A 429 that names a time
+        (``Retry-After``: the machine or the validator is busy with others) is asked again after it,
+        for another nonce, within the bounds of ``chutes.util.rate_limit``."""
+        waited, attempt = 0, 1
+        while True:
+            nonce = secrets.token_hex(32)
+            try:
+                return nonce, self.fetch_evidence(instance_id, nonce)
+            except EndpointHTTPError as exc:
+                if exc.status != 429 or exc.retry_after is None:
+                    raise
+                wait = max(exc.retry_after, 1)
+                if attempt >= rate_limit.MAX_ATTEMPTS or waited + wait > rate_limit.max_wait():
+                    raise
+            logger.info("the endpoint's machine is busy; asking again in %d s", wait)
+            rate_limit._sleep(wait)
+            waited, attempt = waited + wait, attempt + 1
+
     def verify_instance(self, entry: dict) -> Verdict:
         """Steps 2 to 4 for one listing entry; raises :class:`EndpointRefusal` (including
         :class:`EndpointVerificationFailed`) on any failure."""
@@ -532,8 +552,7 @@ class EndpointClient:
         if problem is not None:
             raise EndpointRefusal("endpoint_verifier_unavailable", problem)
         view_row = self.check_view()
-        nonce = secrets.token_hex(32)
-        evidence = self.fetch_evidence(entry["instance_id"], nonce)
+        nonce, evidence = self._fresh_evidence(entry["instance_id"])
         context = verify.build_context(self.trust, entry, nonce)
         from chutes.entrypoint import container_firmware
 

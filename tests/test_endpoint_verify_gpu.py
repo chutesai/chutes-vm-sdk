@@ -59,7 +59,7 @@ def endpoint(request, attest, monkeypatch, tmp_path):
 
     monkeypatch.setattr(gpu_verify, "verify_nvidia", nvidia)
 
-    def check(*, stated=count, signed=True):
+    def check(*, stated=count, signed=True, **dates):
         manifest = json.loads(tdx_catalog_manifest(4))
         if signed:
             manifest["gpu"] = gpus(count)
@@ -93,7 +93,7 @@ def endpoint(request, attest, monkeypatch, tmp_path):
         instance.mutate = with_gpus
         nonce = secrets.token_hex(32)
         context = verify.build_context(trust, instance.entry(), nonce)
-        bundle = instance.evidence(attest, nonce, now=NOW)
+        bundle = instance.evidence(attest, nonce, now=NOW, **dates)
         if stated:
             bundle.update(nvidia_evidence=devices, nvswitch_evidence=switches)
         passed, rows = asyncio.run(verify.evaluate_endpoint(bundle, context, now=NOW))
@@ -134,6 +134,13 @@ def test_gpus_that_the_reference_does_not_name_are_refused(endpoint):
     passed, rows = endpoint.check(signed=False)
     assert not passed and "posture" in failing(rows) and endpoint.asked == []
     assert [row["row"] for row in rows] == list(verify.ROWS_BARE_METAL)
+
+
+@pytest.mark.parametrize("age, accepted", [(239, True), (241, False)])
+def test_a_statement_is_good_for_the_240_seconds_it_names(endpoint, age, accepted):
+    """It is dated before the machine collects its GPUs' evidence."""
+    passed, rows = endpoint.check(issued_delta=-float(age), lifetime=240.0)
+    assert passed is accepted, failing(rows)
 
 
 def test_without_an_answer_from_nvidia_a_caller_gets_no_verdict(endpoint):

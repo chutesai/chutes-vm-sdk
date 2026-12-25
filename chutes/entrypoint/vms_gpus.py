@@ -330,13 +330,9 @@ def goes_on(kind: str, identifier: str, hourly: Optional[float]) -> str:
     if kind == "vm":
         return (
             f"VM {identifier} still exists and costs {hourly_text(hourly)}, also while it waits for its unlock (after an "
-            f"hour without one it stops). vms vm unlock {identifier} or the same command goes on with it, vms "
-            f"vm stop {identifier} ends it."
+            f"hour without one it stops). vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it."
         )
-    return (
-        f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. The same command goes on with it, "
-        f"vms rm {identifier} --yes ends it."
-    )
+    return f"Container {identifier} still exists and costs {hourly_text(hourly)} while it runs. vms rm {identifier} --yes ends it."
 
 
 def length_required() -> cli_contract.CliError:
@@ -525,7 +521,7 @@ def ask(profile: Optional[str], tool: str, which: str, seconds: Optional[int], f
 
 
 def ask_to_go_on(tool: str, which: Optional[str], seconds: Optional[int], earlier: str) -> None:
-    """Over MCP: go on with an unfinished order of GPUs only in a confirmed call, which then counts for that
+    """Over MCP: go on with an earlier order of GPUs only in a confirmed call, which then counts for that
     order and for no other."""
     call = _CALL.get()
     if call is None or which is None:

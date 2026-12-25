@@ -294,7 +294,7 @@ def test_how_long_a_command_waits_for_gpus(site, saved, monkeypatch):
     seen = []
     monkeypatch.setattr(vms_containers, "wait_for", lambda *args, **options: seen.append(args[3]) or pytest.exit("stop"))
     minutes = {}
-    for name, arguments in {"one": ["--gpu", "h200"], "eight": ["--gpu", "h200:8"], "none": [], "own": ["--gpu", "h200", "--timeout", "5m"]}.items():
+    for name, arguments in {"one": ["--gpu", "h200"], "eight": ["--gpu", "h200:8"], "none": [], "own": ["--gpu", "h200", "--timeout", "5m", "--label", "own=1"]}.items():
         with pytest.raises(BaseException):  # noqa: B017 - the wait is cut short
             raise SystemExit(order("ubuntu-24.04", *arguments).exit_code or 1)
         minutes[name] = seen[-1] // 60 + 1
@@ -535,7 +535,8 @@ def test_start_takes_a_length_and_says_what_is_charged(site):
     assert outcome.exit_code == 2 and error(outcome)["code"] == "gpu_rental_too_long" and "at most" not in outcome.stderr
     outcome = run("vm", "start", vm_id, "--profile", "vms")
     assert outcome.exit_code == 0 and "for 24 hours: $94.80 at most, and" in outcome.stderr
-    assert site.bodies("/api/v1/vms/{vm_id}/{action}")[-1] is None
+    # The length that is shown is the one that is sent.
+    assert site.bodies("/api/v1/vms/{vm_id}/{action}")[-1] == {"ttl_seconds": 86400}
     site.answers.append(("POST", None, Refusal(409, "gpu_machine_taken", "All GPUs are in use. The next one is free at about 18:00 UTC.")))
     outcome = run("vm", "start", vm_id, "--profile", "vms", "--json")
     assert outcome.exit_code == 9 and "free at about 18:00 UTC" in error(outcome)["message"]

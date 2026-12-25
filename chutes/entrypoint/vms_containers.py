@@ -175,7 +175,7 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
     for delay in (*ORDER_DELAYS, None):
         try:
             answer = send()
-            order.known = True
+            order.answered()
             return answer
         except (requests.RequestException, vms_api.ApiError) as exc:
             refused = not _lost(exc)
@@ -192,7 +192,7 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
     absent = False
     try:
         if look():
-            order.known = True
+            order.answered()
             return None
     except vms_api.ApiError as exc:
         absent = exc.http_status == 404
@@ -207,12 +207,14 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
         raise error
     why = f"The site answered the order with: {error.message}" if _own_words(error) else "The site's answer to the order got lost."
     what, command = KINDS[kind], "vms vm get" if kind == "vm" else "vms get"
+    if advice is None and not order.unanswered():
+        advice = f"Look first: {command} {identifier}. This computer couldn't keep the order, so the same command makes one more."
     signed_out = error.http_status == 401
     raise cli_contract.CliError(
         error.code if signed_out else "order_unconfirmed",
         f"{why} {what} {identifier} may have been ordered, and costs money then. "
-        + (advice or f"Run the same command again: it goes on with this order and makes no second one. {command} {identifier} "
-           "shows whether it exists."),
+        + (advice or f"Run the same command again within {vms_orders.RETRY_SECONDS // 60} minutes: it goes on with this order "
+           f"and makes no second one. {command} {identifier} shows whether it exists."),
         exit_code=error.exit_code if signed_out else cli_contract.EXIT_PLATFORM, http_status=error.http_status,
         retryable=advice is None and not signed_out,
         request_id=error.request_id, hint=f"{command} {identifier} shows whether it exists.",
@@ -221,36 +223,80 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
 
 
 def go_on(order, *, look, send, over, ask) -> bool:
-    """Whether to go on with an order that an earlier command sent and didn't finish (``vms_orders.order``):
-    what came of it is there (``look``), or its very launch goes out again (``send``). Not when it is
-    ``over``, or when the site never took it: then the command makes a new order. ``ask``: over MCP, whether
-    the user agreed."""
-    what, identifier = KINDS[order.record["kind"]], order.record["id"]
-    earlier = f"The same command ordered at {_at(order.record['sent_at'])} and didn't finish: {what} {identifier}."
-    now = None
-    with contextlib.suppress(*ERRORS):
-        now = look()
-    if now is not None:
-        order.known = True
-        if over(now) and not order.named:
-            _echo(f"{earlier} It has ended since, or is being ended, so this is a new order.")
-            return False
-    ask(f"{earlier} " + ("It is there." if now is not None else "Whether the site took it isn't known."))
-    if now is not None:
-        _echo(f"{earlier} Going on with it, not with a second one.")
-        return True
-    _echo(f"{earlier} Sending that order again, not a second one.")
+    """Whether to go on with the kept order of an earlier command with the same choices
+    (``vms_orders.order``). After a lost answer, or with the same named key, it is that order again: what came
+    of it is there (``look``), or its very launch goes out once more (``send``). Not when it is ``over``, was
+    never taken, or is gone: then the command makes a new order. Any other kept order is one of GPUs whose
+    command didn't finish; while they are there nothing is ordered (``order_unfinished``). ``ask``: over MCP,
+    whether the user agreed."""
+    record = order.record
+    what, identifier, gpus = KINDS[record["kind"]], record["id"], record["result"].get("gpu") is not None
+    earlier = f"The same command ordered at {_at(record['sent_at'])} and didn't finish: {what} {identifier}."
+    now, unread = None, None
     try:
-        launch = send_order(send, look, order)
-    except ERRORS:
-        if order.record is not None:
-            raise
-        _echo("The site never took it, so this is a new order.")
+        now = look()
+    except ERRORS as exc:
+        unread = exc
+    absent = isinstance(unread, vms_api.ApiError) and unread.http_status == 404
+    if (now is not None and over(now) and not order.named) or (absent and record.get("known")):
+        _echo(f"{earlier} It has ended since, or is being ended, so this is a new order.")
         return False
-    if isinstance(launch, dict) and launch.get("state") == "failed":
-        _echo(f"{_inert(launch.get('message') or 'Its launch failed.')} So this is a new order.")
-        return False
+    if not order.repeats():
+        if not gpus:
+            _echo(f"{earlier}" + (" It is still there." if now is not None else "") + " This is a new order.")
+            return False
+        if now is not None:
+            raise _unfinished(record, now)
+        if not absent:
+            raise unread
+    ask(f"{earlier} " + ("It is there." if now is not None else "Whether the site took it isn't known."))
+    if now is None:
+        _echo(f"{earlier} Sending that order again, not a second one.")
+        try:
+            launch = send_order(send, look, order)
+        except ERRORS:
+            if order.record is not None:
+                raise
+            _echo("The site never took it, so this is a new order.")
+            return False
+        if isinstance(launch, dict) and launch.get("state") == "failed":
+            _echo(f"{_inert(launch.get('message') or 'Its launch failed.')} So this is a new order.")
+            return False
+        try:
+            look()
+        except vms_api.ApiError as exc:
+            if exc.http_status == 404:
+                # The site answered as it did the first time, and what came of that has been removed.
+                _echo("It has ended since, so this is a new order.")
+                return False
+        except ERRORS:
+            pass
+        return True
+    _echo(f"{earlier} Going on with it, not with a second one.")
+    record["result"]["earlier_order"] = _at(record["sent_at"])
     return True
+
+
+def by_hand(kind: str, identifier: str) -> str:
+    """The commands that go on with a container or VM whose own command doesn't."""
+    if kind == "vm":
+        return f"vms vm wait {identifier} --for locked, then vms vm unlock {identifier}, go on with it"
+    return f"vms wait {identifier} --for verified goes on with it"
+
+
+def _unfinished(record: dict, now: dict) -> cli_contract.CliError:
+    """An earlier command with the same choices didn't finish, and its GPUs are there: they are neither
+    handed over silently, nor ordered a second time."""
+    kind, identifier = record["kind"], record["id"]
+    hourly = vms_gpus.hourly_text(record["result"]["price"]["hourly_usd"])
+    return cli_contract.CliError(
+        "order_unfinished",
+        f"The same command ordered at {_at(record['sent_at'])} and didn't finish. {KINDS[kind]} {identifier} is still there "
+        f"({now['state']}, {hourly}), so nothing was ordered now. {by_hand(kind, identifier)}, {ends_with(kind, identifier, True)}. "
+        "For another one beside it, add a --name, a --label or an --idempotency-key of its own.",
+        exit_code=cli_contract.EXIT_CONFLICT,
+        details={"resource": now, "idempotency_key": record["key"]},
+    )
 
 
 def _at(moment: float) -> str:
@@ -279,9 +325,9 @@ def _told_to_end():
 
 
 @contextlib.contextmanager
-def ordering(profile: str, kind: str, told: dict, key: Optional[str], goes_on):
+def ordering(profile: str, kind: str, told: dict, key: Optional[str], goes_on, *, gpus: bool):
     """The order of a command (``vms_orders.order``). A command that is stopped after it ordered says what
-    exists, what goes on with it and what ends it."""
+    exists, how to go on with it and what ends it."""
     credential = vms_api.require(profile)
     seen = []
 
@@ -291,7 +337,7 @@ def ordering(profile: str, kind: str, told: dict, key: Optional[str], goes_on):
 
     try:
         with _told_to_end(), vms_orders.order(
-            profile, credential.user_id or credential.cache_id, kind, told, key, noted
+            profile, credential.user_id or credential.cache_id, kind, told, key, noted, gpus=gpus
         ) as order:
             seen.append(order)
             yield order
@@ -310,9 +356,9 @@ def _interrupted(order, exit_code: int) -> cli_contract.CliError:
     costs = f", and costs {vms_gpus.hourly_text(result['price']['hourly_usd'])} once it runs" if gpus else ""
     return cli_contract.CliError(
         "interrupted",
-        f"Stopped before the end. {KINDS[kind]} {identifier} {'was' if order.known else 'may have been'} ordered{costs}. The "
-        f"same command goes on with it, {ends_with(kind, identifier, gpus)}.",
-        exit_code=exit_code, retryable=True,
+        f"Stopped before the end. {KINDS[kind]} {identifier} {'was' if order.record['known'] else 'may have been'} ordered{costs}. "
+        f"{by_hand(kind, identifier)}, {ends_with(kind, identifier, gpus)}.",
+        exit_code=exit_code,
         details={"resource": {"kind": kind, "id": identifier}, "idempotency_key": order.key},
     )
 
@@ -338,6 +384,9 @@ def after_order(order, *, costs: Optional[str] = None):
         found = details["resource"] = details.get("resource") or {"kind": kind, "id": identifier}
         details.setdefault("idempotency_key", order.key)
         error.details = details
+        if error.exit_code == cli_contract.EXIT_PLATFORM:
+            # Not the order failed but a look at it, so the same command isn't the way to go on.
+            error.retryable, error.hint = False, f"It still exists: {by_hand(kind, identifier)}."
         ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopped", "failed", "deleted")
         # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
         if costs and not ended and error.code != "wait_timeout":
@@ -1138,7 +1187,7 @@ def create_container(
         )
 
     may_wait = not wait or easy_connect is not None
-    with ordering(profile, "container", told, key, goes_on) as order:
+    with ordering(profile, "container", told, key, goes_on, gpus=wanted is not None) as order:
         fresh = not order.found
         if fresh:
             deadline, opening, fresh = _order_container(
@@ -1660,6 +1709,8 @@ def wait_container(
             resource["verified"] = True
     except ERRORS as exc:
         cli_contract.fail(exc)
+    if for_ in ("running", "verified"):
+        vms_orders.settled(site, resource["id"])
     typer.echo(_line(resource))
     cli_contract.result(**resource)
 
@@ -1834,5 +1885,6 @@ def verify(
         vms_gpus.check_count(resource.get("gpu"), verification, resource)
     except ERRORS as exc:
         cli_contract.fail(exc)
+    vms_orders.settled(site, resource["id"])
     typer.echo(f"Verified: {resource['id']} (job {resource['job_id']})")
     cli_contract.result("verification", resource["id"], container=resource, **verification)

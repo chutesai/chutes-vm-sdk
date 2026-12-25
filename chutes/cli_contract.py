@@ -162,8 +162,10 @@ _CODE_EXITS = {
     "gpu_references_unavailable": EXIT_CAPACITY,
     "gpu_availability_unknown": EXIT_PLATFORM,
     "gpu_vm_disk_out_of_range": EXIT_USAGE,
-    # The answer to an order got lost: the same command finds that order again.
+    # The answer to an order got lost: the same command goes on with that order.
     "order_unconfirmed": EXIT_PLATFORM,
+    # GPUs that an earlier run of the same command ordered are still there.
+    "order_unfinished": EXIT_CONFLICT,
     "deployment_failed": EXIT_ERROR,
     "platform_error": EXIT_PLATFORM,
     "upstream_unavailable": EXIT_PLATFORM,

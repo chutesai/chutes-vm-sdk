@@ -929,6 +929,10 @@ def _describe_outcome(outcome, err=False):
         "rescue_running": "Rescue is running (this client's own rescue claim).",
     }
     typer.echo(texts.get(outcome.kind, outcome.kind), err=err)
+    if outcome.state.get("profile"):
+        from chutes.entrypoint import vms_orders
+
+        vms_orders.settled(outcome.state["profile"], outcome.state["vm_id"])
 
 
 def _backup_current_or_refuse(state, *, after_unlock):

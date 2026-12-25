@@ -221,7 +221,9 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
         f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds,
         (rental["run"] or {}).get("start_seconds") or 0, vm=True,
     ))
-    _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds or rental["seconds"]["default"], vm=True))
+    # The length that is shown is the one that is sent.
+    seconds = seconds or rental["seconds"]["default"]
+    _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds, vm=True))
     key = vms_api.idempotency_key()
 
     def started():
@@ -310,7 +312,7 @@ def create_vm(
             ask=lambda earlier: vms_gpus.ask_to_go_on("vm_create", wanted, seconds, earlier),
         )
 
-    with ordering(profile, "vm", told, key, goes_on) as order:
+    with ordering(profile, "vm", told, key, goes_on, gpus=wanted is not None) as order:
         if order.found:
             deadline = began + (timeout or order.record["wait_seconds"])
             with contextlib.suppress(*ERRORS):
@@ -624,9 +626,12 @@ def wait(
     try:
         if for_ not in states:
             raise cli_contract.InputError("--for takes running, locked, stopped or deleted.")
-        current = wait_vm(required_profile(profile), vm_id, states[for_], duration(timeout))
+        site = required_profile(profile)
+        current = wait_vm(site, vm_id, states[for_], duration(timeout))
     except ERRORS as exc:
         cli_contract.fail(exc)
+    if for_ == "running":
+        vms_orders.settled(site, current["id"])
     typer.echo(_inert(f"{current['id']}  {current.get('state')}"))
     cli_contract.result(**current)
 

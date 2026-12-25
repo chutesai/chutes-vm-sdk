@@ -1,8 +1,9 @@
 """One order for one command, also when the site's answer gets lost: containers and VMs, with and without
 GPUs. The stand-in site takes the order and its answer doesn't arrive: a dropped connection, a 502 or a
-504 of a gateway in between. And also when the command is stopped while it waits, or the site offers
-something else by the time the command runs again. And what a failure after an order says: what exists,
-that it costs, and what ends it."""
+504 of a gateway in between, and the site may offer something else by the time the command runs again. Any
+other run of the same words makes its own, as a script expects, unless it is one of GPUs and the run
+before left its GPUs there. And what a failure after an order says: what exists, that it costs, and what
+ends it."""
 
 from __future__ import annotations
 
@@ -11,6 +12,7 @@ import multiprocessing
 import os
 import signal
 import time
+import types
 
 import pytest
 import requests
@@ -137,6 +139,7 @@ def test_the_same_command_finds_an_order_without_an_answer(shop, monkeypatch, wh
         size["availability"] = {"state": "yours", "available": False, "free": None, "until": None, "text": "Yours."}
     again = shop.order(what)
     assert document(again)["id"] == identifier and len(shop.made(what)) == 2 and kept() == []
+    assert document(again)["earlier_order"].endswith("Z")
     assert f"didn't finish: {'VM' if what.startswith('VM') else 'Container'} {identifier}. Going on with it" in again.stderr
 
 
@@ -169,16 +172,204 @@ def test_after_an_answer_the_same_command_is_a_new_order(shop):
     assert document(first)["id"] != document(second)["id"] and len(shop.made("container")) == 2
 
 
-def test_an_interrupted_command_is_found_again(shop, monkeypatch):
-    class Killed(BaseException):
-        pass
+class Killed(BaseException):
+    """What SIGKILL leaves: no line after it runs."""
 
-    shop.lose = [Killed]
-    with pytest.raises(Killed):
-        shop.order("container with GPUs")
+
+def stopped(monkeypatch, what, how):
+    """The next wait of a command for ``what`` is cut short; returns what undoes that."""
+    module, name = (vms_vms, "wait_vm") if what.startswith("VM") else (vms_containers, "wait_for")
+    wait = getattr(module, name)
+
+    def cut(*args, **options):
+        if how == "told to end":
+            os.kill(os.getpid(), signal.SIGTERM)
+            time.sleep(5)
+        raise {"Ctrl+C": KeyboardInterrupt, "killed": Killed}.get(how, KeyboardInterrupt)
+
+    monkeypatch.setattr(module, name, cut)
+    return lambda: monkeypatch.setattr(module, name, wait)
+
+
+@pytest.mark.parametrize("before", ["finished", "ended", "too slow", "failed its check", "Ctrl+C", "told to end", "killed"])
+@pytest.mark.parametrize("what", ["container", "VM"])
+def test_without_gpus_each_run_of_a_script_makes_its_own(shop, saved, monkeypatch, what, before):  # noqa: F811
+    """The same words every hour: whatever became of the run before, except a lost answer to its order."""
+    if before == "failed its check" and what == "container":
+        monkeypatch.setattr(vms_containers, "_verify_running", lambda *args: (_ for _ in ()).throw(ValueError("does not verify")))
+        assert shop.order(what, "--wait").exit_code != 0
+        monkeypatch.undo()
+        return
+    if before in ("Ctrl+C", "told to end", "killed"):
+        undo = stopped(monkeypatch, what, before)
+        if before == "killed":
+            with pytest.raises(Killed):
+                shop.order(what, "--wait")
+        else:
+            assert shop.order(what, "--wait").exit_code == (130 if before == "Ctrl+C" else 143)
+        undo()
+    elif before == "too slow":
+        shop.site.reads_until_running = 10**6
+        monkeypatch.setattr(shop.site, "op_vm", lambda args, *_: (200, dict(shop.site.vms[args["vm_id"]])))
+        assert shop.order(what, "--wait", "--timeout", "30").exit_code == 8
+    else:
+        assert shop.order(what).exit_code == 0
+    if before == "ended":
+        for table in (shop.site.containers, shop.site.vms):
+            for value in table.values():
+                value["state"] = "stopped"
+    (first,) = shop.made(what)
+    assert kept() == []
+    outcome = shop.order(what)
+    assert outcome.exit_code == 0 and document(outcome)["id"] != first and len(shop.made(what)) == 2
+    assert "same command" not in outcome.stderr and "earlier_order" not in document(outcome)
+
+
+def test_after_a_failed_check_without_gpus_the_same_command_tries_another_machine(shop, monkeypatch):
+    from chutes.entrypoint import vms_verify
+
+    def refuse(job, **options):
+        raise vms_api.cli_contract.CliError("verification_failed", "The machine did not verify.", exit_code=10)
+
+    monkeypatch.setattr(vms_verify, "verify_job", refuse)
+    for number in range(1, 4):
+        assert shop.order("container", "--wait").exit_code == 10 and len(shop.made("container")) == number and kept() == []
+
+
+@pytest.mark.parametrize("before", ["Ctrl+C", "told to end", "killed", "failed", "killed as it ordered"])
+@pytest.mark.parametrize("what", ["container with GPUs", "VM with GPUs"])
+def test_with_gpus_an_unfinished_order_is_neither_taken_over_nor_doubled(shop, saved, monkeypatch, what, before):  # noqa: F811
+    saved.count = 8
+    if before == "killed as it ordered":
+        shop.lose, code = [Killed], None
+    elif before == "failed":
+        # The container doesn't verify, the VM can't be unlocked.
+        saved.count, code = 1, 10
+        monkeypatch.setattr(owner_vm.OwnerVmClient, "__init__", lambda self, *args, **options: None)
+        monkeypatch.setattr(owner_vm.OwnerVmClient, "run", lambda self, **options: (_ for _ in ()).throw(
+            owner_vm.OwnerVmRefusal("evidence_failed", "NVIDIA refuses GPU 0")))
+    else:
+        code = {"Ctrl+C": 130, "told to end": 143, "killed": None}[before]
+        undo = stopped(monkeypatch, what, before)
+    more = ["--unlock"] if what.startswith("VM") and before == "failed" else ["--wait"]
+    if code is None:
+        with pytest.raises(Killed):
+            shop.order(what, *more)
+    else:
+        outcome = shop.order(what, *more)
+        assert outcome.exit_code == code or before == "failed" and outcome.exit_code != 0
+    if before in ("Ctrl+C", "told to end", "killed"):
+        undo()
+    (identifier,) = shop.made(what)
     assert len(kept()) == 1
-    assert document(shop.order("container with GPUs"))["id"] == shop.made("container with GPUs")[0]
-    assert len(shop.made("container with GPUs")) == 1 and kept() == []
+    for _ in range(2):
+        outcome = shop.order(what)
+        found = error(outcome)
+        assert (outcome.exit_code, found["code"], found["retryable"]) == (6, "order_unfinished", False)
+        assert found["details"]["resource"]["id"] == identifier and shop.made(what) == [identifier]
+        assert f"{identifier} is still there (" in found["message"] and "$31.60/hr), so nothing was ordered now." in found["message"]
+        ways = (f"vms vm wait {identifier} --for locked, then vms vm unlock {identifier}, go on with it, vms vm stop {identifier} ends it."
+                if what.startswith("VM") else f"vms wait {identifier} --for verified goes on with it, vms rm {identifier} --yes ends it.")
+        assert ways in found["message"]
+    # One beside it, for a run of its own.
+    for more in (["--label", "run=2"], ["--name", "second"], ["--idempotency-key", "run-3"]):
+        assert shop.order(what, *more).exit_code == 0
+    assert len(shop.made(what)) == 4 and len(kept()) == 1
+    # Once it ends, the same command makes a new one.
+    getattr(shop.site, ORDERS[what][1])[identifier]["state"] = "stopped"
+    outcome = shop.order(what)
+    assert outcome.exit_code == 0 and len(shop.made(what)) == 5 and kept() == []
+
+
+def test_going_on_by_hand_finishes_an_order(shop, saved, monkeypatch):  # noqa: F811
+    saved.count = 8
+    for command in (["wait", "{}", "--for", "verified"], ["wait", "{}"], ["verify", "{}"]):
+        undo = stopped(monkeypatch, "container with GPUs", "Ctrl+C")
+        found = error(shop.order("container with GPUs", "--wait"))
+        undo()
+        identifier = found["details"]["resource"]["id"]
+        assert f"vms wait {identifier} --for verified goes on with it" in found["message"] and len(kept()) == 1
+        run("wait", identifier, "--for", "stopped", "--timeout", "1", "--profile", "vms")
+        assert len(kept()) == 1
+        shop.site.containers[identifier].update(state="running", server_id="chute-1")
+        assert run(*(part.format(identifier) for part in command), "--profile", "vms").exit_code == 0
+        assert kept() == []
+    before = len(shop.site.containers)
+    assert shop.order("container with GPUs").exit_code == 0 and len(shop.site.containers) == before + 1
+
+
+@pytest.mark.parametrize("what", ORDERS)
+def test_a_lost_answer_is_remembered_for_minutes_not_for_an_hour(shop, monkeypatch, what):
+    out_of_reach(shop, monkeypatch, LOST["connection"])
+    identifier = error(shop.order(what))["details"]["resource"]["id"]
+    now = {"later": vms_orders.RETRY_SECONDS + 1}
+    monkeypatch.setattr(vms_orders, "time", types.SimpleNamespace(time=lambda: time.time() + now["later"]))
+    shop.lose = []
+    outcome = shop.order(what)
+    if "GPUs" in what:
+        assert outcome.exit_code == 6 and error(outcome)["code"] == "order_unfinished" and shop.made(what) == [identifier]
+        now["later"] = 60
+        outcome = shop.order(what)
+        assert document(outcome)["id"] == identifier and document(outcome)["earlier_order"] and kept() == []
+    else:
+        assert outcome.exit_code == 0 and document(outcome)["id"] != identifier and len(shop.made(what)) == 2 and kept() == []
+        assert f"{identifier}. It is still there. This is a new order." in outcome.stderr
+
+
+@pytest.mark.parametrize("what", ["container", "container with GPUs", "VM", "VM with GPUs"])
+def test_what_came_of_a_lost_order_was_removed(shop, monkeypatch, what):
+    """The site doesn't know it any more, and would answer its launch as it did the first time."""
+    out_of_reach(shop, monkeypatch, LOST["bad gateway"])
+    identifier = error(shop.order(what))["details"]["resource"]["id"]
+    shop.lose, table = [], getattr(shop.site, ORDERS[what][1])
+    answer = {"vm": dict(table[identifier])} if what.startswith("VM") else {"state": "completed", "deployment": dict(table[identifier])}
+    name = "op_vm_launch" if what.startswith("VM") else "op_container_launch"
+    launch = getattr(shop.site, name)
+    first = next(iter(shop.site.vm_reviews if what.startswith("VM") else shop.site.reviews))
+    monkeypatch.setattr(shop.site, name, lambda args, *rest: (200, answer) if args["review_id"] == first else launch(args, *rest))
+    del table[identifier]
+    outcome = shop.order(what)
+    assert outcome.exit_code == 0 and shop.made(what) == [document(outcome)["id"]] != [identifier] and kept() == []
+
+
+def test_a_kept_order_of_gpus_that_was_removed(shop, saved):  # noqa: F811
+    saved.count = 1
+    assert shop.order("container with GPUs", "--wait").exit_code == 10
+    shop.site.containers.clear()
+    for number in (1, 2):
+        assert shop.order("container with GPUs").exit_code == 0 and len(shop.site.containers) == number
+
+
+@pytest.mark.parametrize("case", ["not writable", "0755", "a file in its place", "full"])
+@pytest.mark.parametrize("what", ORDERS)
+def test_a_computer_that_cannot_keep_an_order(shop, monkeypatch, tmp_path, what, case):
+    """A job in a container of its own, for example: without GPUs it orders as it would anyway."""
+    from chutes.entrypoint import website_auth
+
+    monkeypatch.setattr(vms_vms, "_ssh_line", lambda path, profile: ("ssh-ed25519 AAAA test", None))
+    folder = website_auth._profile_path("vms").parent
+    if case == "not writable":
+        (folder / "orders").mkdir(mode=0o500)
+    elif case == "0755":
+        folder.chmod(0o755)
+    elif case == "a file in its place":
+        (folder / "orders").write_text("")
+    else:
+        monkeypatch.setattr(vms_orders, "os", types.SimpleNamespace(**{
+            **vars(os), "pwrite": lambda *args: (_ for _ in ()).throw(OSError(28, "No space left on device"))}))
+    outcome = shop.order(what)
+    if "GPUs" in what:
+        found = error(outcome)
+        assert outcome.exit_code == 1 and found["code"] == "order_not_kept" and "Nothing was ordered." in found["message"]
+        assert "CHUTES_PROFILE_DIR" in found["hint"] and shop.sent == 0 and shop.made(what) == []
+        return
+    assert outcome.exit_code == 0 and len(shop.made(what)) == 1
+    assert outcome.stderr.count("This computer can't keep the order (") == 1
+    out_of_reach(shop, monkeypatch, LOST["connection"])
+    found = error(shop.order(what))
+    assert found["code"] == "order_unconfirmed" and found["retryable"] is False
+    assert f"Look first: vms {'vm ' * (what == 'VM')}get {found['details']['resource']['id']}." in found["message"]
+    assert "the same command makes one more" in found["message"]
 
 
 def test_an_order_that_never_arrived_is_forgotten(shop, monkeypatch):
@@ -235,48 +426,24 @@ def test_the_site_offers_something_else_by_now(shop, monkeypatch, what, change):
 
 @pytest.mark.parametrize("what", ["container", "container with GPUs", "VM", "VM with GPUs"])
 @pytest.mark.parametrize("how", ["Ctrl+C", "told to end"])
-def test_a_command_stopped_while_it_waits_is_gone_on_with(shop, saved, monkeypatch, what, how):  # noqa: F811
-    """The answer came, and the container or VM starts: by hand, or by the time limit of an agent's shell."""
-    saved.count = 8
-    module, name = (vms_vms, "wait_vm") if what.startswith("VM") else (vms_containers, "wait_for")
-    wait = getattr(module, name)
-
-    def stopped(*args, **options):
-        if how == "Ctrl+C":
-            raise KeyboardInterrupt
-        os.kill(os.getpid(), signal.SIGTERM)
-        time.sleep(5)
-
-    monkeypatch.setattr(module, name, stopped)
+def test_a_command_stopped_while_it_waits_names_what_it_ordered(shop, monkeypatch, what, how):
+    """By hand, or by the time limit of an agent's shell."""
+    stopped(monkeypatch, what, how)
     outcome = shop.order(what, "--wait")
     found, (identifier,) = error(outcome), shop.made(what)
-    assert (outcome.exit_code, found["code"], found["retryable"]) == (130 if how == "Ctrl+C" else 143, "interrupted", True)
+    assert (outcome.exit_code, found["code"], found["retryable"]) == (130 if how == "Ctrl+C" else 143, "interrupted", False)
     assert found["details"]["resource"]["id"] == identifier and f"{identifier} was ordered" in found["message"]
     assert ("and costs $31.60/hr once it runs" in found["message"]) is ("GPUs" in what)
-    ends = {"container": f"vms rm {identifier} --yes", "VM": f"vms vm delete {identifier} --yes", "VM with GPUs": f"vms vm stop {identifier}"}
-    assert f"The same command goes on with it, {ends.get(what, ends['container'])} ends it." in found["message"]
-    assert len(kept()) == 1 and signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
-    monkeypatch.setattr(module, name, wait)
-    again = shop.order(what, *([] if what.startswith("VM") else ["--wait"]))
-    assert again.exit_code == 0, again.output
-    assert document(again)["id"] == identifier and shop.made(what) == [identifier] and kept() == []
+    ends = {"VM": f"vms vm delete {identifier} --yes", "VM with GPUs": f"vms vm stop {identifier}"}
+    assert f"go on with it, {ends[what]} ends it." in found["message"] if what in ends else (
+        f"vms wait {identifier} --for verified goes on with it, vms rm {identifier} --yes ends it." in found["message"])
+    assert signal.getsignal(signal.SIGTERM) is signal.SIG_DFL
 
 
 def test_a_command_stopped_before_it_orders_says_so(shop, monkeypatch):
     monkeypatch.setattr(vms_containers, "configuration", lambda *args, **options: os.kill(os.getpid(), signal.SIGTERM) or time.sleep(5))
     outcome = shop.order("container")
     assert outcome.exit_code == 143 and error(outcome)["message"] == "Stopped. Nothing was ordered." and kept() == []
-
-
-def test_a_command_that_failed_after_it_ordered_is_gone_on_with(shop, saved):  # noqa: F811
-    """A failed check leaves the container there: another one is not the answer to it."""
-    saved.count = 1
-    failed = shop.order("container with GPUs", "--wait")
-    (identifier,) = shop.site.containers
-    assert failed.exit_code == 10 and len(kept()) == 1
-    saved.count = 8
-    outcome = shop.order("container with GPUs", "--wait")
-    assert document(outcome)["id"] == identifier and document(outcome)["verified"] is True and len(shop.site.containers) == 1
 
 
 @pytest.mark.parametrize("typed, again", [
@@ -332,15 +499,20 @@ def test_a_refusal_is_not_a_lost_answer(shop):
 
 
 SOME = "11111111-2222-4333-8444-555555555555"
+WHOLE = {
+    "schema": vms_orders.SCHEMA, "key": "k", "sent_at": 1, "known": False, "repeat_until": None, "kind": "container", "id": SOME,
+    "review_id": SOME, "options": None, "wait_seconds": 600,
+    "result": {"id": SOME, "job_id": SOME, "runtime": "job", "price": {"hourly_usd": 3.95}, "trust_file": None, "gpu": {"count": 1}},
+}
 
 
 def one(key=None, goes_on=lambda order: True):
-    return vms_orders.order("vms", "me", "container", {"image": "a"}, key, goes_on)
+    return vms_orders.order("vms", "me", "container", {"image": "a"}, key, goes_on, gpus=True)
 
 
 def _hold(folder, name, ready, end):
-    current = vms_orders.Order(folder, name, "first")
-    current.sending(kind="container", id=SOME, review_id=SOME, options=None, result={"id": SOME}, wait_seconds=600)
+    current = vms_orders.Order(folder, name, "first", gpus=True)
+    current.sending(**{key: WHOLE[key] for key in ("kind", "id", "review_id", "options", "result", "wait_seconds")})
     ready.set()
     end.wait(20)
     os._exit(0)
@@ -364,7 +536,7 @@ def test_the_same_command_twice_at_once_makes_two(tmp_path, monkeypatch):
         assert not named.found and named.key == "another-key" and named.named
     # Kept while its command fails, whatever the failure is.
     with pytest.raises(ZeroDivisionError), one() as mine:
-        assert mine.found and mine.key == "first" and mine.record["sent_at"] <= time.time() and mine.record["result"] == {"id": SOME}
+        assert mine.found and mine.key == "first" and mine.record["sent_at"] <= time.time() and mine.record["result"] == WHOLE["result"]
         raise ZeroDivisionError
     with pytest.raises(ZeroDivisionError), one(goes_on=lambda order: 1 / 0):
         pass
@@ -379,16 +551,33 @@ def test_the_same_command_twice_at_once_makes_two(tmp_path, monkeypatch):
         assert not mine.found and not path.exists()
 
 
-def test_a_kept_order_that_is_no_order_is_left_alone(tmp_path, monkeypatch):
+def test_a_kept_order_that_cannot_be_read_is_none(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CHUTES_PROFILE_DIR", str(tmp_path / "profiles"))
     with one() as first:
         folder, name = first.folder, first.name
-    whole = {"schema": vms_orders.SCHEMA, "key": "k", "sent_at": 1, "id": SOME, "review_id": SOME, "result": {"id": SOME}}
-    broken = [{**whole, "key": "no key!"}, {**whole, "review_id": "../../keys"}, {**whole, "result": {}}, {**whole, "sent_at": None}]
-    for number, content in enumerate(("", "[]", '{"schema": "other"}', *map(json.dumps, broken))):
-        (folder / f"{name}-{number}.json").write_text(content)
-    with one() as mine:
-        assert not mine.found and vms_api.idempotency_key(mine.key) == mine.key
+
+    def without(*names):
+        value = json.loads(json.dumps(WHOLE))
+        inner = value
+        for part in names[:-1]:
+            inner = inner[part]
+        del inner[names[-1]]
+        return json.dumps(value)
+
+    path = folder / f"{name}-1.json"
+    broken = ["", "[]", "\x00", json.dumps(WHOLE)[:90], *(without(field) for field in WHOLE)]
+    broken += [without("result", field) for field in ("id", "job_id", "runtime", "price", "trust_file")] + [without("result", "price", "hourly_usd")]
+    broken += [json.dumps({**WHOLE, **changed}) for changed in (
+        {"schema": "chutes.vms-order.v0"}, {"key": "no key!"}, {"review_id": "../../keys"}, {"sent_at": None}, {"wait_seconds": "10"}, {"kind": "pod"})]
+    for content in broken:
+        path.write_text(content)
+        with one() as mine:
+            assert not mine.found and vms_api.idempotency_key(mine.key) == mine.key, content
+        assert "could not be read. vms ps and vms vm list show what runs." in capsys.readouterr().err and not path.exists()
+    path.write_text(json.dumps(WHOLE))
+    with pytest.raises(ZeroDivisionError), one() as mine:
+        assert mine.found and mine.gpus and mine.key == "k"
+        raise ZeroDivisionError
 
 
 # --- the same VM again ---------------------------------------------------------------------------------------
@@ -444,7 +633,7 @@ def test_a_container_that_does_not_verify_goes_on_costing_and_the_error_says_so(
     found = error(outcome)
     (identifier,) = site.containers
     assert outcome.exit_code == 10 and found["details"]["resource"]["id"] == identifier and found["details"]["idempotency_key"]
-    words = f"Container {identifier} still exists and costs $31.60/hr while it runs. The same command goes on with it, vms rm {identifier} --yes ends it."
+    words = f"Container {identifier} still exists and costs $31.60/hr while it runs. vms rm {identifier} --yes ends it."
     assert words in found["hint"] and words in outcome.stderr
     for command in (["verify", identifier], ["wait", identifier, "--for", "verified"]):
         assert run(*command, "--profile", "vms").exit_code == 10
@@ -460,7 +649,7 @@ def test_a_vm_whose_unlock_fails_goes_on_costing_and_the_error_says_so(shop, mon
     found = error(outcome)
     (identifier,) = shop.site.vms
     assert outcome.exit_code != 0 and found["code"] == "evidence_failed" and found["details"]["resource"]["id"] == identifier
-    assert f"vms vm unlock {identifier} or the same command goes on with it, vms vm stop {identifier} ends it." in outcome.stderr
+    assert f"vms vm unlock {identifier} unlocks it, vms vm stop {identifier} ends it." in outcome.stderr
 
 
 # --- a Start -------------------------------------------------------------------------------------------------------

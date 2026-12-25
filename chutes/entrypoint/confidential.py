@@ -97,10 +97,10 @@ SNP_V3_ATTEST_MIN_VERSION = (0, 5, 0)
 # The SNP policy module a processor model needs at least, and each module's chutes-attest floor.
 _SNP_MODEL_MODULES = {"Turin": 2, "Siena": 3}
 _SNP_MODULE_FLOORS = {2: (SNP_ATTEST_MIN_VERSION, "Turin"), 3: (SNP_V3_ATTEST_MIN_VERSION, "Siena")}
-# The chutes-attest release (v0.9.0) and commit the install line pins.
+# The chutes-attest release (v0.13.0) and commit the install line pins.
 CHUTES_ATTEST_REPOSITORY = "https://github.com/chutesai/chutes-attest"
-CHUTES_ATTEST_VERSION = "0.9.0"
-CHUTES_ATTEST_COMMIT = "fad598f261c03c30e8add09e9eb909c9251fbc17"
+CHUTES_ATTEST_VERSION = "0.13.0"
+CHUTES_ATTEST_COMMIT = "deed6720e8ecb544d855cff14b1bb5fe17974a00"
 CHUTES_ATTEST_INSTALL = (
     f"pip install git+{CHUTES_ATTEST_REPOSITORY}@{CHUTES_ATTEST_COMMIT}"
 )

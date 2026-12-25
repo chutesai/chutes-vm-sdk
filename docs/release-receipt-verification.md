@@ -11,10 +11,10 @@ chute or job, and the container manifest digest.
 ## Verifier
 
 The verifier is [chutes-attest](https://github.com/chutesai/chutes-attest), which is not on PyPI.
-Install the version the SDK pins, 0.9.0 (tag v0.9.0):
+Install the version the SDK pins, 0.13.0 (tag v0.13.0):
 
 ```sh
-pip install git+https://github.com/chutesai/chutes-attest@fad598f261c03c30e8add09e9eb909c9251fbc17
+pip install git+https://github.com/chutesai/chutes-attest@deed6720e8ecb544d855cff14b1bb5fe17974a00
 ```
 
 It pulls dcap-qvl 0.5.3, the version the validator pins. Before any connection, the SDK refuses a

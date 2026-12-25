@@ -1115,6 +1115,11 @@ def create_container(
         # Who sent the volume's key: vms run, once it has (else the owner, as the note says).
         result["volume_key"] = {"volume_id": owner_volume["id"], "sent_by": None}
     if not wait:
+        if size is not None and repeat:
+            # A launch sent again answers as the first one did; the container may run by now.
+            with contextlib.suppress(*ERRORS):
+                now = read(profile, deployment_id, runtime)
+                result.update(phase=now["phase"], state=now["state"], rental=now.get("rental"), ttl=now.get("ttl"))
         _echo(f"Launched {deployment_id}; vms wait {deployment_id} waits until it runs.")
         if owner_volume is not None:
             _echo(f"It waits for volume {owner_volume.get('name')}'s key: vms container unlock {job_id} sends it.")
@@ -1331,7 +1336,14 @@ def ttl_container(
         site = required_profile(profile)
         resource = read(site, container_id)
         root = "/traditional-cloud/containers" if resource["runtime"] == "gcp" else "/containers"
-        timer = change_ttl(site, f"{root}/{resource['id']}/ttl", length)
+        try:
+            timer = change_ttl(site, f"{root}/{resource['id']}/ttl", length)
+        except vms_api.ApiError as exc:
+            if exc.code == "gpu_rental_too_long" and resource["phase"] == "running" and (
+                (resource.get("rental") or {}).get("ends_at_estimated")
+            ):
+                exc.hint = "The site counts a container's time within a minute of its start: run the command again then."
+            raise
     except ERRORS as exc:
         cli_contract.fail(exc)
     typer.echo(_inert(f"{resource['id']} ends at {timer['expires_at']}."))

@@ -16,6 +16,7 @@ import uuid
 from pathlib import Path
 from typing import List, Optional
 
+import requests
 import typer
 
 from chutes import cli_contract, vms_api
@@ -108,6 +109,9 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None) ->
                 return {"kind": "vm", "id": vm_id, "state": "deleted"}
             if not exc.retryable:
                 raise
+        except requests.RequestException:
+            # The site was out of reach for a moment; a VM that waits for its unlock still needs one.
+            pass
         if current is not None:
             if current["state"] != last:
                 _echo(f"VM {current['id']}: {current['state']}")

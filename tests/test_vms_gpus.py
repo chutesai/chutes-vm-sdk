@@ -10,6 +10,7 @@ import json
 import uuid
 
 import pytest
+import requests
 
 from chutes import cli_contract
 from chutes.entrypoint import vms_containers, vms_gpus, vms_vms
@@ -191,6 +192,9 @@ def test_the_same_command_with_its_key_answers_the_first_result(site, saved):
                             "text": "You are renting 8 of these GPUs now."}
     again = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-1")
     assert again.exit_code == 0 and document(again)["id"] == document(first)["id"] and len(site.containers) == 1
+    # Without a wait too, and it says how the container is now, not how it was at the launch.
+    again = document(order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-1", "--no-wait"))
+    assert again["phase"] == "running" and again["rental"]["running_at"] and len(site.containers) == 1
     # Another command is refused by the site itself, or here without a key.
     site.answers.append(("POST", REVIEWS, Refusal(409, "gpu_rental_open", "You are renting 8 of these GPUs now.")))
     other = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "run-2")
@@ -318,7 +322,14 @@ def test_the_end_of_a_container_or_vm_can_be_moved(site, saved):
     assert site.bodies("/api/v1/containers/{resource_id}/ttl") == [{"ttl_seconds": 5400}]
     site.answers.append(("PUT", None, Refusal(422, "gpu_rental_too_long", "These GPUs are rented for 1 to 24 hours.")))
     outcome = run("container", "ttl", rented, "30h", "--profile", "vms", "--json")
-    assert outcome.exit_code == 2 and error(outcome)["code"] == "gpu_rental_too_long"
+    assert outcome.exit_code == 2 and error(outcome)["code"] == "gpu_rental_too_long" and error(outcome)["hint"] is None
+    # Less than an hour is taken only once the site has counted the start.
+    site.containers[rented]["rental"] = {**container_rental(1, 10800), "ends_at_estimated": True}
+    site.op_container = lambda args, params, body, headers: (200, copy.deepcopy(site.containers[rented]))
+    site.answers.append(("PUT", None, Refusal(422, "gpu_rental_too_long", "These GPUs are rented for 1 to 24 hours.")))
+    outcome = run("container", "ttl", rented, "50m", "--profile", "vms", "--json")
+    assert outcome.exit_code == 2 and "run the command again" in error(outcome)["hint"]
+    del site.op_container
     saved.policy = POLICY
     cloud = document(order("ubuntu-24.04", "--where", "cloud", "--no-wait"))["id"]
     assert run("container", "ttl", cloud, "2h", "--profile", "vms").exit_code == 0
@@ -456,6 +467,23 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
         text = run("vm", "get", vm_id, "--profile", "vms").stdout
         assert words in text, text
     assert "1 × NVIDIA H200" in run("vm", "list", "--profile", "vms").stdout
+    early = rented_vm(site, ended_at="2026-12-25T13:50:00Z", end_reason="stopped", message="You stopped this VM.")
+    assert "can't rent GPUs again for an hour" in run("vm", "get", early, "--profile", "vms").stdout
+
+
+def test_the_wait_for_a_vm_outlives_a_lost_connection(site, monkeypatch):
+    """A VM that waits for its unlock is stopped after an hour, and that hour is charged."""
+    monkeypatch.setattr(vms_vms, "_sleep", lambda seconds: None)
+    vm_id, read, lost = rented_vm(site, state="waiting_for_unlock"), site.op_vm, []
+
+    def once_lost(args, params, body, headers):
+        if not lost:
+            lost.append(1)
+            raise requests.ConnectionError("lost")
+        return read(args, params, body, headers)
+
+    site.op_vm = once_lost
+    assert run("vm", "wait", vm_id, "--for", "locked", "--profile", "vms").exit_code == 0 and lost
 
 
 def test_the_sites_sentence_says_how_a_vm_ended(site):
@@ -552,7 +580,7 @@ def test_the_lines_say_nothing_the_site_did_not():
     assert vms_gpus.container_lines({"rental": None}) == vms_gpus.vm_lines({}) == []
     assert vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {"run": None}})}) == []
     assert vms_gpus.kept_line({"rental": {"disk": {"keep_hours": 0}}}) is None
-    assert vms_gpus.review_lines(None, None)[-1].startswith("It stops 24 hours after")
-    assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-1]
+    assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after")
+    assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-2]
     assert vms_vms.vm_view({"gpu": {"identifier": "h200", "count": 1}})["rental"] is None
     json.dumps(vms_containers.view({"id": "x", "gpu": {"count": 1}, "rental": container_rental(1, 3600)}, "job"))

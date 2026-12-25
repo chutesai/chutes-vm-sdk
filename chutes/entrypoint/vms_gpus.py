@@ -368,6 +368,8 @@ def review_lines(rental, seconds: Optional[int]) -> list:
         "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing.",
         "If nobody unlocks the VM within an hour, it stops, and that hour is charged.",
         f"It stops {length} after the charge started. {kept}",
+        "If you stop it before the charge begins, you can't rent GPUs again for "
+        f"{hours(_whole(_dict(rental.get('limits')).get('early_end_wait_seconds')) or HOUR)}.",
     ]
 
 
@@ -415,6 +417,8 @@ def vm_lines(resource: dict) -> list:
             lines.append("Your balance covers less than one more hour.")
     elif run is not None and run["message"]:
         lines.append(_inert(run["message"]))
+        if run["end_reason"] == "stopped" and run["charged_from"] is None:
+            lines.append("You can't rent GPUs again for an hour after such a stop.")
     if run is not None and run["ended_at"] is not None and run["new_disk"]:
         lines.append("Nothing is on its disk yet, and it costs nothing.")
     elif disk.get("erased_at"):

@@ -305,7 +305,8 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
   disk (about a second per GiB) cost nothing. `vms vm create` does all of that. When you start it again
   (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
-  If nobody unlocks it within an hour, it stops, and that hour is charged. After a stop its disk is kept
+  If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the
+  charge begins, you can't rent GPUs again for an hour. After a stop its disk is kept
   for `disk_keep_hours` at `disk_day_usd` a day, then erased; `vms vm get ID` names the time
   (`rental.disk.erased_at`).
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.

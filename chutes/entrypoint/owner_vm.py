@@ -2922,13 +2922,15 @@ def _log_text(events, state) -> str:
 
 
 def tunnel_config(state, connection) -> str:
+    from chutes.entrypoint import vms_tunnel
+
     boot = state["boot"]
     endpoint = connection["endpoint"]
     return (
         "[Interface]\n"
         f"PrivateKey = {state['keys']['wireguard_private_key']}\n"
         f"Address = {boot['client_address']}\n"
-        "MTU = 1280\n\n"
+        f"MTU = {vms_tunnel.MTU}\n\n"
         "[Peer]\n"
         f"PublicKey = {boot['server_public_key']}\n"
         f"Endpoint = {endpoint['host']}:{endpoint['wg_port']}\n"

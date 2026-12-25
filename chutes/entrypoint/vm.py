@@ -1085,7 +1085,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
                       "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
         else:
             owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
-            status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay} (MTU 1280)")
+            status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay}")
             fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "mode": "interface",
                       "overlay_server_ip": overlay}
         if tunnel_only:

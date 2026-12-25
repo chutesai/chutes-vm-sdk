@@ -20,7 +20,7 @@ from test_connect_profile_ssh_key import PEER, STATUS, Guest
 CONF = f"""[Interface]
 PrivateKey = client-priv-existing
 Address = 10.66.0.7/32
-MTU = 1280
+MTU = 1200
 
 [Peer]
 PublicKey = {WG_SERVER_KEY}

@@ -2173,9 +2173,6 @@ def _wg_conf_dir() -> Path:
     return d
 
 
-_WG_CLIENT_MTU = 1280
-
-
 def _wgquick(conf_path: "Path", action: str, use_sudo: bool) -> int:
     """Run wg-quick up/down forcing the userspace backend (wireguard-go; no kernel WG dependency)."""
     full = (["sudo", "-E"] if use_sudo else []) + [
@@ -2391,13 +2388,13 @@ def _establish_wg_tunnel(
             )
         os.chmod(tunnel_file, stat.S_IRUSR | stat.S_IWUSR)
         return {**result, "conf_path": None, "tunnel_file": tunnel_file, "private_key": client_priv}
-    # MTU 1280: WireGuard adds 80 bytes and paths below 1500 (a GCP VPC is 1460) drop full-size
-    # encapsulated packets; the MTU also caps the client's advertised TCP MSS.
+    from chutes.entrypoint import vms_tunnel
+
     conf = (
         "[Interface]\n"
         f"PrivateKey = {client_priv}\n"
         f"Address = {answer['overlay_client_ip']}/32\n"
-        f"MTU = {_WG_CLIENT_MTU}\n\n"
+        f"MTU = {vms_tunnel.MTU}\n\n"
         "[Peer]\n"
         f"PublicKey = {server_pub}\n"
         f"Endpoint = {resolved_host}:{listen_port}\n"

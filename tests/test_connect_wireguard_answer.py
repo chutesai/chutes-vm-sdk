@@ -245,7 +245,7 @@ def test_the_vm_path_writes_the_checked_answer(monkeypatch, tmp_path):
         "[Interface]\n"
         "PrivateKey = client-priv\n"
         "Address = 10.66.0.2/32\n"
-        "MTU = 1280\n\n"
+        "MTU = 1200\n\n"
         "[Peer]\n"
         f"PublicKey = {WG_SERVER_KEY}\n"
         "Endpoint = 203.0.113.10:51820\n"

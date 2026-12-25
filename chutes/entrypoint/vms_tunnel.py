@@ -33,8 +33,11 @@ from chutes import cli_contract
 HELPER = "vms-tunnel"
 HELPER_ENV = "CHUTES_VMS_TUNNEL"
 SCHEMA = "chutes.vms-tunnel.v1"
-# WireGuard adds 80 bytes; paths below 1500 (a GCP VPC is 1460) drop full-size packets.
-MTU = 1280
+# The size of a packet inside the tunnel, for every WireGuard configuration this client writes. WireGuard
+# adds up to 80 bytes, and a path may drop full-size packets: a GCP VPC carries 1460, and a machine behind a
+# router's own tunnel as little as 1280 in all. The value also caps the TCP segments of both sides. Only IPv4
+# runs inside, so it may be below 1280.
+MTU = 1200
 KEEPALIVE_SECONDS = 25
 DIAL_SECONDS = 20
 CONNECT_SECONDS = 30

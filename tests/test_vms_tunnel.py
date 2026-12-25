@@ -52,7 +52,7 @@ def test_the_tunnel_file(tmp_path):
         "endpoint": "203.0.113.10:40001",
         "address": "10.66.0.2",
         "allowed_ips": "10.66.0.0/24",
-        "mtu": 1280,
+        "mtu": 1200,
         "persistent_keepalive": 25,
     }
     assert vms_tunnel.endpoint_text("2001:db8::1", 51820) == "[2001:db8::1]:51820"

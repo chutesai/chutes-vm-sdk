@@ -41,6 +41,7 @@ from chutes.entrypoint import owner_vm_release as rel
 from chutes.entrypoint import owner_vm_state as st
 from chutes.entrypoint import owner_vm_tdx as tdx
 from chutes.entrypoint import owner_vm_volumes as vol
+from chutes.entrypoint import tunnel_keeper
 from chutes.entrypoint.owner_vm_state import PREFIX, b64, canonical, sha256_hex, unb64
 
 CLAIM_SCHEMA = PREFIX + "claim"
@@ -3226,24 +3227,36 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, l
 GOODBYE_SECONDS = 7
 
 
-def commands() -> list:
-    """``(process id, command line)`` of what runs on this computer; empty when the list can't be read."""
+def processes() -> list:
+    """``(process id, its parent's, command line)`` of what runs on this computer; empty when the list can't be read."""
     found = []
     with contextlib.suppress(OSError):
         for entry in os.scandir("/proc"):
             if entry.name.isdigit():
-                with contextlib.suppress(OSError):
-                    found.append((int(entry.name), Path(entry.path, "cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()))
+                with contextlib.suppress(OSError, ValueError, IndexError):
+                    text = Path(entry.path, "cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()
+                    parent = Path(entry.path, "stat").read_text(errors="replace").rpartition(")")[2].split()[1]
+                    found.append((int(entry.name), int(parent), text))
     if not found:  # no /proc: macOS
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             said = subprocess.run(  # nosec B603 B607 - fixed argv
-                ["ps", "-ww", "-axo", "pid=,args="], capture_output=True, text=True, timeout=15, check=False
+                ["ps", "-ww", "-axo", "pid=,ppid=,args="], capture_output=True, text=True, timeout=15, check=False
             ).stdout
             for line in said.splitlines():
-                pid, _, command = line.strip().partition(" ")
-                if pid.isdigit():
-                    found.append((int(pid), command.strip()))
+                pid, parent, command = (line.split(None, 2) + ["", "", ""])[:3]
+                if pid.isdigit() and parent.isdigit():
+                    found.append((int(pid), int(parent), command.strip()))
     return found
+
+
+def commands() -> list:
+    """``(process id, command line)`` of :func:`processes`."""
+    return [(pid, text) for pid, _, text in processes()]
+
+
+def program_of(text: str) -> str:
+    """The name of the program that a command line starts."""
+    return os.path.basename(text.split(" ", 1)[0])
 
 
 def vm_tunnels(vm_id: str) -> list:
@@ -3253,14 +3266,38 @@ def vm_tunnels(vm_id: str) -> list:
     return sorted(pid for pid, text in commands() if pattern.match(text) and "tunnel_keeper.py" not in text)
 
 
-def lock_holder(vm_id: str, name: str) -> Optional[str]:
-    """What the process wrote that holds the VM's lock ``name`` (``tunnel``, ``connect``) now, its id first; else None."""
+@dataclass(frozen=True)
+class Holder:
+    """The process that has a lock of the VM, or runs a tunnel to it."""
+
+    pid: str
+    what: str = ""
+    computer: str = ""  # another computer's name, when this home folder is shared and the process runs there
+    sure: bool = False  # it wrote itself that it runs on this computer
+
+    def __str__(self):
+        return f"process {self.pid}" + (f" on {self.computer}" if self.computer else "")
+
+
+def _read_holder(descriptor) -> Holder:
+    said = before = None
+    while said is None or said != before:  # its predecessor's number stands there until it has written its own
+        if said is not None:
+            time.sleep(0.05)
+        before, said = said, os.pread(descriptor, 400, 0).decode(errors="replace").strip()
+    pid, what, at, name = (said.split(" ", 3) + [""] * 4)[:4]
+    here = at == tunnel_keeper.this_computer()[0]
+    return Holder(pid if pid.isdigit() else "unknown", what, (name or "another computer") if at and not here else "", here)
+
+
+def lock_holder(vm_id: str, name: str) -> Optional[Holder]:
+    """The process that holds the VM's lock ``name`` (``tunnel``, ``connect``) now; else None."""
     descriptor = None
     try:
         descriptor = os.open(st.state_dir() / f"{vm_id}.{name}.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
-        return os.pread(descriptor, 40, 0).decode(errors="replace").strip() or "unknown"
+        return _read_holder(descriptor)
     except OSError:
         pass
     finally:
@@ -3269,40 +3306,65 @@ def lock_holder(vm_id: str, name: str) -> Optional[str]:
     return None
 
 
-def other_tunnel(vm_id: str, seconds: float) -> Optional[str]:
+def other_tunnel(vm_id: str, seconds: float) -> Optional[Holder]:
     """The process of a tunnel to the VM on this computer that is still there after at most ``seconds``: a running
     ``vms-tunnel``, or what holds the tunnel's lock."""
     deadline = time.monotonic() + seconds
     while True:
-        found = next(iter(map(str, vm_tunnels(vm_id))), None) or lock_holder(vm_id, "tunnel")
+        found = next((Holder(str(pid)) for pid in vm_tunnels(vm_id)), None) or lock_holder(vm_id, "tunnel")
         if found is None or time.monotonic() > deadline:
             return found
         time.sleep(0.2)
 
 
+def connection_open(vm_id: str, holder) -> OwnerVmRefusal:
+    text = CONNECTION_ELSEWHERE if holder.computer else CONNECTION_OPEN
+    return OwnerVmRefusal("vm_connection_open", text.format(vm_id=vm_id, who=holder))
+
+
 def refuse_beside_another(vm_id: str) -> None:
     """``vm_connection_open`` while another tunnel to the VM is there."""
-    pid = other_tunnel(vm_id, GOODBYE_SECONDS)
-    if pid is not None:
-        raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=pid))
+    holder = other_tunnel(vm_id, GOODBYE_SECONDS)
+    if holder is not None:
+        raise connection_open(vm_id, holder)
+
+
+# What stands there while the tunnel interface is up: on Linux, and on macOS, where a crash leaves the file.
+INTERFACE_PLACES = Path("/sys/class/net", WG_IFACE), Path("/var/run/wireguard", f"{WG_IFACE}.name")
+
+
+def interface_up(state) -> bool:
+    """Whether the tunnel interface of ``--wg-quick`` is up with this VM's key; it stays after its command."""
+    there = INTERFACE_PLACES[0].exists()
+    if not there and INTERFACE_PLACES[1].exists():
+        there = any(program_of(text) == "wireguard-go" for _, text in commands())
+    return there and _config_private_key(wireguard_config_path()) == state["keys"]["wireguard_private_key"]
+
+
+def refuse_beside_interface(state) -> None:
+    """``vm_connection_open`` while the VM's tunnel interface is up: it says something to the VM every 25 seconds, and
+    would take the VM's answers away from a tunnel in user space each time."""
+    if interface_up(state):
+        raise OwnerVmRefusal("vm_connection_open", INTERFACE_UP.format(
+            vm_id=state["vm_id"], interface=WG_IFACE, path=shlex.quote(str(wireguard_config_path()))))
 
 
 @contextlib.contextmanager
 def connection_lock(vm_id: str, what: str):
     """The VM's lock on this computer, for ``what`` this command does: ``making`` the connection, or holding it
-    ``open`` itself. Yields None when it is ours, else ``<process id> <what>`` of the command that has it. It ends
-    with its command, however that ends. A file system without locks holds nobody up."""
+    ``open`` itself. Yields None when it is ours, else the :class:`Holder` that has it. It ends with its command,
+    however that ends. A file system without locks holds nobody up."""
     descriptor, holder = None, None
     try:
         with contextlib.suppress(OSError):
-            path = st.ensure_dir() / f"{vm_id}.connect.lock"
+            path, mine = st.ensure_dir() / f"{vm_id}.connect.lock", tunnel_keeper.mark(what)
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 os.truncate(descriptor, 0)
-                os.pwrite(descriptor, f"{os.getpid()} {what}".encode(), 0)
+                os.pwrite(descriptor, mine, 0)
             except BlockingIOError:
-                holder = os.pread(descriptor, 40, 0).decode(errors="replace").strip() or "unknown"
+                holder = _read_holder(descriptor)
         yield holder
     finally:
         if descriptor is not None:
@@ -3315,23 +3377,37 @@ def only_connection(vm_id: str):
     ``vm_connection_open`` while another command has the VM, or another tunnel to it runs."""
     with connection_lock(vm_id, "open") as holder:
         if holder:
-            raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=holder.partition(" ")[0]))
+            raise connection_open(vm_id, holder)
         refuse_beside_another(vm_id)
         yield
 
 
-def take_over(state) -> None:
-    """End this computer's other connections to the VM, on its owner's word (``--take-over``): the shared one, and
-    the processes that hold the VM's locks or run a tunnel to it. By their numbers, never by a name."""
+def take_over(state, *, interface=False) -> None:
+    """End this computer's other connections to the VM, on its owner's word (``--take-over``): the shared one, and the
+    processes that hold the VM's locks or run a tunnel to it, with their ssh. Each by its number, and only when the
+    number is surely that process's. What can't be ended from here is refused before anything is ended: another
+    computer's connection, and the tunnel interface, which takes root (``interface``: the caller replaces it)."""
     import signal
 
     from chutes.entrypoint import owner_vm_shared
 
-    vm_id = state["vm_id"]
+    vm_id, locks = state["vm_id"], ("connect", "tunnel")
+    for holder in filter(None, (lock_holder(vm_id, name) for name in locks)):
+        if holder.computer:
+            raise connection_open(vm_id, holder)
+    if not interface:
+        refuse_beside_interface(state)
     owner_vm_shared.end(state)
     other_tunnel(vm_id, GOODBYE_SECONDS)
-    holders = [lock_holder(vm_id, name) or "" for name in ("connect", "tunnel")]
-    for pid in {*(int(pid) for holder in holders if (pid := holder.partition(" ")[0]).isdigit()), *vm_tunnels(vm_id)}:
+    ends, listed = set(vm_tunnels(vm_id)), processes()
+    for name in locks:
+        holder = lock_holder(vm_id, name)
+        if holder is None or not holder.pid.isdigit() or holder.computer:
+            continue
+        pid = int(holder.pid)
+        if holder.sure or any(number == pid and f"{vm_id}.{name}.lock" in text for number, _, text in listed):
+            ends.update({pid}, (number for number, parent, text in listed if parent == pid and program_of(text) == "ssh"))
+    for pid in ends:
         for name in (signal.SIGTERM, signal.SIGCONT):  # a suspended one ends only when it goes on
             with contextlib.suppress(OSError):
                 os.kill(pid, name)
@@ -3358,7 +3434,6 @@ def explain_refused_login(state, said: str, expected) -> None:
     if "Not allowed at this time" in said:
         raise OwnerVmRefusal("ssh_locked_out", LOCKED_OUT.format(vm_id=state["vm_id"]))
     lines, offered, _ = login_log(said)
-    # 7. ssh doesn't even start.
     mistake = next((line for line in lines if "onfiguration option" in line), None)
     if mistake is not None:
         raise OwnerVmRefusal("ssh_config_invalid", f"ssh doesn't start with your configuration: {mistake.strip()}. Nothing was run")
@@ -3370,7 +3445,7 @@ def explain_refused_login(state, said: str, expected) -> None:
         raise OwnerVmRefusal("host_key_mismatch", "the SSH server is not the one that the boot stage reported")
 
 
-# ssh's words for a start that ended before a login. 3. Without them, also with an empty log, a command may have run.
+# ssh's words for a start that ended before a login. Without them, also with an empty log, a command may have run.
 _NO_LOGIN = re.compile(
     r"Not allowed at this time|Permission denied|Host key verification failed|onfiguration option|kex_exchange_identification"
     r"|onnection (closed|reset|refused|timed out|to \S+ port \d+ timed out)|No route to host|unreachable|Could not resolve"
@@ -3389,10 +3464,20 @@ def unreachable(host: str, attempts: int, said: str) -> OwnerVmRefusal:
 
 
 CONNECTION_OPEN = (
-    "this computer already has a connection to this VM that can't be shared (process {pid}): a shell of a version before "
-    "0.7.1-vms.16, one with --wg-quick, or one that is suspended. A second one would end what runs in it, so nothing was "
-    "done. Close it first: exit in its shell, or fg if it is suspended. To end it from here and connect: "
-    "vms vm connect {vm_id} --take-over"
+    "this computer already has a connection to this VM that can't be shared ({who}): a shell of a version before "
+    "0.7.1-vms.16, one with --wg-quick, one that is suspended, or one whose files in /tmp were removed. A second one would "
+    "end what runs in it, so nothing was done. Close it first: exit in its shell, or fg if it is suspended. To end it from "
+    "here and connect: vms vm connect {vm_id} --take-over"
+)
+CONNECTION_ELSEWHERE = (
+    "another computer that shares this home folder has a connection to this VM ({who}). Both use the same key, and a second "
+    "connection would end what runs in the first, so nothing was done. Connect from there, or close it there first; it "
+    "can't be ended from here"
+)
+INTERFACE_UP = (
+    "this computer's tunnel interface {interface} to this VM is up: vms vm connect --wg-quick made it, and it stays after its "
+    "command. A second connection beside it would lose the VM's answers to it, so nothing was done. To end the interface: "
+    "sudo wg-quick down {path} (then connect again). To connect over it: vms vm connect {vm_id} --wg-quick"
 )
 
 

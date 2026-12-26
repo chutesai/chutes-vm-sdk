@@ -10,10 +10,12 @@ And it keeps the tunnel the only one: it holds the lock for as long as the tunne
 VM, which would take the VM's answers away from the first, does not start (exit 75).
 """
 
+import contextlib
 import fcntl
 import os
 import select
 import signal
+import socket
 import subprocess  # nosec B404 - runs the program it is given as its arguments, no shell
 import sys
 import time
@@ -23,23 +25,44 @@ LINGER_SECONDS = 5
 LOCK_SECONDS = 7
 
 
+def this_computer() -> tuple:
+    """``(id, name)`` of this computer. Process numbers mean something only where the id is the same: it is this boot's,
+    with this container's process list. The name is for people; a laptop's may change with its network."""
+    name = " ".join(socket.gethostname().split())[:100] or "unknown"
+    with contextlib.suppress(OSError):
+        with open("/proc/sys/kernel/random/boot_id") as stream:
+            return f"{stream.read().strip()}/{os.readlink('/proc/self/ns/pid')}".replace(" ", ""), name
+    with contextlib.suppress(OSError, subprocess.SubprocessError):  # macOS
+        said = subprocess.run(  # nosec B603 - fixed argv
+            ["/usr/sbin/sysctl", "-n", "kern.bootsessionuuid"], capture_output=True, text=True, timeout=5, check=False
+        ).stdout.strip()
+        if said:
+            return said, name
+    return name.replace(" ", "-"), name
+
+
+def mark(what) -> bytes:
+    """What the holder of a lock writes into it: its process number, ``what`` it does, and on which computer."""
+    return " ".join((str(os.getpid()), what, *this_computer())).encode()
+
+
 def lock(path) -> bool:
     """Hold ``path`` until this process ends. False: another tunnel does. A file system without locks holds nobody up."""
     try:
         descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW, 0o600)
     except OSError:
         return True
-    deadline = time.monotonic() + LOCK_SECONDS
+    mine, deadline = mark("tunnel"), time.monotonic() + LOCK_SECONDS
     while True:
         try:
             fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
             os.truncate(descriptor, 0)
-            os.pwrite(descriptor, str(os.getpid()).encode(), 0)
+            os.pwrite(descriptor, mine, 0)
             return True
         except BlockingIOError:
             if time.monotonic() > deadline:
-                holder = os.pread(descriptor, 20, 0).decode(errors="replace").strip() or "unknown"
-                print(f"tunnel_keeper: another tunnel to this VM runs on this computer (process {holder})", file=sys.stderr)
+                holder = os.pread(descriptor, 20, 0).decode(errors="replace").partition(" ")[0] or "unknown"
+                print(f"tunnel_keeper: another tunnel to this VM is open (process {holder})", file=sys.stderr)
                 return False
             time.sleep(0.2)
         except OSError:
@@ -71,9 +94,15 @@ def main(argv) -> int:
     watch.register(0, select.POLLHUP)
     watch.register(ended, select.POLLHUP)
     while tunnel.poll() is None:
+        asked = time.monotonic()
         if any(fd == 0 for fd, _ in watch.poll(200 if gone else 1000)):
             watch.unregister(0)
             gone.append(time.monotonic())
+        elif time.monotonic() - asked < 0.1:
+            # Back at once, but not because ssh is gone: the tunnel ends, or this system's poll also wakes for data that
+            # waits unread. Without a pause, that would take a whole core for as long as it waits.
+            with contextlib.suppress(subprocess.TimeoutExpired):
+                tunnel.wait(0.2)
         if gone and time.monotonic() - gone[0] > LINGER_SECONDS:
             tunnel.kill()
             tunnel.wait()

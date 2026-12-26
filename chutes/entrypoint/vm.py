@@ -1111,7 +1111,9 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
             typer.echo(text, err=True)
 
         if take_over:
-            owner_vm.take_over(state)
+            owner_vm.take_over(state, interface=helper is None)
+        elif helper is not None:
+            owner_vm.refuse_beside_interface(state)
         if state["volume"]["state"] == "initialised":
             if backups is not None and not owner_vm_state.backup_current(state):
                 state["backup"] = backups.vm(state["vm_id"])["backup"]

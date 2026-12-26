@@ -422,7 +422,9 @@ They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client shi
   to the VM. It stays for 10 minutes after the last one; one that has died ends within about a minute (exit 255).
   A shell that can't be shared (of a version before 0.7.1-vms.16, or with `--wg-quick`) is `vm_connection_open`
   (exit 6): ask the user to close it. A VM too busy to answer is `vm_connection_busy` (exit 8): try later.
-  `--take-over` ends either with everything that runs in it: only when the user says so. A connection from a second computer with the same VM's keys ends the first computer's.
+  `--take-over` ends either with everything that runs in it: only when the user says so. It doesn't end the interface
+  that `--wg-quick` leaves up (the error names the command, which needs root), or a connection of another computer that
+  shares the home folder. A connection from a second computer with the same VM's keys ends the first computer's.
 - Root's SSH key is found by itself: the one that `vms vm create` gave the VM, or the one in `~/.ssh` or the ssh
   agent whose public key the VM has. `--identity FILE` names another. A refused key is `ssh_key_refused`; the
   error names the key that the VM takes. The same command again gives the same answer.

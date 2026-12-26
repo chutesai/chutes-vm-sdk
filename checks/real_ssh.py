@@ -129,10 +129,11 @@ def client(base: Path, command: list) -> int:
     owner_vm_state.backup_current = lambda _: True
     vm._owner_state, vm._describe_outcome, vm._volumes_current_or_refuse = lambda *_: state, lambda *a, **k: None, lambda *a, **k: None
     confidential.userspace_tunnel_helper = lambda: os.environ["CHUTES_VMS_TUNNEL"]
+    owner_vm.tunnel_up = lambda *_, **__: None  # --wg-quick: the wrapper of ssh leads to the sshd instead of an interface
     identity = os.environ.get("REAL_SSH_IDENTITY")
     try:
         vm._owner_connect(VM, command or None, False, False, 30, identity=str(base / identity) if identity else None,
-                          take_over="REAL_SSH_TAKE_OVER" in os.environ)
+                          take_over="REAL_SSH_TAKE_OVER" in os.environ, wg_quick="REAL_SSH_WG_QUICK" in os.environ)
     except typer.Exit as ended:
         return ended.exit_code
     except cli_contract.CliExit as ended:
@@ -191,9 +192,11 @@ for value do
   case $value in
     root@{ADDRESS}) value={shlex.quote(self.user)}@{ADDRESS} ;;
     */chutes_owner_vm_ssh_*) [ -z "$REAL_SSH_NO_LOG" ] || value=/dev/null ;;
+    22) [ -z "$REAL_SSH_WG_QUICK" ] || value=$REAL_SSH_PORT ;;
   esac
   set -- "$@" "$value"
 done
+[ -z "$REAL_SSH_WG_QUICK" ] || set -- -o HostName=127.0.0.1 -o HostKeyAlias={ADDRESS} "$@"
 exec {shlex.quote(self.ssh)} -F {shlex.quote(str(self.base / "ssh_config"))} "$@"
 """)
         wrapper.chmod(0o755)
@@ -552,6 +555,170 @@ def exit_statuses(check):
     got = [check.connect(f"echo {status} >>{ran}; exit {status}")[0] for status in (0, 3, 255)]
     check.connect(f"echo lost >>{ran}; exit 255", REAL_SSH_NO_LOG="1")
     return got == [0, 3, 255] and ran.read_text().split() == ["0", "3", "255", "lost"], f"{got}, ran: {ran.read_text().split()}"
+
+
+@case
+def take_over_from_wg_quick(check):
+    """--take-over beside a command with --wg-quick: its ssh is over with it, before the new one begins."""
+    ran = check.base / "ran-wg"
+    held = check.begin(f"for i in $(seq 60); do echo $i && echo $i >>{shlex.quote(str(ran))}; sleep 0.5; done", REAL_SSH_WG_QUICK="1")
+
+    def its_ssh() -> list:
+        return [pid for pid, text in check.processes() if text.startswith(f"{check.ssh} -F ") and "HostName=127.0.0.1" in text]
+
+    try:
+        begun = until(ran.exists, 20) and len(its_ssh()) == 1
+        refused = check.connect("echo x", limit=40)
+        taken = check.connect("echo in", limit=40, REAL_SSH_TAKE_OVER="1")
+        left, before = len(its_ssh()), len(ran.read_text().split())
+        time.sleep(3)
+        after = len(ran.read_text().split())
+    finally:
+        held.kill()
+        held.wait()
+    return begun and refused[0] == 6 and taken[:2] == (0, "in\n") and left == 0 and after <= before + 1 < 60, (
+        f"refused {refused[0]}; --take-over: {taken[0]}; the other one's ssh: {left}, its lines: {before} then, {after} three seconds later")
+
+
+@case
+def a_number_of_another_process(check):
+    """The lock is held elsewhere (a home folder shared between computers): its number means another process here, which is left alone."""
+    lock = check.home / "state" / f"{VM}.tunnel.lock"
+    lock.parent.mkdir(mode=0o700, exist_ok=True)
+    innocent = subprocess.Popen(["sleep", "90"])
+    got = []
+    try:
+        for where in ("", " tunnel another-boot another computer"):
+            with open(lock, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                held.write(f"{innocent.pid}{where}")
+                held.flush()
+                taken = check.connect("echo in", limit=40, REAL_SSH_TAKE_OVER="1")
+            got.append((taken[0] == 6 and innocent.poll() is None and (not where or "on another computer)" in taken[2]), taken[0]))
+    finally:
+        innocent.kill()
+        innocent.wait()
+    return all(good for good, _ in got), f"exits {[code for _, code in got]}, the other process went on: {all(good for good, _ in got)}"
+
+
+@case
+def the_files_in_tmp_are_gone(check):
+    """/tmp is cleaned while a command runs through the connection: the next command does not end it."""
+    socket_file = Path(check.program_sees()["socket"])
+    long = check.begin("for i in $(seq 40); do echo $i; sleep 0.5; done")
+    begun = until(lambda: check.one_way() and socket_file.exists(), 20)
+    time.sleep(1)
+    for file in (socket_file, socket_file.with_suffix(".log")):
+        file.rename(check.base / f"gone{file.suffix}")
+    beside = check.connect("echo x", limit=40)
+    out, _ = long.communicate(timeout=60)
+    taken = check.connect("echo in", limit=40, REAL_SSH_TAKE_OVER="1")
+    return begun and long.returncode == 0 and len(out.split()) == 40 and beside[0] == 6 and taken[:2] == (0, "in\n"), (
+        f"the running one: {long.returncode} with {len(out.split())} of 40 lines; the next: {beside[0]}; --take-over: {taken[0]}")
+
+
+def fill(process) -> None:
+    """Write to a command until nothing more goes in, so that data waits on the whole way to the tunnel."""
+    os.set_blocking(process.stdin.fileno(), False)
+    for _ in range(100):
+        try:
+            os.write(process.stdin.fileno(), b"x" * 65536)
+        except BlockingIOError:
+            time.sleep(0.02)
+
+
+@case
+def ssh_killed_beside_a_hanging_tunnel(check):
+    """ssh is killed without a word and the tunnel hangs: the keeper notices by itself, and ends both."""
+    got = []
+    for waits in (False, True):
+        check.clean()
+        check.connect("true")
+        sending = check.begin("cat >/dev/null", subprocess.PIPE) if waits else None
+        time.sleep(1.5)
+        end(*check.of("tunnel"), how=signal.SIGSTOP)
+        if sending:
+            fill(sending)
+        started = time.monotonic()
+        end(*check.of("ssh"), how=signal.SIGKILL)
+        gone = until(lambda: check.ways() == "ssh 0, keeper 0, tunnel 0", 9)
+        got.append((gone, f"{'with' if waits else 'without'} data that waits: gone {gone} after {time.monotonic() - started:.1f} s"))
+        if sending:
+            sending.kill()
+            sending.wait()
+    return all(gone for gone, _ in got), "; ".join(text for _, text in got)
+
+
+@case
+def keeper_at_rest(check):
+    """The keeper uses no processor time while data waits that the tunnel does not read."""
+    def used() -> float:
+        said = subprocess.run(["ps", "-o", "time=", "-p", str(check.of("keeper")[0])], capture_output=True, text=True, check=True).stdout
+        parts = said.strip().replace("-", ":").split(":")
+        return sum(float(part) * 60 ** place for place, part in enumerate(reversed(parts)))
+
+    check.connect("true")
+    sending = check.begin("cat >/dev/null", subprocess.PIPE)
+    time.sleep(1.5)
+    end(*check.of("tunnel"), how=signal.SIGSTOP)
+    fill(sending)
+    before = used()
+    time.sleep(10)
+    took = used() - before
+    end(*check.of("tunnel"), how=signal.SIGCONT)
+    sending.kill()
+    sending.wait()
+    return took < 1.5, f"{took:.2f} s of 10 s; {poll_says()}"
+
+
+def poll_says() -> str:
+    """What this system's poll reports for a pipe whose other end is closed or that has data, without asking for data."""
+    said = []
+    for name, data, closed in (("closed", False, True), ("data", True, False)):
+        reader, writer = os.pipe()
+        if data:
+            os.write(writer, b"x")
+        if closed:
+            os.close(writer)
+        watch = select.poll()
+        watch.register(reader, select.POLLHUP)
+        said.append(f"{name}: {[event for _, event in watch.poll(500)]}")
+        os.close(reader)
+        if not closed:
+            os.close(writer)
+    return f"poll with POLLHUP ({select.POLLHUP}) says " + ", ".join(said)
+
+
+@case
+def a_key_only_in_the_agent(check):
+    """The key is in the ssh agent and not in ~/.ssh, as with a Mac's keychain; before that, an agent without a key."""
+    place = check.base / "agent"
+    agent = subprocess.Popen(["ssh-agent", "-D", "-a", str(place)], stdout=subprocess.DEVNULL)
+    try:
+        until(place.exists, 5)
+        more = {"REAL_SSH_IDENTITY": "", "SSH_AUTH_SOCK": str(place)}
+        empty = check.connect("true", **more)
+        subprocess.run(["ssh-add", "-q", str(check.base / "right")], env=check.environment(**more), check=True)
+        full = check.connect("echo in", **more)
+    finally:
+        agent.kill()
+        agent.wait()
+    return "neither ~/.ssh nor your ssh agent has it" in empty[2] and full[:2] == (0, "in\n"), (
+        f"an empty agent: {empty[0]}; with the key: {full[0]} {full[2][-200:] if full[0] else ''}")
+
+
+@case
+def asleep(check):
+    """The computer sleeps for 20 s while a command runs, and wakes up."""
+    process = check.begin("sleep 3; echo awake")
+    until(lambda: check.one_way(), 20)
+    time.sleep(1)
+    held = [*check.of("ssh"), *check.of("keeper"), *check.of("tunnel")]
+    end(*held, how=signal.SIGSTOP)
+    time.sleep(20)
+    end(*held, how=signal.SIGCONT)
+    out, _ = process.communicate(timeout=60)
+    return out == b"awake\n" and check.one_way(), f"{out!r}, {check.ways()}"
 
 
 @case

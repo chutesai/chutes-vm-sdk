@@ -921,6 +921,21 @@ def test_wg_quick_does_not_cut_off_another_connection(connected, monkeypatch):
         assert run("vm", "unlock", VM_ID).exit_code == 0  # looking after the VM goes on
 
 
+def test_beside_the_interface_of_wg_quick_nothing_is_made(connected, monkeypatch):
+    """It stays after its command, holds no lock, and would take the VM's answers away from another tunnel."""
+    ssh, unlocks = connected
+    monkeypatch.setattr(ovm, "interface_up", lambda state: state["vm_id"] == VM_ID)
+    for words in (("--", "id"), ("--take-over", "--", "id"), ("--tunnel-only",)):
+        outcome = run("vm", "connect", VM_ID, *words)
+        assert outcome.exit_code == 6 and "sudo wg-quick down " in outcome.output and ssh.events == unlocks == []
+    up = []
+    monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **options: up.append(1))
+    monkeypatch.setattr(ovm, "ssh_run", lambda *args, **options: 4)
+    for words in ((), ("--take-over",)):  # over the interface, which it makes anew
+        assert run("vm", "connect", VM_ID, "--wg-quick", *words, "--", "id").exit_code == 4
+    assert up == [1, 1]
+
+
 def test_without_a_place_for_it_the_connection_is_the_command_s_own(connected, monkeypatch):
     from chutes.entrypoint import owner_vm_shared
 

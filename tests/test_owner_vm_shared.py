@@ -1,5 +1,7 @@
 """One ssh connection to an own VM for every command of this computer: a second tunnel would end what runs in the first."""
 
+import contextlib
+import fcntl
 import os
 import subprocess
 import sys
@@ -318,10 +320,10 @@ def test_the_connection_of_an_earlier_boot_is_over(vm, ssh, tmp_path):
             each.wait()
 
 
-HOLD = "import fcntl, os, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); f.write(f'{os.getpid()} {sys.argv[2]}'.strip()); f.flush(); print('held', flush=True); time.sleep(60)"
+HOLD = "import fcntl, sys, time; from chutes.entrypoint import tunnel_keeper as k; f = open(sys.argv[1], 'wb'); fcntl.flock(f, fcntl.LOCK_EX); f.write(k.mark(sys.argv[2])); f.flush(); print('held', flush=True); time.sleep(60)"
 
 
-@pytest.mark.parametrize("name, what", [("tunnel", ""), ("connect", "open")])
+@pytest.mark.parametrize("name, what", [("tunnel", "tunnel"), ("connect", "open")])
 def test_whatever_holds_the_vm_is_named_and_can_be_ended(vm, ssh, name, what):
     """No tunnel is in the process list, but the lock is held: the number is read from the lock. --take-over ends that process,
     also a suspended one, by its number."""
@@ -349,6 +351,119 @@ def test_whatever_holds_the_vm_is_named_and_can_be_ended(vm, ssh, name, what):
         process.wait()
 
 
+@pytest.mark.parametrize("name", ["tunnel", "connect"])
+@pytest.mark.parametrize("computer", ["", "0b1c-of-another-boot laptop of a team"])
+def test_a_number_that_may_be_another_process_s_is_never_ended(vm, ssh, name, computer):
+    """A home folder shared between computers carries the lock over, but the number means another process here."""
+    innocent, client = subprocess.Popen(["sleep", "60"]), ssh()
+    lock = ovm.st.ensure_dir() / f"{vm['vm_id']}.{name}.lock"
+    try:
+        with open(lock, "w") as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            held.write(f"{innocent.pid} {'open' if name == 'connect' else name} {computer}".strip())
+            held.flush()
+
+            def attempt():
+                with shared.turn(vm["vm_id"], None, lambda: None):
+                    connect(vm, client)
+
+            error = refused(attempt)
+            assert error.code == "vm_connection_open" and client.events == []
+            if computer:
+                assert f"(process {innocent.pid} on laptop of a team)" in str(error) and "--take-over" not in str(error)
+                assert refused(lambda: ovm.take_over(vm)).code == "vm_connection_open"
+            else:
+                ovm.take_over(vm)
+        assert innocent.poll() is None and client.events == []
+    finally:
+        innocent.kill()
+        innocent.wait()
+
+
+def test_the_number_of_a_predecessor_is_not_taken_for_the_holder_s(vm, monkeypatch):
+    """Between taking the lock and writing its number, the old one stands there."""
+    from chutes.entrypoint import tunnel_keeper
+
+    reads = iter([b"111 tunnel", b"", tunnel_keeper.mark("tunnel"), tunnel_keeper.mark("tunnel")])
+    monkeypatch.setattr(ovm.os, "pread", lambda *args: next(reads))
+    monkeypatch.setattr(ovm.time, "sleep", lambda seconds: None)
+    found = ovm._read_holder(0)
+    assert (found.pid, found.what, found.computer, found.sure) == (str(os.getpid()), "tunnel", "", True)
+
+
+def test_a_command_s_own_ssh_ends_with_it(vm, tmp_path):
+    """With --wg-quick the ssh is no tunnel of its own and holds no lock: it would go on beside the new connection."""
+    import signal
+
+    ssh = tmp_path / "ssh"
+    ssh.symlink_to(sys.executable)
+    code = ("import subprocess, sys\nfrom chutes.entrypoint import owner_vm\n"
+            f"with owner_vm.only_connection({vm['vm_id']!r}):\n"
+            f"    child = subprocess.Popen(['ssh', '-c', 'import time; time.sleep(60)'], executable={str(ssh)!r})\n"
+            "    print(child.pid, flush=True)\n    child.wait()\n    child.wait()\n")
+    holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
+    child = int(holder.stdout.readline())
+    try:
+        os.kill(holder.pid, signal.SIGSTOP)
+        threading.Thread(target=holder.wait).start()
+        ovm.take_over(vm)
+        for _ in range(100):
+            if child not in [pid for pid, text in ovm.commands() if text]:
+                break
+            threading.Event().wait(0.05)
+        assert child not in [pid for pid, text in ovm.commands() if text] and ovm.lock_holder(vm["vm_id"], "connect") is None
+    finally:
+        holder.kill()
+        with contextlib.suppress(OSError):
+            os.kill(child, signal.SIGKILL)
+
+
+@pytest.mark.parametrize("system", ["linux", "macos", "macos after a crash"])
+def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeypatch, system):
+    vm["keys"] = {"wireguard_private_key": "this VM's"}
+    places = tmp_path / "net", tmp_path / "chutesovm0.name"
+    places[0 if system == "linux" else 1].write_text("")
+    config = tmp_path / "a home" / "chutesovm0.conf"
+    config.parent.mkdir(mode=0o700)
+    client = ssh()
+    at, _ = connect(vm, client)
+    monkeypatch.setattr(ovm, "INTERFACE_PLACES", places)
+    monkeypatch.setattr(ovm, "wireguard_config_path", lambda: config)
+    monkeypatch.setattr(ovm, "commands", lambda: [(7, "/opt/homebrew/bin/wireguard-go utun")] if system == "macos" else [(7, "grep wireguard-go")])
+    ovm.refuse_beside_interface(vm)  # no file: not this VM's
+
+    def key(value):
+        config.unlink(missing_ok=True)
+        config.touch(mode=0o600)
+        config.write_text(f"[Interface]\nPrivateKey = {value}\n")
+
+    key("another VM's")
+    ovm.refuse_beside_interface(vm)
+    key(vm["keys"]["wireguard_private_key"])
+    if system == "macos after a crash":
+        return ovm.refuse_beside_interface(vm)
+    error = refused(lambda: ovm.refuse_beside_interface(vm))
+    assert error.code == "vm_connection_open" and f"sudo wg-quick down '{config}'" in str(error) and "nothing was done" in str(error)
+    assert refused(lambda: ovm.take_over(vm)).code == "vm_connection_open"
+    assert "exit" not in client.events and at.socket.exists()  # refused before anything is ended
+    ovm.take_over(vm, interface=True)  # --wg-quick makes the interface anew
+    assert client.events[-1] == "exit"
+
+
+def test_a_connection_whose_log_is_gone_is_left_alone(vm, ssh, tmp_path, monkeypatch):
+    """/tmp was cleaned while a command runs: nothing says that its ssh has not signed in."""
+    at = shared.files(vm)
+    process = _process(["ssh", "-o", "ControlMaster=yes", "-o", f"ControlPath={at.socket}"], tmp_path)
+    try:
+        monkeypatch.setattr(ovm, "vm_tunnels", lambda vm_id: [process.pid])
+        monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0)
+        error = refused(lambda: connect(vm, ssh()))
+        assert process.poll() is None and f"(process {process.pid})" in str(error) and "files in /tmp were removed" in str(error)
+    finally:
+        process.kill()
+        process.wait()
+
+
 @pytest.mark.parametrize("signed_in", [False, True])
 def test_what_a_killed_command_left_behind(vm, ssh, tmp_path, signed_in):
     """Its ssh goes on alone: ended before a new start while it hasn't signed in; one that has is a connection."""
@@ -361,6 +476,16 @@ def test_what_a_killed_command_left_behind(vm, ssh, tmp_path, signed_in):
     finally:
         process.kill()
         process.wait()
+
+
+def test_a_killed_command_s_start_that_signs_in_just_then_is_used(vm, ssh, monkeypatch):
+    client, found = ssh(), iter([False, True])
+    monkeypatch.setattr(shared, "answers", lambda *args: next(found))
+    monkeypatch.setattr(ovm, "vm_tunnels", lambda vm_id: [4711])
+    monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0)
+    assert connect(vm, client)[0] == shared.files(vm) and client.events == []
+    found = iter([False, False])
+    assert refused(lambda: connect(vm, client)).code == "vm_connection_open" and client.events == []
 
 
 def test_the_end_of_it(vm, ssh):
@@ -391,7 +516,8 @@ def test_a_second_tunnel_does_not_start(tmp_path, monkeypatch):
     second = start("echo never")
     out, err = second.communicate(timeout=20)
     assert second.returncode == 75 and out == b"" and f"(process {first.pid})" in err.decode()
-    assert ovm.lock_holder("vm", "tunnel") == ovm.other_tunnel("vm", 0) == str(first.pid)
+    found = ovm.lock_holder("vm", "tunnel")
+    assert found == ovm.other_tunnel("vm", 0) == ovm.Holder(str(first.pid), "tunnel", "", True) and str(found) == f"process {first.pid}"
     first.stdin.close()
     first.wait(timeout=20)
     assert ovm.lock_holder("vm", "tunnel") is None

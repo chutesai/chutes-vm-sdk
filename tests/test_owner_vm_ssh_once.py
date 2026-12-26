@@ -2,6 +2,7 @@
 start without one is tried again. No connection is opened to look for the VM's SSH server: an unfinished login counts there
 as a failed one. One connection of this computer to a VM at a time: a second tunnel would end what runs in the first."""
 
+import errno
 import os
 import shlex
 import signal
@@ -312,7 +313,7 @@ def test_a_tunnel_that_is_just_ending_is_waited_for(quick, tunnel):
 
 def test_a_look_that_cannot_be_made_refuses_nobody(quick, monkeypatch):
     def no_locks(*args):
-        raise OSError(37, "No locks available")
+        raise OSError(errno.ENOLCK, "No locks available")
 
     def no_list(path):
         raise PermissionError(path)
@@ -326,17 +327,55 @@ def test_a_look_that_cannot_be_made_refuses_nobody(quick, monkeypatch):
 
 
 def test_the_process_list_of_a_mac(monkeypatch):
-    said = """  101 /opt/chutes vms/bin/vms-tunnel proxy --config /opt/wg/ovm-one.tunnel.json --target 10.66.0.1:22
-  102 /opt/python3.12 -I /x/tunnel_keeper.py /x/vms-tunnel proxy --config /y/ovm-one.tunnel.json --target 10.66.0.1:22
-  103 vms-tunnel proxy --config /y/ovm-two.tunnel.json --target 10.66.0.1:22
-  104 grep vms-tunnel proxy ovm-one.tunnel.json
+    said = """  101   102 /opt/chutes vms/bin/vms-tunnel proxy --config /opt/wg/ovm-one.tunnel.json --target 10.66.0.1:22
+  102     1 /opt/python3.12 -I /x/tunnel_keeper.py /x/vms-tunnel proxy --config /y/ovm-one.tunnel.json --target 10.66.0.1:22
+  103     1 vms-tunnel proxy --config /y/ovm-two.tunnel.json --target 10.66.0.1:22
+  104 45678 grep vms-tunnel proxy ovm-one.tunnel.json
+  105     1
 """
     monkeypatch.setattr(ovm.os, "scandir", lambda path: (_ for _ in ()).throw(FileNotFoundError(path)))
     monkeypatch.setattr(ovm.subprocess, "run", lambda *args, **options: type("Done", (), {"stdout": said})())
     assert ovm.vm_tunnels("one") == [101] and ovm.vm_tunnels("two") == [103]
+    assert [(pid, parent) for pid, parent, _ in ovm.processes()] == [(101, 102), (102, 1), (103, 1), (104, 45678), (105, 1)]
+
+
+def test_the_computer_is_known_by_its_boot_not_by_its_name(monkeypatch):
+    """A laptop's name may change with its network; the numbers in its locks stay its own."""
+    from chutes.entrypoint import tunnel_keeper as keeper
+
+    monkeypatch.setattr(keeper.socket, "gethostname", lambda: "laptop.home")
+    here = keeper.this_computer()
+    monkeypatch.setattr(keeper.socket, "gethostname", lambda: "laptop.office")
+    assert keeper.this_computer() == (here[0], "laptop.office") and here[1] == "laptop.home" and " " not in here[0]
+    # without either source, the name stands for it
+    monkeypatch.setattr("builtins.open", lambda *args: (_ for _ in ()).throw(FileNotFoundError()))
+    monkeypatch.setattr(keeper.subprocess, "run", lambda *args, **options: (_ for _ in ()).throw(FileNotFoundError()))
+    monkeypatch.setattr(keeper.socket, "gethostname", lambda: "my laptop")
+    assert keeper.this_computer() == ("my-laptop", "my laptop")
 
 
 # --- the tunnel's keeper ---------------------------------------------------------------------------
+
+
+def test_the_keeper_does_not_spin_when_poll_comes_back_at_once(tmp_path):
+    """macOS wakes poll for data that waits unread, too: each time at once, with nothing that was asked for."""
+    from chutes.entrypoint import tunnel_keeper
+
+    code = f"""
+import runpy, sys
+m = runpy.run_path({tunnel_keeper.__file__!r}); used = m['main'].__globals__; asked = []
+class Watch:
+    def register(self, *args): pass
+    def poll(self, wait): asked.append(wait); return []
+class Select:
+    POLLHUP = 16
+    poll = Watch
+used['select'] = Select
+code = m['main'](sys.argv[1:])
+print(len(asked), file=sys.stderr); sys.exit(code)
+"""
+    done = subprocess.run([sys.executable, "-I", "-c", code, "/bin/sh", "-c", "sleep 1; exit 3"], stdin=subprocess.DEVNULL, capture_output=True, timeout=30)
+    assert done.returncode == 3 and int(done.stderr) < 10
 
 
 def _keeper(tmp_path, script, linger=5):

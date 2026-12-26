@@ -157,7 +157,7 @@ def running(state, status=None) -> Optional[Files]:
 def _masters() -> list:
     """``(process id, command line)`` of the ssh masters on this computer."""
     return [(pid, text) for pid, text in owner_vm.commands()
-            if os.path.basename(text.split(" ", 1)[0]) == "ssh" and "ControlMaster=yes" in text]
+            if owner_vm.program_of(text) == "ssh" and "ControlMaster=yes" in text]
 
 
 def _end_masters(which) -> None:
@@ -168,11 +168,14 @@ def _end_masters(which) -> None:
 
 
 def _end_unfinished(at: Files) -> None:
-    """End the start that a killed command left behind: an ssh that has not signed in yet. One that has is a connection."""
-    with contextlib.suppress(OSError):
-        if owner_vm.login_log(at.log.read_text(errors="replace"))[2]:
-            return
-    _end_masters(lambda text: f"ControlPath={at.socket}" in text)
+    """End the start that a killed command left behind: an ssh whose log has no login yet. One that has signed in is a
+    connection; and one whose log is gone may be (a cleaned ``/tmp``), so it is left alone."""
+    try:
+        said = at.log.read_text(errors="replace")
+    except OSError:
+        return
+    if not owner_vm.login_log(said)[2]:
+        _end_masters(lambda text: f"ControlPath={at.socket}" in text)
 
 
 def _start(state, at: Files, keys, way: str, *, ask: bool) -> tuple:
@@ -238,7 +241,12 @@ def start(state, tunnel, identity, *, status, look_again=None, attempts=None, sl
     with tempfile.TemporaryDirectory(prefix="chutes_owner_vm_") as keys:  # mode 0700
         expected = [] if identity else owner_vm.expected_key_files(state, Path(keys))
         for attempt in range(attempts):
-            owner_vm.refuse_beside_another(vm_id)
+            try:
+                owner_vm.refuse_beside_another(vm_id)
+            except OwnerVmRefusal:
+                if answers(state, at, status):  # a killed command's start, which has signed in meanwhile
+                    return at
+                raise
             code, said = _start(state, at, identity or expected, way, ask=False)
             wanted = owner_vm.accepted_key(said, expected)
             if code != 0 and "Permission denied" in said and wanted is not None and can_ask():
@@ -248,7 +256,7 @@ def start(state, tunnel, identity, *, status, look_again=None, attempts=None, sl
                 return at
             if code == 0:  # another master took the socket meanwhile; this one has no way for a session
                 _end_masters(lambda text: f"ControlPath={at.socket}" in text)
-                raise OwnerVmRefusal("vm_connection_open", owner_vm.CONNECTION_OPEN.format(vm_id=vm_id, pid="unknown"))
+                raise owner_vm.connection_open(vm_id, owner_vm.Holder("unknown"))
             owner_vm.explain_refused_login(state, said, expected)
             if attempt + 1 == attempts:
                 raise owner_vm.unreachable(host, attempts, said)
@@ -315,11 +323,10 @@ def turn(vm_id: str, status, ready):
             if holder is None:
                 yield ready()  # another command may have made it just before
                 return
-        pid, _, what = holder.partition(" ")
-        if what == "open" or time.monotonic() > deadline:
-            raise OwnerVmRefusal("vm_connection_open", owner_vm.CONNECTION_OPEN.format(vm_id=vm_id, pid=pid))
+        if holder.what == "open" or time.monotonic() > deadline:
+            raise owner_vm.connection_open(vm_id, holder)
         if not said:
-            status(f"Another command is connecting to this VM (process {pid}): waiting for it.")
+            status(f"Another command is connecting to this VM ({holder}): waiting for it.")
             said = True
         time.sleep(1)
 

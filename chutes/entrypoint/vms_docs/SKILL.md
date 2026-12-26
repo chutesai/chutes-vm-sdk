@@ -68,11 +68,14 @@ vms rm ID --yes --json                  # stop it and delete its definition
   image by digest, or an image id. Where: the cheapest offer now; `--where cloud|bare-metal`,
   `--tee tdx|snp`, `--region`, `--offer ID`, `--vcpus`, `--memory`.
 - `--root`: root inside the container. Without it you are a user without root or sudo (UID 1000) and can't
-  install system packages. `--egress`: outbound internet access, for downloads. Both are off unless you pass
-  them, and can't be turned on later.
+  install system packages. `defaults` in `vms offers --json` says whether a place starts with root; `--no-root`
+  turns it off.
+- Internet access is on, since 0.7.1-vms.15. **A script that relies on a container without it has to pass
+  `--no-egress`.** An isolated endpoint has neither root nor internet access. The command prints both before it
+  orders, the result has them (`container_root`, `egress`), and neither can be changed later.
 - `--no-wait` returns after the launch; then `vms wait ID --for verified --json`.
 - `vms ps --label run=$RUN_ID --json` lists what one run made.
-- `--volume ID` also needs `--egress`. On a volume whose key the user holds, `vms run` sends the key itself once the
+- `--volume ID` needs internet access, so it doesn't go with `--no-egress`. On a volume whose key the user holds, `vms run` sends the key itself once the
   machine verifies (the phrase kept on this computer, or `--volume-phrase-file FILE`). A container
   that waits for a key shows `waiting` in `vms get --json` and `vms ps --json`.
 - `--easy-connect SSH_KEY` (a saved key's name, `vms ssh-key list`): plain `ssh` through Chutes' SSH
@@ -111,7 +114,7 @@ vms rm ID --yes --json                  # done: this ends the charge
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
-  `--command "sleep infinity"` keeps it up. Without `--egress` it can't download models or packages, and
+  `--command "sleep infinity"` keeps it up. With `--no-egress` it can't download models or packages, and
   without `--root` it can't install system packages.
 - Starting takes a few minutes and costs nothing. Give the command 30 minutes, or use `--no-wait` and then
   `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
@@ -170,7 +173,7 @@ When the `vms` MCP server is connected (`claude mcp add vms -- vms mcp`, or
 delete take `confirm: true`: set it only for what you made in this task, or once the user agrees. With
 `gpu`, the first call answers the price and the end and orders nothing; tell the user, and call again with the
 same values and `confirm: true` once they agree. `container_create` takes `root: true` and `egress: true` for
-`--root` and `--egress`; both are off unless you set them.
+`--root` and `--egress`, and `false` for `--no-root` and `--no-egress`. The first answer names both.
 In a running container, `container_exec` runs a command (`argv`, no shell; it answers `exit_code`,
 `stdout`, `stderr`), `container_logs` reads its output and `container_cp` copies files to or from
 it (absolute paths), as `vms exec`, `vms logs` and `vms cp` do.

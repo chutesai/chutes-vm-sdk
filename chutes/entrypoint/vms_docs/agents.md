@@ -232,10 +232,15 @@ vms run alpine-3.24 --json
 - **Where:** the cheapest offer now (a bare-metal host, 2 vCPU and 2 GiB); `--where cloud|bare-metal`,
   `--tee tdx|snp`, `--region`, `--offer ID` (from `vms offers`), `--vcpus`, `--memory`.
 - **What:** an OS card (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a
-  public image (imported first, or reused), or an image id; `--command`, `--port`, `--egress`,
-  `--root`, `--volume ID[:PATH]` (Traditional Cloud, with `--egress`; for a volume with a
+  public image (imported first, or reused), or an image id; `--command`, `--port`, `--no-egress`,
+  `--root`, `--volume ID[:PATH]` (Traditional Cloud, not with `--no-egress`; for a volume with a
   Chutes-managed key it also signs the volume's approval of this image and this client's SSH key),
   `--endpoint owner|isolated` with `--endpoint-port` and `--route`.
+- **Internet access** is on, since 0.7.1-vms.15: a script that relies on a container without it has to pass
+  `--no-egress`. `--egress` says the same as the default. **Root** is on where the site says so (`defaults` in
+  `vms offers --json`); `--root` and `--no-root` choose. An isolated endpoint has neither. The command prints both
+  before it orders, on standard error also with `--json`, and the result has them (`container_root`, `egress`).
+  Neither can be changed later.
 - **A volume whose key you hold** (`volume create --key owner`): once the machine is verified,
   `vms run` sends it the volume's key itself (as `vms container unlock` does), from the recovery
   phrase this computer keeps, or from `--volume-phrase-file FILE` (`-` for standard input) or
@@ -319,8 +324,8 @@ exits 9 and orders nothing.
 - **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
   the size's disk unless you name less.
-- **Root and the internet** are off unless you ask: `--root` for root in the container, which installing
-  system packages needs, and `--egress` for downloads. Neither can be changed later.
+- **Root and internet access** are as for every container: installing system packages needs root, downloading
+  models needs internet access. Over MCP the price that you confirm names both.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
   disk (about a second per GiB) cost nothing. Only after five starts in 24 hours that ended before their
   disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again

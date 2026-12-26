@@ -973,11 +973,23 @@ def verifiable(resource: dict) -> None:
     """Refuse a container this computer has nothing to verify against: neither its trust file nor
     GPUs (a container on GPUs is verified against Chutes' published reference)."""
     if not resource.get("trust_file") and resource.get("gpu") is None:
-        raise cli_contract.CliError(
-            "trust_file_required",
-            f"No trust file for job {resource.get('job_id')} on this computer: it was saved where the container was made.",
-            exit_code=cli_contract.EXIT_USAGE,
-        )
+        raise trust_file_elsewhere(resource)
+
+
+def trust_file_elsewhere(resource: dict) -> cli_contract.CliError:
+    """A container that was made on another computer, and what its owner can do here."""
+    from chutes.entrypoint import owner_trust
+
+    job, here = resource.get("job_id"), owner_trust.trust_dir()
+    return cli_contract.CliError(
+        "trust_file_required",
+        f"No trust file for job {job} on this computer: it was saved where the container was made.",
+        exit_code=cli_contract.EXIT_USAGE,
+        hint=f"Copy ~/.chutes/trust/{job}.json from that computer into {here}. If you connected from there before, the container "
+        "takes only that computer's SSH key: copy ~/.chutes/profiles/vms.ssh-ed25519 and its .pub file too, and name the copy "
+        "with --identity. With Easy connect the SSH key you gave the container is enough, without a trust file: vms ssh "
+        f"{resource.get('id')} --via gateway --identity KEY.",
+    )
 
 
 def _verify_running(profile: str, resource: dict, trust_path: Optional[str], deadline: float) -> dict:
@@ -1270,7 +1282,8 @@ def _order_container(
         disk = vms_gpus.choose_disk(disk, size, "--disk", repeat=repeat)
         vms_gpus.require_verifier()
         vms_gpus.ask(profile, "container_create", wanted, ttl, lambda: vms_gpus.quote(
-            f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0
+            f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0,
+            notice=size["notice"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size)
     deadline = began + (timeout or wait_seconds)
@@ -1352,6 +1365,8 @@ def _order_container(
     )
     _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on {machine}{price}")
     if size is not None:
+        if size["notice"]:
+            _echo(vms_gpus.notice_line(size["notice"]))
         # The site's own words on a rental: when it is charged, when it ends and what is erased then.
         for warning in review.get("warnings") or ():
             _echo(warning)
@@ -1415,7 +1430,7 @@ def _order_container(
         "verification": None,
     }
     if size is not None:
-        result.update(gpu=size["gpu"], rental=None, ttl_seconds=length)
+        result.update(gpu=size["gpu"], rental=None, ttl_seconds=length, notice=size["notice"])
         result["price"].update(
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
             at_most_usd=vms_gpus.at_most(hourly, length),

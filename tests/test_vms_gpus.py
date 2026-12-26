@@ -423,6 +423,7 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
             return ovm.Outcome("unlocked", st.load(VM_ID), {"endpoint": {"host": "h"}})
 
         site.op_vm_review, site.broker = review, broker
+        site.offers["owner_vm"]["gpu"]["notice"] = NOTICE
         monkeypatch.setattr(ovm.OwnerVmClient, "run", unlock)
         outcome = make("--gpu", f"h200:{count}", "--name", "trainer", "--os-volume", "300", "--ttl", "5h")
         assert outcome.exit_code == 0, outcome.output
@@ -437,9 +438,12 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
                                    "at_most_usd": round(19.75 * count, 2)}
         assert f"for 5 hours: ${19.75 * count:.2f} at most, and its disk after the stop." in outcome.stderr
         assert result["rental"]["run"]["charged_from"] == "2026-12-25T14:00:00Z"
-        for words in ("that hour is charged", "It stops 5 hours after the charge started", "kept for 24 hours",
+        for words in ("that hour is charged", "It stops 5 hours after the charge started",
+                      "24 hours after it stops, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day.",
                       "since 2026-12-25T14:00:00Z. It stops at 2026-12-25T19:00:00Z."):
             assert words in outcome.stderr
+        assert result["notice"] == NOTICE and outcome.stderr.count(f"Please note: {NOTICE}") == 1
+        assert outcome.stderr.index(NOTICE) < outcome.stderr.index("The charge starts when")
     finally:
         world.close()
 
@@ -482,9 +486,10 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
             "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z.",
         rented_vm(site, ended_at="2026-12-25T15:00:00Z", new_disk=False, erased_at="2026-12-26T15:00:00Z",
                   message="Nobody unlocked the VM within an hour, so it was stopped. The time it waited is charged."):
-            "Its disk is kept until 2026-12-26T15:00:00Z and costs $0.10 a day.",
+            "At 2026-12-26T15:00:00Z, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day. "
+            "Starting it before that keeps both, but needs a free GPU.",
         rented_vm(site, ended_at="2026-12-25T15:00:00Z", erased_at="2026-12-26T15:00:00Z", message="You stopped this VM."):
-            "Nothing is on its disk yet, and it costs nothing.",
+            "Nothing is on its disk yet, and it costs nothing. The VM is deleted at 2026-12-26T15:00:00Z if it isn't started before.",
     }
     for vm_id, words in texts.items():
         site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
@@ -542,6 +547,55 @@ def test_start_takes_a_length_and_says_what_is_charged(site):
     assert outcome.exit_code == 9 and "free at about 18:00 UTC" in error(outcome)["message"]
 
 
+NOTICE = "Something about these machines that their customers have to know."
+
+
+def test_the_sites_notice_comes_before_an_order(site, saved, monkeypatch):
+    """``notice`` on the site's block, on one size, in a review's or a VM's ``rental``: the list, the command and its result say it."""
+    listed = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"]
+    assert [item["notice"] for item in listed] == [None] * 4 and "Please note" not in run("offers", "--kind", "gpu", "--profile", "vms").stdout
+    site.offers["owner_vm"]["gpu"]["notice"] = f"{NOTICE}\x1b[2J"
+    outcome = run("offers", "--kind", "gpu", "--profile", "vms", "--json")
+    assert [bool(item["notice"]) for item in document(outcome)["items"]] == [item["workload"] == "vm" for item in listed]
+    assert "\x1b" not in document(outcome)["items"][-1]["notice"]
+    assert run("offers", "--kind", "gpu", "--profile", "vms").stdout.count(NOTICE) == 1
+    # A container's order says its own, and nothing of the VMs'.
+    saved.count = 1
+    outcome = order("pytorch", "--gpu", "h200")
+    assert outcome.exit_code == 0 and "Please note" not in outcome.stderr and document(outcome)["notice"] is None
+    site.offers["gpu_rental"]["sizes"][0]["notice"] = NOTICE
+    outcome = order("pytorch", "--gpu", "h200", "--name", "second")
+    assert outcome.exit_code == 0 and f"Please note: {NOTICE}" in outcome.stderr and document(outcome)["notice"] == NOTICE
+    vm_id = rented_vm(site)
+    assert "Please note" not in run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms").stderr
+    vm_id = rented_vm(site)
+    site.vms[vm_id]["rental"]["notice"] = NOTICE
+    outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms")
+    assert outcome.exit_code == 0 and f"Please note: {NOTICE}" in outcome.stderr
+    # The review is newer than the list.
+    assert vms_gpus.notice({"notice": "New."}, {"notice": NOTICE}) == "New." and vms_gpus.notice({"notice": ""}, None, {"notice": 5}) is None
+
+
+def test_an_agents_user_confirms_the_notice_with_the_price(site, saved, monkeypatch):
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count, block = 1, site.offers["gpu_rental"]
+    one, yes = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}, {"confirm": True}
+    answers = [document for _failed, document in calls(
+        ("container_create", one),
+        lambda: block.update(notice=NOTICE), ("container_create", {**one, **yes}),       # the notice is new since the price
+        ("container_create", one), ("container_create", {**one, **yes}),
+    )]
+    assert [answer.get("error", {}).get("code") for answer in answers] == [*["confirmation_required"] * 3, None]
+    told = answers[2]["error"]
+    assert f"Please note: {NOTICE} This call ordered nothing" in told["message"] and told["details"]["quote"]["notice"] == NOTICE
+    assert "the notice in full" in told["hint"] and "notice" not in answers[0]["error"]["hint"]
+    assert answers[0]["error"]["details"]["quote"]["notice"] is None and len(site.containers) == 1
+    vm_id = rented_vm(site)
+    site.vms[vm_id]["rental"]["notice"] = NOTICE
+    ((failed, told),) = calls(("vm_start", {"id": vm_id, "ttl": "2h"}))
+    assert failed and NOTICE in told["error"]["message"]
+
+
 def test_start_of_a_vm_without_gpus_goes_through_the_broker_and_takes_no_length(site, monkeypatch):
     from chutes.entrypoint import owner_vm
 
@@ -554,13 +608,14 @@ def test_start_of_a_vm_without_gpus_goes_through_the_broker_and_takes_no_length(
     assert outcome.exit_code == 2 and "for a VM with GPUs" in error(outcome)["message"] and asked == ["start"]
 
 
-def test_stop_says_how_long_the_disk_is_kept(site, monkeypatch):
+def test_stop_says_when_the_vm_is_deleted(site, monkeypatch):
     from chutes.entrypoint import owner_vm
 
     vm_id = rented_vm(site, state="running")
     monkeypatch.setattr(owner_vm.BrokerPlatform, "act", lambda self, state, op, **body: {"state": "stopping"})
     text = run("vm", "stop", vm_id, "--profile", "vms").stdout
-    assert "kept for 24 hours after the stop and costs $0.10 a day" in text
+    assert "24 hours after the stop, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day." in text
+    assert f"vms vm get {vm_id} says when." in text
     del site.vms[vm_id]["gpu"]
     assert "disk" not in run("vm", "stop", vm_id, "--profile", "vms").stdout
 
@@ -796,7 +851,7 @@ def test_the_lines_say_nothing_the_site_did_not():
     assert vms_gpus.container_lines({"rental": None}) == vms_gpus.vm_lines({}) == []
     assert vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {"run": None}})}) == []
     assert vms_gpus.kept_line({"rental": {"disk": {"keep_hours": 0}}}) is None
-    assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after")
+    assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after the charge started. A while after it stops, the VM and")
     assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-2]
     assert vms_vms.vm_view({"gpu": {"identifier": "h200", "count": 1}})["rental"] is None
     json.dumps(vms_containers.view({"id": "x", "gpu": {"count": 1}, "rental": container_rental(1, 3600)}, "job"))

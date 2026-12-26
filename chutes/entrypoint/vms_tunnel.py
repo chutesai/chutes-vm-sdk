@@ -9,8 +9,9 @@ the machine, so the tunnel only comes up to that machine.
 
 One ssh master connection (OpenSSH ``ControlMaster``) per verified session carries every later ssh
 of ``vms exec``, ``vms cp`` and ``vms logs``: they share its one tunnel, run at once, and need no
-new handshake. The master keeps no terminal or pipe of the command that started it, and ends once
-it is idle for ``ControlPersist`` seconds or its session ends.
+new handshake. The master keeps no terminal or pipe of the command that started it. It ends once it is
+idle for ``ControlPersist`` seconds; once its session has ended it takes no new command, and ends with
+the last one that runs.
 """
 
 from __future__ import annotations
@@ -297,11 +298,12 @@ def master_alive(session: dict, paths: Paths) -> bool:
 
 
 def stop_master(session: dict, paths: Paths) -> None:
-    """End the session's ssh master, if one runs (never raises)."""
+    """End the session's ssh master, if one runs (never raises): it takes no new command from now on, and what
+    still runs over it (a long ``vms exec``, a shell) goes on to its own end."""
     try:
         if paths.socket.exists():
             subprocess.run(  # nosec B603 - fixed argv
-                [ssh_path(), "-F", "/dev/null", "-o", f"ControlPath={paths.socket}", "-O", "exit", "--",
+                [ssh_path(), "-F", "/dev/null", "-o", f"ControlPath={paths.socket}", "-O", "stop", "--",
                  destination(session)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=_environment(), timeout=15, check=False,

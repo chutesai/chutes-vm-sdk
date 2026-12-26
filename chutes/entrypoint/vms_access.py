@@ -379,11 +379,7 @@ def connect(profile: str, container_id: str, *, identity: Optional[str] = None, 
     resource = running_container(profile, container_id)
     job_id, trust_file = resource.get("job_id"), resource.get("trust_file") or None
     if trust_file is None and resource.get("gpu") is None:
-        raise cli_contract.CliError(
-            "trust_file_required",
-            f"No trust file for job {job_id} on this computer: it was saved where the container was made.",
-            exit_code=cli_contract.EXIT_USAGE,
-        )
+        raise vms_containers.trust_file_elsewhere(resource)
     credential = vms_api.require(profile)
     owner, _ = vms_api.owner_of(credential)
     if trust_file is not None:

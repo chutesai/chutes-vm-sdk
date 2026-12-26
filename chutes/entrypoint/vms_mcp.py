@@ -58,9 +58,10 @@ confirm: set it to true only after the user agrees. container_exec, container_lo
 container_cp reach a running container over a session verified here; container_exec answers the \
 command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
 vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, with a ttl. The \
-first call answers confirmation_required with the price and the end, and orders nothing: tell the user, and \
-call again with the same values and confirm: true once they agree. Each price counts for one order. vm_start of a VM with GPUs and an end \
-moved to later work the same way. The docs tool reads the documentation offline.\
+first call answers confirmation_required with the price, the end and the site's notice if there is one, and \
+orders nothing: tell the user all of it, and call again with the same values and confirm: true once they \
+agree. Each price counts for one order. vm_start of a VM with GPUs and an end moved to later work the same \
+way. The docs tool reads the documentation offline.\
 """
 
 # MCP tool annotations by kind (hints for the agent's client; the site enforces the key's scopes).
@@ -610,7 +611,7 @@ def build_server(profile: Optional[str] = None):
         "the key backup into backup_dir, launch, wait and unlock. The backup passphrase is read from a file. Billed "
         "until deleted: pass ttl and idempotency_key. With gpu it has GPUs by the hour, billed from when its new disk "
         "is ready to its stop (after five starts in 24 hours that ended before that, from when it waits for the unlock); "
-        "the disk is erased a while after a stop (vm_get: rental.disk.erased_at).",
+        "a while after a stop the VM and everything on its disk are deleted for good (vm_get: rental.disk.erased_at).",
     )
     def vm_create(
         backup_dir: Annotated[str, Field(description="An existing directory for the key backups.")],
@@ -693,7 +694,8 @@ def build_server(profile: Optional[str] = None):
 
         return answer("vm ttl", move, vm_id=id, profile=profile)
 
-    @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. Needs confirm.")
+    @tool("vm_stop", "destroy", "Stop an owner VM made on this computer: it keeps its OS volume and waits for its unlock after a start. One with GPUs is "
+          "deleted with its disk a while after the stop (vm_get: rental.disk.erased_at). Needs confirm.")
     def vm_stop(id: Annotated[str, Field(description="A VM id.")], confirm: Confirm = False):  # noqa: A002
         if not confirm:
             return answer("vm stop", _unconfirmed, f"Stopping VM {id}")

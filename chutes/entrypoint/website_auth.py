@@ -69,6 +69,8 @@ CLIENT_CAPABILITIES = (
     # NVIDIA verifies them before a key is sent, the OS disk may be as large as they allow, and a VM
     # that ended says why (owner_trust, owner_vm).
     "gpu-vms/v1",
+    # The site's ``notice`` on a size with GPUs: shown before the order, and in the price an agent's user confirms.
+    "rental-notice/v1",
 )
 CAPABILITIES_HEADER = "X-Chutes-Client-Capabilities"
 _active = ContextVar("chutes_website_connection", default=None)

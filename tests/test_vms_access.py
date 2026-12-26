@@ -389,6 +389,9 @@ def test_every_other_container_needs_its_trust_file(world):
     outcome = _invoke("exec", "--json", CONTAINER, "--", "true")
     assert outcome.exit_code == 125 and world.established == [] and world.ran == []
     assert _error(outcome)["code"] == "trust_file_required"
+    # What its owner can do on this computer.
+    for words in (f"~/.chutes/trust/{JOB}.json", "vms.ssh-ed25519", "--identity", f"vms ssh {CONTAINER} --via gateway"):
+        assert words in _error(outcome)["hint"]
 
 
 def test_a_session_of_a_trust_file_is_not_one_of_the_published_reference(world):

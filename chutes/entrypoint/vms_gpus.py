@@ -70,6 +70,12 @@ def _text(value) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
+def notice(*places) -> Optional[str]:
+    """What the site wants its customers to know before they order: the first ``notice`` among these answers
+    of the site (a review's ``rental``, a VM's, an offer or its block)."""
+    return next((_inert(text) for text in (_text(_dict(place).get("notice")) for place in places) if text), None)
+
+
 def _lengths(limits: dict) -> dict:
     """How long a rental may last, and lasts when no length is named, in seconds."""
     return {name: _whole(limits.get(f"{name}_seconds")) for name in ("min", "max", "default")}
@@ -85,8 +91,8 @@ def gpus_text(gpu) -> str:
 # --- the sizes the site offers ------------------------------------------------------------------
 
 
-def _item(workload: str, size: dict, identifier: str, count: int, model: dict, limits: dict) -> dict:
-    """One size as ``vms offers`` lists it: the fields every offer has, and a rental's own."""
+def _item(workload: str, size: dict, identifier: str, count: int, model: dict, block: dict) -> dict:
+    """One size of the site's ``block`` as ``vms offers`` lists it: the fields every offer has, and a rental's own."""
     price, free = _dict(size.get("price")), size.get("availability")
     free = free if isinstance(free, dict) else None
     return {
@@ -111,7 +117,8 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, l
         "per_gpu_hourly_usd": _number(price.get("per_gpu_hour")),
         "full_day_usd": _number(price.get("full_day")),
         "balance_needed_usd": _number(size.get("balance_needed")),
-        "seconds": _lengths(limits),
+        "seconds": _lengths(_dict(block.get("limits"))),
+        "notice": notice(size, block),
         "start_seconds": _whole(size.get("start_seconds")),
         "disk_gb": {name: _whole(_dict(size.get("disk_gb")).get(name)) for name in ("min", "max", "default")}
         if isinstance(size.get("disk_gb"), dict)
@@ -135,7 +142,7 @@ def container_offers(catalog) -> tuple:
         count = size.get("gpu_count") if isinstance(size, dict) else None
         if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
             continue
-        item = _item("container", size, identifier, count, _dict(size.get("gpu")), limits)
+        item = _item("container", size, identifier, count, _dict(size.get("gpu")), block)
         machine = _dict(size.get("machine"))
         memory = _whole(machine.get("memory_gib"))
         item.update(
@@ -158,14 +165,13 @@ def container_offers(catalog) -> tuple:
 def vm_offers(catalog) -> tuple:
     """``(items, notes)``: the sizes of ``owner_vm.gpu``, also those that aren't free now."""
     block = _dict(_dict(_dict(catalog).get("owner_vm")).get("gpu"))
-    limits = _dict(block.get("limits"))
     items = []
     for size in block.get("sizes") or ():
         gpu = _dict(size.get("gpu")) if isinstance(size, dict) else {}
         identifier, count = gpu.get("identifier"), gpu.get("count")
         if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
             continue
-        item = _item("vm", size, identifier, count, _dict(size.get("model")), limits)
+        item = _item("vm", size, identifier, count, _dict(size.get("model")), block)
         item["available"] = item["available"] and size.get("available") is True
         item.update(
             vcpus=_whole(size.get("vcpus")),
@@ -208,6 +214,9 @@ def terms(items) -> list:
                 f"GPUs are by the hour, for {low // HOUR} to {high // HOUR} hours at a time (--ttl; {high // HOUR} without "
                 f"it), charged once they run: {' or '.join(commands)} with --gpu {item['id']}."
             )
+    for text in dict.fromkeys(item["notice"] for item in items):
+        if text:
+            lines.append(notice_line(text))
     images = next((item["images"] for item in items if item.get("images")), None)
     if images:
         names = ([f"{_inert(images['ready_made']['name'])} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
@@ -215,6 +224,10 @@ def terms(items) -> list:
         if names:
             lines.append(f"Images for a container on GPUs: {', '.join(names)}.")
     return lines
+
+
+def notice_line(text: str) -> str:
+    return f"Please note: {text}"
 
 
 def hours(seconds: int) -> str:
@@ -406,15 +419,17 @@ def _at(value) -> Optional[float]:
         return None
 
 
-def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float, *, vm: bool = False) -> dict:
-    """What an order would cost and when it would end if it were sent now: ``quote`` for the agent and
-    ``text`` for the user."""
+def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float, *, vm: bool = False,
+          notice: Optional[str] = None) -> dict:
+    """What an order would cost and when it would end if it were sent now, with the site's ``notice``:
+    ``quote`` for the agent and ``text`` for the user."""
     ends = _iso(math.ceil((time.time() + start_seconds + seconds) / 300) * 300)
     return {
-        "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}. This call ordered nothing and "
-                "reserves nothing.",
+        "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}. "
+                + (f"{notice_line(notice)} " if notice else "") + "This call ordered nothing and reserves nothing.",
         "quote": {
             "what": what, "seconds": seconds, "hourly_usd": hourly, "at_most_usd": at_most(hourly, seconds), "ends_at": ends,
+            "notice": notice,
         },
     }
 
@@ -449,7 +464,8 @@ def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
 
 class Quotes:
     """The prices one MCP server has told its agent. Each counts for one order, of the same size and length
-    at the same price, and for an hour; the same call with its idempotency key goes out again."""
+    at the same price and with the same notice, and for an hour; the same call with its idempotency key goes
+    out again."""
 
     TOLD_SECONDS, SENT_SECONDS = HOUR, 23 * HOUR
 
@@ -468,7 +484,7 @@ class Quotes:
                 return quote
             at, told = self.told.get(order, (0, None))
             if told is None or now - at >= self.TOLD_SECONDS or any(
-                told["quote"].get(name) != quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now")
+                told["quote"].get(name) != quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now", "notice")
             ):
                 return None
             del self.told[order]
@@ -519,10 +535,11 @@ def ask(profile: Optional[str], tool: str, which: str, seconds: Optional[int], f
         "confirmation_required",
         found["text"] + (running(profile) if profile is not None else ""),
         exit_code=cli_contract.EXIT_USAGE,
-        hint="This price was not told before, so confirm did not count. Call without confirm, tell the user the price and "
-        "end, and call with confirm: true once they agree." if confirm else
-        "Tell the user this price and end. Once they agree, call again with confirm: true and the same values. It counts "
-        "for one order, of this size, length and price.",
+        hint="This price was not told before, so confirm did not count. Call without confirm, tell the user the price, the "
+        "end and any notice, and call with confirm: true once they agree." if confirm else
+        "Tell the user this price and end" + (", and the notice in full" if found["quote"].get("notice") else "")
+        + ". Once they agree, call again with confirm: true and the same values. It counts for one order, of this size, "
+        "length and price.",
         details={"quote": found["quote"]},
     )
 
@@ -603,6 +620,7 @@ def vm_rental(raw: dict) -> Optional[dict]:
         "seconds": _lengths(_dict(rental.get("limits"))),
         "balance_needed_usd": _number(rental.get("balance_needed")),
         "disk": rental.get("disk") if isinstance(rental.get("disk"), dict) else None,
+        "notice": notice(rental),
         "run": {name: run.get(name) for name in RUN_KEYS} if isinstance(run, dict) else None,
     }
 
@@ -647,6 +665,18 @@ def container_lines(resource: dict) -> list:
     return lines
 
 
+NEEDS_GPU = "Starting it before that keeps both, but needs a free GPU."
+
+
+def gone(when: str) -> str:
+    """What becomes of a VM with GPUs that stays stopped."""
+    return f"{when}, the VM and everything on its disk are deleted for good."
+
+
+def until(day: Optional[float]) -> str:
+    return f" Until then the disk costs ${day:.2f} a day." if day is not None else ""
+
+
 def review_lines(rental, seconds: Optional[int]) -> list:
     """What the owner of a VM with GPUs has to know before its launch, a sentence each, from the
     review's ``rental``; ``seconds``: how long it runs."""
@@ -654,9 +684,8 @@ def review_lines(rental, seconds: Optional[int]) -> list:
     keep, day = _whole(rental.get("disk_keep_hours")), _number(rental.get("disk_day"))
     cost = f" and costs ${day:.2f} a day" if day is not None else ""
     kept = (
-        f"Its disk is kept for {keep} hours after that{cost}, then it is erased." if keep
-        else f"Its disk is kept until you delete the VM{cost}." if keep == 0
-        else f"Its disk is kept for a while after that{cost}, then it is erased."
+        f"Its disk is kept until you delete the VM{cost}." if keep == 0
+        else f"{gone(f'{keep} hours after it stops' if keep else 'A while after it stops')}{until(day)} {NEEDS_GPU}"
     )
     length = hours(seconds or _whole(_dict(rental.get("limits")).get("default_seconds")) or 24 * HOUR)
     return [
@@ -684,16 +713,12 @@ def unlock_line(resource: dict) -> str:
 
 
 def kept_line(resource: dict) -> Optional[str]:
-    """What becomes of the disk of a VM with GPUs that was just stopped."""
+    """What becomes of a VM with GPUs that was just stopped."""
     disk = (resource.get("rental") or {}).get("disk") or {}
     keep, day = _whole(disk.get("keep_hours")), _number(disk.get("day"))
     if not keep:
         return None
-    cost = f" and costs ${day:.2f} a day" if day is not None else ""
-    return (
-        f"Its disk is kept for {keep} hours after the stop{cost}, then it is erased "
-        f"(vms vm get {resource.get('id')} says when), unless the VM was started before."
-    )
+    return f"{gone(f'{keep} hours after the stop')}{until(day)} {NEEDS_GPU} vms vm get {resource.get('id')} says when."
 
 
 def vm_lines(resource: dict) -> list:
@@ -720,10 +745,8 @@ def vm_lines(resource: dict) -> list:
         if run["end_reason"] == "stopped" and run["charged_from"] is None:
             lines.append("You can't rent GPUs again for an hour after such a stop.")
     if run is not None and run["ended_at"] is not None and run["new_disk"]:
-        lines.append("Nothing is on its disk yet, and it costs nothing.")
+        ends = f" The VM is deleted at {_inert(disk['erased_at'])} if it isn't started before." if disk.get("erased_at") else ""
+        lines.append(f"Nothing is on its disk yet, and it costs nothing.{ends}")
     elif disk.get("erased_at"):
-        lines.append(
-            f"Its disk is kept until {_inert(disk['erased_at'])} and costs ${_number(disk.get('day')) or 0:.2f} a day. Then it "
-            "is erased, unless the VM was started before; that needs a free GPU."
-        )
+        lines.append(f"{gone(_inert('At ' + disk['erased_at']))}{until(_number(disk.get('day')))} {NEEDS_GPU}")
     return lines

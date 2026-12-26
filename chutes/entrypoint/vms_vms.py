@@ -219,10 +219,12 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
     vms_gpus.check_seconds(seconds, rental)
     vms_gpus.ask(profile, "vm_start", current["id"], seconds, lambda: vms_gpus.quote(
         f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds,
-        (rental["run"] or {}).get("start_seconds") or 0, vm=True,
+        (rental["run"] or {}).get("start_seconds") or 0, vm=True, notice=rental["notice"],
     ))
     # The length that is shown is the one that is sent.
     seconds = seconds or rental["seconds"]["default"]
+    if rental["notice"]:
+        _echo(vms_gpus.notice_line(rental["notice"]))
     _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds, vm=True))
     key = vms_api.idempotency_key()
 
@@ -371,7 +373,7 @@ def _order_vm(
         vms_gpus.require_verifier()
         vms_gpus.ask(profile, "vm_create", wanted, ttl, lambda: vms_gpus.quote(
             f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], ttl,
-            (size["start_seconds"] or 0) + disk * (size["format_seconds_per_gb"] or 0), vm=True,
+            (size["start_seconds"] or 0) + disk * (size["format_seconds_per_gb"] or 0), vm=True, notice=size["notice"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size, disk)
     else:
@@ -425,6 +427,9 @@ def _order_vm(
              else f", about ${size['hourly_usd']:.3f}/hr" if isinstance(size.get("hourly_usd"), float) else ""))
     if ordered is not None:
         length = (options or {}).get("ttl_seconds") or size["seconds"]["default"]
+        notice = vms_gpus.notice(review.get("rental"), size)
+        if notice:
+            _echo(vms_gpus.notice_line(notice))
         for line in (*vms_gpus.review_lines(review.get("rental"), length), vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
             _echo(line)
     trust, existed = owner_trust.ensure_saved(profile, review_id)
@@ -459,7 +464,7 @@ def _order_vm(
         "backups": [],
     }
     if ordered is not None:
-        result["gpu"], result["rental"] = size["gpu"], None
+        result["gpu"], result["rental"], result["notice"] = size["gpu"], None, notice
         result["ttl_seconds"] = length
         result["price"].update(
             at_most_usd=vms_gpus.at_most(size["hourly_usd"], length),

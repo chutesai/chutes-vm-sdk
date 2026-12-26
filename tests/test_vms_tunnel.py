@@ -146,6 +146,19 @@ def test_the_master_is_detached_from_the_command(tmp_path, monkeypatch):
     assert stat.S_IMODE(paths.log.stat().st_mode) == 0o600
 
 
+def test_the_end_of_a_session_leaves_what_runs_over_its_master(tmp_path, monkeypatch):
+    """``-O exit`` ends ssh at once, with every command that runs over it. ``-O stop`` only takes no new ones."""
+    paths, seen = vms_tunnel.Paths(vms_tunnel.private_directory(tmp_path / "s"), "abc"), []
+    monkeypatch.setattr(vms_tunnel.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(returncode=0))
+    monkeypatch.setattr(vms_tunnel, "ssh_path", lambda: "/usr/bin/ssh")
+    vms_tunnel.stop_master(_session(tmp_path), paths)
+    assert seen == []
+    paths.socket.touch()
+    vms_tunnel.stop_master(_session(tmp_path), paths)
+    (argv,) = seen
+    assert argv[argv.index("-O") + 1] == "stop" and f"ControlPath={paths.socket}" in argv
+
+
 def test_a_master_that_fails_names_ssh_s_reason(tmp_path, monkeypatch):
     paths = vms_tunnel.Paths(vms_tunnel.private_directory(tmp_path / "s"), "abc")
 

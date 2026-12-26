@@ -116,7 +116,7 @@ PROBLEMS = {
     "vm_not_stopped": "Stop the VM first: volumes attach only while it is stopped.",
     "volume_zone_mismatch": "This volume is in another project or zone than the VM.",
     "volume_release_unsupported": (
-        "This VM's boot stage release does not take data volumes: approve one that does (chutes vm "
+        "This VM's boot stage release does not take data volumes: approve one that does (vms vm "
         "boot-update while stopped)."
     ),
     "volume_per_vm_limit": "This VM already has its maximum number of volumes.",

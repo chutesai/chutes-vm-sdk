@@ -88,6 +88,29 @@ def test_only_the_wait_for_the_vm_s_sshd_is_retried():
     ]
 
 
+def test_after_each_try_without_an_answer_the_client_looks_again():
+    looks = []
+    recorder = Recorder(answers=[False, False, True], codes=[0])
+    assert recorder.ssh_run(look_again=lambda: looks.append(len(recorder.events))) == 0
+    assert looks == [2, 4]  # after the notice and after the second try, before each wait
+    recorder = Recorder(answers=[True], codes=[0])
+    assert recorder.ssh_run(look_again=lambda: looks.append("never")) == 0 and "never" not in looks
+
+
+def test_a_vm_unlocked_again_ends_the_wait_with_nothing_run():
+    recorder = Recorder(answers=[False, False])
+    answers = iter([None, ovm.UnlockedAgain("the new boot")])
+
+    def look_again():
+        answer = next(answers)
+        if answer is not None:
+            raise answer
+
+    with pytest.raises(ovm.UnlockedAgain) as again:
+        recorder.ssh_run(look_again=look_again)
+    assert again.value.outcome == "the new boot" and recorder.argvs == []
+
+
 def test_no_ssh_server_after_every_try_runs_nothing(monkeypatch):
     made = []
     real_mkstemp = ovm.tempfile.mkstemp

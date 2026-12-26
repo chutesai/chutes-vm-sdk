@@ -327,7 +327,8 @@ exits 9 and orders nothing.
 - **Root and internet access** are as for every container: installing system packages needs root, downloading
   models needs internet access. Over MCP the price that you confirm names both.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
-  disk (about a second per GiB) cost nothing. Only after five starts in 24 hours that ended before their
+  disk (about a second per GiB) cost nothing. With your own image, you also pay while the image is written to the
+  disk. Only after five starts in 24 hours that ended before their
   disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again
   (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
   If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the

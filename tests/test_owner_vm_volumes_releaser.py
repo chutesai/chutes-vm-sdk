@@ -682,7 +682,7 @@ def test_a_re_signed_release_that_accepts_the_layout_names_boot_update(make_worl
     error = refused("evidence_failed", client(world).run)
     assert error.text == "verification failed: rtmr0" + ovm.TDX_UNAPPROVED_REMEDY.format(
         release=release, profile="tdx-c3-standard-4-acpi3-pd2-attached", vm_id=VM_ID)
-    assert f"chutes vm boot-update {VM_ID}" in error.text
+    assert f"vms vm boot-update {VM_ID}" in error.text
     assert world.verifier.manifests[-1].measurements.rtmr0.upper() == pd2_rtmr0()  # still the approved values
     assert posts(world.stage0, "claim") == []
     # A re-signed entry that does not accept this boot leaves the layout remedy.
@@ -1104,7 +1104,7 @@ def test_a_volume_session_refusal_names_its_remedy(make_world, code):
     world.stage0.stage, world.stage0.refusal = "refused", code
     error = refused(code, client(world).run)
     assert "a data volume was not as your client expected, so the boot stage used no key" in error.text
-    assert f"chutes vm stop {VM_ID}" in error.text and f"chutes vm unlock {VM_ID} --without-volumes" in error.text
+    assert f"vms vm stop {VM_ID}" in error.text and f"vms vm unlock {VM_ID} --without-volumes" in error.text
     assert "detach it while the VM is stopped" in error.text
 
 

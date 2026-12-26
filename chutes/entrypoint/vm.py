@@ -680,7 +680,7 @@ def ssh(vm_id: str, manifest: Optional[Path] = typer.Option(None),
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     port = target["ssh_port"]
     if port is None:
-        raise typer.BadParameter("this artifact exposes no owner SSH; use chutes vm connect")
+        raise typer.BadParameter("this artifact exposes no owner SSH; use vms vm connect")
     if not re.fullmatch(r"[a-z_][a-z0-9_-]{0,31}", ssh_user):
         raise typer.BadParameter("invalid SSH user")
     pubkey, identity_path = (
@@ -914,7 +914,7 @@ def _owner_state(vm_id, profile=None):
         raise owner_vm_state.StateError(
             "state_missing",
             "This computer holds no owner state for that VM: save its trust file at review "
-            "(chutes trust save) or restore its key backup (chutes vm key-restore).",
+            "(chutes trust save) or restore its key backup (vms vm key-restore).",
         )
     state = owner_vm_state.load(canonical)
     _check_owner_profile(state["profile"], profile, canonical)
@@ -1071,50 +1071,58 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=status, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if _interactive() else None, backups=backups)
         outcome = client.run(accept_reinitialise=accept_reinitialise)
-        _describe_outcome(outcome, err=status_err)
-        if backups is not None:
-            _guided_after_unlock(backups, outcome, options)
-        _backup_current_or_refuse(outcome.state, after_unlock=True)
-        _volumes_current_or_refuse(outcome, options)
-        overlay = outcome.state['boot']['overlay_server_ip']
-        tunnel_file = None
-        if helper is not None:
-            tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
-            status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
-            fields = {"outcome": outcome.kind, "interface": None, "mode": "userspace",
-                      "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
-        else:
-            owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
-            status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay}")
-            fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "mode": "interface",
-                      "overlay_server_ip": overlay}
-        if tunnel_only:
-            if tunnel_file is not None:
-                from chutes.entrypoint import vms_tunnel
-
-                _, known_hosts = owner_vm.userspace_tunnel_paths(outcome.state["vm_id"], tunnel_file.parent)
-                line = shlex.join([
-                    "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
-                    "-o", "StrictHostKeyChecking=yes", "-o",
-                    "ProxyCommand=" + vms_tunnel.proxy_command(helper, tunnel_file, overlay, owner_vm.SSH_PORT),
-                    "-o", "ControlPath=none",
-                    *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),
-                    f"root@{overlay}",
-                ])
+        while True:
+            _describe_outcome(outcome, err=status_err)
+            if backups is not None:
+                _guided_after_unlock(backups, outcome, options)
+            _backup_current_or_refuse(outcome.state, after_unlock=True)
+            _volumes_current_or_refuse(outcome, options)
+            overlay = outcome.state['boot']['overlay_server_ip']
+            tunnel_file = None
+            if helper is not None:
+                tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
+                status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
+                fields = {"outcome": outcome.kind, "interface": None, "mode": "userspace",
+                          "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
             else:
-                line = f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}"
-            typer.echo(line)
-            cli_contract.result("vm_session", outcome.state["vm_id"], **fields, ssh=line)
-            return
-        captured: dict = {}
-        # The command runs at most once: only the wait for the VM's sshd is retried.
-        code = owner_vm.ssh_run(
-            outcome.state, " ".join(command) if command else None,
-            **({"identity": str(identity)} if identity is not None else {}),
-            notice=lambda text: typer.echo(text, err=True),
-            **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
-            **({"tunnel": tunnel_file} if tunnel_file is not None else {}),
-        )
+                owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
+                status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay}")
+                fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "mode": "interface",
+                          "overlay_server_ip": overlay}
+            if tunnel_only:
+                if tunnel_file is not None:
+                    from chutes.entrypoint import vms_tunnel
+
+                    _, known_hosts = owner_vm.userspace_tunnel_paths(outcome.state["vm_id"], tunnel_file.parent)
+                    line = shlex.join([
+                        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
+                        "-o", "StrictHostKeyChecking=yes", "-o",
+                        "ProxyCommand=" + vms_tunnel.proxy_command(helper, tunnel_file, overlay, owner_vm.SSH_PORT),
+                        "-o", "ControlPath=none",
+                        *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),
+                        f"root@{overlay}",
+                    ])
+                else:
+                    line = f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}"
+                typer.echo(line)
+                cli_contract.result("vm_session", outcome.state["vm_id"], **fields, ssh=line)
+                return
+            captured: dict = {}
+            try:
+                # The command runs at most once: only the wait for the VM's sshd is retried.
+                code = owner_vm.ssh_run(
+                    outcome.state, " ".join(command) if command else None,
+                    **({"identity": str(identity)} if identity is not None else {}),
+                    notice=lambda text: typer.echo(text, err=True),
+                    **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
+                    **({"tunnel": tunnel_file} if tunnel_file is not None else {}),
+                    # A boot unlocked before may be over: a reboot from inside waits for its unlock.
+                    **({"look_again": client.look_again} if outcome.kind in ("already_unlocked", "rescue_running") else {}),
+                )
+                break
+            except owner_vm.UnlockedAgain as again:
+                outcome = again.outcome
+                status("The VM had restarted and waited for its unlock.")
         cli_contract.result("vm_session", outcome.state["vm_id"], **fields, exit_code=code, **captured)
     raise typer.Exit(code)
 
@@ -1299,7 +1307,7 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
                 )
             if not forget_keys:
                 typer.echo(
-                    f"Kept this computer's keys and state for {state['vm_id']}. Run chutes vm delete "
+                    f"Kept this computer's keys and state for {state['vm_id']}. Run vms vm delete "
                     f"{state['vm_id']} --forget-keys again to remove them."
                 )
                 cli_contract.result("vm", state["vm_id"], state=answer["state"], keys_forgotten=False)
@@ -1623,7 +1631,7 @@ def volume_create(
         view = broker.create(profile, name=name, size_gb=size, zone=zone)
         cli_contract.result("vm_volume", view["volume_id"], volume=view)
         typer.echo(_volume_line(view, None, vol.load_index()))
-        typer.echo("Attach it to a stopped VM (chutes vm volume attach VM VOLUME); at that VM's next unlock your "
+        typer.echo("Attach it to a stopped VM (vms vm volume attach VM VOLUME); at that VM's next unlock your "
                    "client confirms it, makes its key and asks you for a keyring backup before its first use.")
 
 
@@ -1681,18 +1689,18 @@ def volume_list(
             typer.echo(_volume_line(None, item, index))
         for view in erasing:
             typer.echo(f"Volume {local[view['volume_id']]['name']} ({view['volume_id']}) is erasing on the platform: "
-                       f"run chutes vm volume list{profile_flag(profile)} --prune again once it reads deleted. Its key "
+                       f"run vms vm volume list{profile_flag(profile)} --prune again once it reads deleted. Its key "
                        "stays on this computer until then, and a keyring backup made now still holds it.")
         marked = sorted(volume_id for volume_id in local if (vol.load_optional(volume_id) or {}).get("platform_deleted_at"))
         # A volume the platform lists again contradicts its tombstone: never pruned on that word.
         deleted = [volume_id for volume_id in marked if volume_id not in listed]
         for volume_id in sorted(set(marked) - set(deleted)):
             typer.echo(f"Volume {volume_id}: the platform reported it deleted but lists it again; its key is kept "
-                       "(confirm it at an unlock or with chutes vm volume attach).")
+                       "(confirm it at an unlock or with vms vm volume attach).")
         if not prune:
             if deleted:
                 typer.echo("The platform reports deleted: " + ", ".join(deleted) + ". Their keys stay on this "
-                           f"computer until you confirm: chutes vm volume list{profile_flag(profile)} --prune")
+                           f"computer until you confirm: vms vm volume list{profile_flag(profile)} --prune")
             return
         if erasing:
             typer.echo(("Nothing was pruned yet" if not deleted else "Not pruned yet") + ": "
@@ -1716,7 +1724,7 @@ def _destroy_report(files, profile):
     if vol.rewrite_pending(vol.load_index(), profile):
         typer.echo(
             f"Every remaining volume of profile {profile} now reads stale: its keyring backups also hold the "
-            f"deleted key. Make a new one (chutes vm volume key-backup{profile_flag(profile)} --out FILE); then the "
+            f"deleted key. Make a new one (vms vm volume key-backup{profile_flag(profile)} --out FILE); then the "
             "older keyring files that held the deleted key are listed for you to destroy. " + vol.CRYPTO_ERASE_TEXT
         )
 
@@ -1926,7 +1934,7 @@ def volume_forget(
             raise vol.VolumeRefusal(
                 "volume_live",
                 f"the platform still lists volume {local['name']} ({volume_id}) as {record['state']}: delete it with "
-                f"chutes vm volume delete {volume_id}{profile_flag(profile)}; forget is only for a volume the platform no "
+                f"vms vm volume delete {volume_id}{profile_flag(profile)}; forget is only for a volume the platform no "
                 "longer shows")
         typer.echo(_inert(f"Volume {local['name']} ({volume_id}, {local['size_gb']} GiB): {seen}. Forgetting removes "
                           "its key from this computer for good; only an older keyring backup can bring it back."))
@@ -2004,4 +2012,4 @@ def volume_key_restore(
                            "must open it; nothing is formatted) and pins it again. A blank disk is refused unless "
                            f"you pass --accept-reinitialise-volume {volume_id}.")
         typer.echo("The restored keyring is recorded as these volumes' backup; a volume pinned again later reads "
-                   "stale until your next chutes vm volume key-backup.")
+                   "stale until your next vms vm volume key-backup.")

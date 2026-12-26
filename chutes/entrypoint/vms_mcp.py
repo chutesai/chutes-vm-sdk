@@ -623,7 +623,7 @@ def build_server(profile: Optional[str] = None):
         gpu: Gpu = None,
         os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
         image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
-        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, with a GPU up to 1024 (default: the smallest; with GPUs 100).")] = None,
+        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512 (default: the smallest); with GPUs up to the offer's disk_gb.max (default: 100).")] = None,
         ssh_public_key: Annotated[Optional[str], Field(description="Root's SSH public key file (default: this computer's profile key).")] = None,
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
         ttl: Ttl = None,

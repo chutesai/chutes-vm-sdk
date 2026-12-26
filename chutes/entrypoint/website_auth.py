@@ -2253,7 +2253,7 @@ def _local_trust_checks(runtime, profile, trust_file, identifier, arguments):
         # Owner VMs: chutes vm connect/unlock read the owner state; no job path reads this file.
         raise owner_trust.TrustFileRefusal(
             "trust_file_other_platform",
-            f"This trust file is for the owner-administered VM {trust.job_id}: use chutes vm "
+            f"This trust file is for the owner-administered VM {trust.job_id}: use vms vm "
             f"connect {trust.job_id}.",
         )
     if trust is not None:

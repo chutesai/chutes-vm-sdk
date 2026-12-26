@@ -497,7 +497,7 @@ def test_a_prune_while_the_platform_still_erases(broker, world, tmp_path):
     broker.erase_ticks = 10**6
     outcome = run("vm", "volume", "list", "--profile", "vms", "--prune")
     assert outcome.exit_code == 0, outcome.output
-    assert "is erasing on the platform: run chutes vm volume list --profile vms --prune again" in outcome.output
+    assert "is erasing on the platform: run vms vm volume list --profile vms --prune again" in outcome.output
     assert "Nothing was pruned yet" in outcome.output and "Forgot the key" not in outcome.output
     assert vol.exists(one)
     outcome = run("vm", "volume", "list", "--profile", "vms")

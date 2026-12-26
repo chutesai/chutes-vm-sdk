@@ -1934,10 +1934,12 @@ def _print_saved_bare_metal(trust: OwnerTrust, profile: str) -> None:
     )
 
 
+OWNER_VM_KEYS_CLAIM = (
+    "Your client created this VM's keys; they never leave this computer except to the attested boot stage."
+)
 OWNER_VM_SAVE_CLAIM = (
-    "Your client created this VM's keys; they never leave this computer except to the attested "
-    "boot stage. Launch the VM on the website, then make the offline key backup before the first "
-    "unlock: chutes vm key-backup {vm_id} --out <file>. Unlock and connect with: chutes vm connect "
+    OWNER_VM_KEYS_CLAIM + " Launch the VM on the website, then make the offline key backup before the first "
+    "unlock: vms vm key-backup {vm_id} --out <file>. Unlock and connect with: vms vm connect "
     "{vm_id}"
 )
 
@@ -1950,7 +1952,7 @@ def _owner_vm_gpus(value) -> str:
     return f", {ordered_gpus_text(gpu)}" if gpu else ""
 
 
-def _print_saved_owner_vm(trust: OwnerTrust) -> None:
+def _print_saved_owner_vm(trust: OwnerTrust, ordered_here: bool = False) -> None:
     from chutes.entrypoint import owner_vm_state as ovs
 
     value = trust.value
@@ -1963,7 +1965,7 @@ def _print_saved_owner_vm(trust: OwnerTrust) -> None:
         f"{workload['memory_mib']} MiB{_owner_vm_gpus(value)}, {workload['os_volume_gb']} GiB OS volume"
     )
     _echo_inert(f"Owner state: {ovs.state_path(trust.job_id)} (mode 0600)")
-    _echo_inert(OWNER_VM_SAVE_CLAIM.format(vm_id=trust.job_id))
+    _echo_inert(OWNER_VM_KEYS_CLAIM if ordered_here else OWNER_VM_SAVE_CLAIM.format(vm_id=trust.job_id))
 
 
 def firmware_floor_line(trust: OwnerTrust) -> Optional[str]:
@@ -1984,9 +1986,9 @@ def firmware_floor_line(trust: OwnerTrust) -> Optional[str]:
     )
 
 
-def _print_saved(trust: OwnerTrust, profile: str) -> None:
+def _print_saved(trust: OwnerTrust, profile: str, ordered_here: bool = False) -> None:
     if trust.owner_vm:
-        _print_saved_owner_vm(trust)
+        _print_saved_owner_vm(trust, ordered_here)
         return
     if trust.bare_metal:
         _print_saved_bare_metal(trust, profile)
@@ -2029,10 +2031,11 @@ def _print_already(trust: OwnerTrust, *, closed: bool) -> None:
         _echo_inert(CLOSED_REVIEW.format(job_id=trust.job_id))
 
 
-def ensure_saved(profile: str, review: str, *, approve: bool = False):
+def ensure_saved(profile: str, review: str, *, approve: bool = False, ordered_here: bool = False):
     """``chutes trust save``. Exits 0 on a confirmed (or, for an existing file, a closed
     review's) save; every refusal raises. Returns ``(trust, existed)``. ``approve``: a reviewed
-    Chutes-managed volume's approval is signed without asking (``--yes``)."""
+    Chutes-managed volume's approval is signed without asking (``--yes``). ``ordered_here``: the
+    command goes on to launch the VM itself (``vms vm create``), so no next step is named."""
     from chutes.entrypoint import website_auth as auth
 
     auth._profile(profile)
@@ -2101,7 +2104,7 @@ def ensure_saved(profile: str, review: str, *, approve: bool = False):
     if existed:
         _print_already(trust, closed=False)
     else:
-        _print_saved(trust, profile)
+        _print_saved(trust, profile, ordered_here)
     if extras.get("volume") is not None and trust.mode == MODE:
         offer_volume_approval(
             profile,

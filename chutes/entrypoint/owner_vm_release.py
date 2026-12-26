@@ -731,7 +731,7 @@ def resolve(state, selector, fresh) -> Resolution:
         raise ReleaseRefusal(
             "stage0_not_approved",
             f"release {release} now has other measurement values (a platform update): approve "
-            "them with chutes vm boot-update",
+            "them with vms vm boot-update",
         )
     raise ReleaseRefusal(
         "stage0_not_approved", f"release {release} is not approved for this VM"
@@ -787,7 +787,7 @@ def revocation(release: str, fresh) -> list:
     if status in ("revoked", "inactive"):
         raise ReleaseRefusal(
             "stage0_revoked",
-            f"the signed catalog marks stage-0 release {release} {status}: run chutes vm "
+            f"the signed catalog marks stage-0 release {release} {status}: run vms vm "
             "boot-update while the VM is stopped",
         )
     return revocation_warnings(release, status)

@@ -685,7 +685,15 @@ def until(day: Optional[float]) -> str:
     return f" Until then the disk costs ${day:.2f} a day." if day is not None else ""
 
 
-def review_lines(rental, seconds: Optional[int]) -> list:
+# An own image is written after the disk is ready, when the charge has begun.
+OWN_IMAGE = "With your own image, you also pay while the image is written to the disk."
+
+
+def _own_image(resource: dict) -> bool:
+    return _dict(resource.get("source")).get("type") == "image"
+
+
+def review_lines(rental, seconds: Optional[int], *, own_image: bool = False) -> list:
     """What the owner of a VM with GPUs has to know before its launch, a sentence each, from the
     review's ``rental``; ``seconds``: how long it runs."""
     rental = _dict(rental)
@@ -697,7 +705,8 @@ def review_lines(rental, seconds: Optional[int]) -> list:
     )
     length = hours(seconds or _whole(_dict(rental.get("limits")).get("default_seconds")) or 24 * HOUR)
     return [
-        "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing.",
+        "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing."
+        + (f" {OWN_IMAGE}" if own_image else ""),
         "Only after five starts in 24 hours that ended before their disk was ready, it starts as soon as the VM waits for your unlock.",
         "If nobody unlocks the VM within an hour, it stops, and that hour is charged.",
         f"It stops {length} after the charge started. {kept}",
@@ -745,7 +754,7 @@ def vm_lines(resource: dict) -> list:
         elif run["phase"] == "waiting_for_unlock":
             lines.append(f"It waits for your unlock until {waits}. If nobody unlocks it by then, it stops, and that hour is charged.")
         elif run["phase"] == "preparing_disk":
-            lines.append("Its new disk is being prepared, which costs nothing.")
+            lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else ""))
         if run["charged_from"]:
             lines.append(f"{hourly_text(run['hourly'])} since {_inert(run['charged_from'])}. It stops {ends_text(run)}.")
         if run["low_balance"]:

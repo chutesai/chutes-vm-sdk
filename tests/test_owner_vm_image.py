@@ -625,7 +625,7 @@ def test_when_the_cleanup_delete_fails_the_refusal_names_the_delete_command(tmp_
     assert caught.value.code == "image_upload_failed"
     assert caught.value.text == (
         f"{TLS_TEXT}. The local key was removed, but the store still holds image {image_id}: delete it with "
-        f"`chutes vm image delete {image_id} --profile vms`, then run the import again."
+        f"`vms vm image delete {image_id} --profile vms`, then run the import again."
     )
     assert "resume" not in str(caught.value) and store.images[image_id]["state"] == "uploading"
     assert list(img.images_dir().iterdir()) == []

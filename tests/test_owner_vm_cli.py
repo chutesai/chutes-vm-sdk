@@ -119,7 +119,7 @@ def test_trust_save_writes_the_file_creates_the_state_and_confirms_the_key_set(m
     saved = [body for op, body in site.requests if op == "trust-saved"][0]
     assert saved == {"review_id": REVIEW, "trust_file_sha256": trust.sha256,
                      "claim_key_set_sha256": st.claim_key_set_sha256(state["keys"]["claim_key_set"])}
-    assert "chutes vm key-backup" in outcome.output and "chutes vm connect" in outcome.output
+    assert "vms vm key-backup" in outcome.output and "vms vm connect" in outcome.output
     # The keys never reach the website.
     assert state["keys"]["claim_key"] not in json.dumps(site.requests)
     assert state["keys"]["volume_key"] not in json.dumps(site.requests)
@@ -252,7 +252,7 @@ def test_a_job_connect_refuses_an_owner_vm_trust_file(make_site):
     path = owner_trust.trust_dir() / f"{VM_ID}.json"
     outcome = run("connect", "--job", VM_ID, "--profile", "vms", "--trust-file", str(path))
     assert outcome.exit_code == 2 and "trust_file_other_platform" in outcome.output
-    assert "chutes vm connect" in outcome.output
+    assert "vms vm connect" in outcome.output
 
 
 # --- the BYOVM verbs without owner state ---------------------------------------------------------------
@@ -780,3 +780,38 @@ def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_s
     assert outcome.exit_code == 0, outcome.output
     argv = seen[-1]
     assert argv[argv.index("-i") + 1] == private and "IdentitiesOnly=yes" in argv
+
+
+@pytest.mark.parametrize("kind, looks", [("already_unlocked", True), ("rescue_running", True), ("unlocked", False)])
+def test_connect_goes_on_with_a_vm_that_restarted(make_site, monkeypatch, wg_dir, kind, looks):
+    """A reboot from inside: the client knew the old boot as unlocked and waits for its SSH server. The
+    new boot is unlocked as soon as it waits, gets its own tunnel, and the command runs once."""
+    make_site(saved=True)
+    boots = iter([(kind, "1", b"o"), ("already_unlocked", "1", b"o"), ("unlocked", "2", b"n")])
+
+    def fake_run(self, rescue=False, accept_reinitialise=False):
+        outcome, boot_id, server = next(boots)
+        state = st.load(VM_ID)
+        state["boot"] = {"boot_id": boot_id, "launch_generation": 1, "rescue": False,
+                         "server_public_key": st.b64(server * 32), "listen_port": 51820,
+                         "overlay_server_ip": "10.66.0.1", "client_address": "10.66.0.2/32", "result_sha256": "a" * 64}
+        state["ssh"]["host_key"] = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey"
+        return ovm.Outcome(outcome, state, {"endpoint": {"host": "203.0.113.7", "wg_port": 40123}})
+
+    def answers(helper, tunnel, host, port):
+        return json.loads(tunnel.read_text())["peer_public_key"] == st.b64(b"n" * 32)
+
+    commands = []
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
+    monkeypatch.setattr(ovm, "tunnel_ssh_answers", answers)
+    monkeypatch.setattr(ovm.time, "sleep", lambda seconds: None)
+    monkeypatch.setattr(ovm.subprocess, "run", lambda argv, check, **kwargs: commands.append(argv[-1]) or
+                        type("Completed", (), {"returncode": 0})())
+    outcome = run("vm", "connect", VM_ID, "--", "uptime")
+    if looks:
+        assert outcome.exit_code == 0, outcome.output
+        assert commands == ["uptime"] and outcome.stdout == ""
+        assert outcome.stderr.count("The VM had restarted and waited for its unlock.") == 1
+    else:
+        # A boot that this very command unlocked is only waited for.
+        assert outcome.exit_code != 0 and "ssh_unreachable" in outcome.output and commands == []

@@ -444,6 +444,10 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
             assert words in outcome.stderr
         assert result["notice"] == NOTICE and outcome.stderr.count(f"Please note: {NOTICE}") == 1
         assert outcome.stderr.index(NOTICE) < outcome.stderr.index("The charge starts when")
+        assert "With your own image" not in outcome.stderr
+        # The command launches the VM and writes the backups itself: no next step of the website's.
+        assert "Your client created this VM's keys; they never leave this computer" in outcome.stderr
+        assert "Launch the VM on the website" not in outcome.stderr
     finally:
         world.close()
 
@@ -496,6 +500,11 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
         text = run("vm", "get", vm_id, "--profile", "vms").stdout
         assert words in text, text
     assert "1 × NVIDIA H200" in run("vm", "list", "--profile", "vms").stdout
+    # An own image is written after the disk is ready, when the charge has begun.
+    own, image = rented_vm(site, state="waiting_for_unlock", phase="preparing_disk"), "With your own image, you also pay while the image is written"
+    assert image not in run("vm", "get", own, "--profile", "vms").stdout
+    site.vms[own]["source"] = {"type": "image", "image_id": str(uuid.uuid4())}
+    assert image in run("vm", "get", own, "--profile", "vms").stdout
     early = rented_vm(site, ended_at="2026-12-25T13:50:00Z", end_reason="stopped", message="You stopped this VM.")
     assert "can't rent GPUs again for an hour" in run("vm", "get", early, "--profile", "vms").stdout
 
@@ -957,5 +966,7 @@ def test_the_lines_say_nothing_the_site_did_not():
     assert vms_gpus.vm_lines(lost)[-1].endswith("Until then the disk costs $0.10 a day.")
     assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after the charge started. A while after it stops, the VM and")
     assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-2]
+    assert vms_gpus.OWN_IMAGE not in " ".join(vms_gpus.review_lines(None, None))
+    assert vms_gpus.review_lines(None, None, own_image=True)[0].endswith(f"preparing the disk cost nothing. {vms_gpus.OWN_IMAGE}")
     assert vms_vms.vm_view({"gpu": {"identifier": "h200", "count": 1}})["rental"] is None
     json.dumps(vms_containers.view({"id": "x", "gpu": {"count": 1}, "rental": container_rental(1, 3600)}, "job"))

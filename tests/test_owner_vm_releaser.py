@@ -313,6 +313,40 @@ def test_own_completion_is_recognised_without_a_fetch_keys_or_commit(tdx):
     assert not [entry for entry in after if entry[0] == "POST" or entry[1] == "/owner-vm/v1/result"]
 
 
+def test_a_restart_from_inside_is_unlocked_once_it_waits(tdx):
+    """The client takes the VM for unlocked while it restarts. Looking again waits, and unlocks the new
+    boot, with every check, as soon as its boot stage answers; the old boot got its keys only once."""
+    tdx.stage0.vanish_after_commit = True
+    tdx.client().run()
+    client, first = tdx.client(), tdx.stage0
+    assert client.run().kind == "already_unlocked"
+    assert client.look_again() is None  # it still restarts: nothing to do but wait
+    tdx.new_boot(relaunch=False)
+    with pytest.raises(ovm.UnlockedAgain) as again:
+        client.look_again()
+    assert again.value.outcome.kind == "unlocked" and again.value.outcome.state["boot"] != {}
+    assert len(posts(first, "keys")) == len(posts(tdx.stage0, "keys")) == 1
+    assert client.look_again() is None  # its SSH server is still starting
+
+
+@pytest.mark.parametrize("state", ["stopped", "requested"])
+def test_looking_again_ends_the_wait_for_a_stopped_vm_only(tdx, state):
+    tdx.stage0.vanish_after_commit = True
+    tdx.client().run()
+    tdx.platform_state = state
+    if state == "stopped":
+        assert refused("vm_not_running", tdx.client().look_again).state == "stopped"
+    else:
+        assert tdx.client().look_again() is None
+
+
+def test_a_refusal_that_waiting_does_not_change_ends_the_wait(tdx):
+    tdx.client().run()
+    tdx.new_boot()
+    tdx.disk.luks["record"]["generation"] = 0
+    refused("generation_stale", tdx.client().look_again)
+
+
 def test_a_lost_commit_response_is_recognised_as_own_completion(tdx):
     class LostAnswer(ovm.Stage0Client):
         def commit(self, context, message, *, rescue):
@@ -686,7 +720,7 @@ def test_a_keys_request_that_never_left_refuses_once_stage_0_still_waits_for_key
     client = world.client(stage0_factory=lost_keys(unsent=True), sleep=sleep, monotonic=lambda: clock[0])
     error = refused("keys_not_delivered", client.run)
     assert error.text == ovm.keys_not_delivered_text(VM_ID)
-    assert f"Stop the VM and Start it (chutes vm stop {VM_ID}, chutes vm start {VM_ID})" in error.text
+    assert f"Stop the VM and Start it (vms vm stop {VM_ID}, vms vm start {VM_ID})" in error.text
     assert sleeps == [ovm.RESUME_DELAY_SECONDS]  # one resume, and no wait poll
     assert (
         "your keys request did not reach stage 0 (stage0_unreachable: /owner-vm/v1/keys: ConnectError): its "
@@ -893,9 +927,9 @@ def test_owner_fs_needs_repair_names_rescue_e2fsck_and_a_normal_unlock(make_worl
     error = refused("owner_fs_needs_repair", world.client().run)
     assert error.text == (
         "stage 0 refused this boot: your OS's filesystem needs a repair, and this boot stays refused. "
-        f"Stop the VM and Start it (chutes vm stop {VM_ID}, chutes vm start {VM_ID}), then unlock it "
-        f"into rescue: chutes vm unlock {VM_ID} --rescue. In the rescue shell (chutes vm connect {VM_ID}) "
-        f"run e2fsck -y /dev/mapper/owner-root, then reboot; then unlock it normally (chutes vm connect {VM_ID})."
+        f"Stop the VM and Start it (vms vm stop {VM_ID}, vms vm start {VM_ID}), then unlock it "
+        f"into rescue: vms vm unlock {VM_ID} --rescue. In the rescue shell (vms vm connect {VM_ID}) "
+        f"run e2fsck -y /dev/mapper/owner-root, then reboot; then unlock it normally (vms vm connect {VM_ID})."
     )
     assert posts(stage0, "commit") == []
     # Any other refusal keeps the generic text.

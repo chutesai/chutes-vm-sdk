@@ -102,6 +102,22 @@ class OwnerVmRefusal(ValueError):
         super().__init__(f"Owner VM refused ({code}): {self.text}")
 
 
+class VmNotRunning(OwnerVmRefusal):
+    """``vm_not_running``; ``state``: what the website says the VM is."""
+
+    def __init__(self, state: str, note: str = ""):
+        self.state = state
+        super().__init__("vm_not_running", f"the VM is {state}{note}")
+
+
+class UnlockedAgain(Exception):
+    """The VM had restarted since the unlock this client knew of; ``outcome`` is its new unlock."""
+
+    def __init__(self, outcome):
+        self.outcome = outcome
+        super().__init__("the VM restarted and was unlocked again")
+
+
 class BrokerRateLimited(OwnerVmRefusal):
     """The website's rate limit (``owner_vm_rate_limited``): transient; ``retry_after``
     is the answer's Retry-After seconds (or None)."""
@@ -167,7 +183,7 @@ RESUME_LAST = (
 RESUME_UNSENT_LAST = (
     "Your keys never reached stage 0 (the keys request's connection failed before anything was "
     "sent), and stage 0 has not answered since. Nothing was released, and your keys are never sent "
-    "twice: Stop the VM and Start it (chutes vm stop {vm_id}, chutes vm start {vm_id}), then unlock "
+    "twice: Stop the VM and Start it (vms vm stop {vm_id}, vms vm start {vm_id}), then unlock "
     "it again."
 )
 # A resume that finds another unlock of the VM running on this computer (its lock is free during
@@ -214,8 +230,8 @@ def keys_not_delivered_text(vm_id: str) -> str:
     return (
         "your keys did not reach stage 0: the connection failed before any byte of the keys request "
         "was sent, and stage 0 still waits for keys. Nothing was released, and your keys are never "
-        f"sent twice, so this boot cannot be unlocked. Stop the VM and Start it (chutes vm stop "
-        f"{vm_id}, chutes vm start {vm_id}), then unlock it again (chutes vm connect {vm_id})."
+        f"sent twice, so this boot cannot be unlocked. Stop the VM and Start it (vms vm stop "
+        f"{vm_id}, vms vm start {vm_id}), then unlock it again (vms vm connect {vm_id})."
     )
 
 
@@ -1101,8 +1117,8 @@ VOLUME_SESSION_REFUSALS = ("volume_data_absent", "volume_data_blank", "volume_da
 def volume_session_refusal_text(vm_id: str) -> str:
     return (
         "stage 0 refused this boot: a data volume was not as your client expected, so the boot stage used no key. "
-        f"This boot stays refused. To try again, Stop the VM, then Start it and unlock (chutes vm stop {vm_id}, chutes "
-        f"vm start {vm_id}); to start without the volume, run chutes vm unlock {vm_id} --without-volumes, or detach it "
+        f"This boot stays refused. To try again, Stop the VM, then Start it and unlock (vms vm stop {vm_id}, vms "
+        f"vm start {vm_id}); to start without the volume, run vms vm unlock {vm_id} --without-volumes, or detach it "
         "while the VM is stopped."
     )
 
@@ -1173,10 +1189,10 @@ def fs_repair_text(vm_id: str) -> str:
     handover): a new boot, a rescue unlock, e2fsck from the rescue shell, a normal unlock."""
     return (
         "stage 0 refused this boot: your OS's filesystem needs a repair, and this boot stays refused. "
-        f"Stop the VM and Start it (chutes vm stop {vm_id}, chutes vm start {vm_id}), then unlock it "
-        f"into rescue: chutes vm unlock {vm_id} --rescue. In the rescue shell (chutes vm connect "
+        f"Stop the VM and Start it (vms vm stop {vm_id}, vms vm start {vm_id}), then unlock it "
+        f"into rescue: vms vm unlock {vm_id} --rescue. In the rescue shell (vms vm connect "
         f"{vm_id}) run e2fsck -y /dev/mapper/owner-root, then reboot; then unlock it normally "
-        f"(chutes vm connect {vm_id})."
+        f"(vms vm connect {vm_id})."
     )
 
 
@@ -1258,7 +1274,7 @@ TDX_DETACHED_HOSTS_REMEDY = (
 # layout added), but this computer holds only the owner's approval of the older entry.
 TDX_UNAPPROVED_REMEDY = (
     ". The signed catalog now has another entry of release {release} that accepts this VM's measured boot "
-    "({profile}), which you have not approved: stop the VM, approve it with chutes vm boot-update {vm_id}, "
+    "({profile}), which you have not approved: stop the VM, approve it with vms vm boot-update {vm_id}, "
     "then start it and connect again"
 )
 
@@ -1331,7 +1347,7 @@ class Releaser:
             return refuse(
                 "stage0_revoked",
                 f"the signed catalog marks stage-0 release {entry.release} {obs.catalog_status}: "
-                "run chutes vm boot-update while the VM is stopped",
+                "run vms vm boot-update while the VM is stopped",
             )
         if not obs.evidence.passed:
             if gcp_tdx(state) and "td_identity" in obs.evidence.failed:
@@ -1587,7 +1603,7 @@ class Releaser:
             return refuse("rescue_needs_initialised_volume", "rescue needs an unlocked-before volume")
         if state["backup"]["verified_at"] is None:
             return refuse("key_backup_required",
-                          "make and verify a key backup first: chutes vm key-backup <vm> --out <file>")
+                          "make and verify a key backup first: vms vm key-backup <vm> --out <file>")
         source = state["source"]
         if source["type"] == "image" and source["plaintext_bytes"] > img.volume_capacity(volume["size_gb"]):
             return refuse("image_too_large", "the image is larger than the owner volume")
@@ -2173,7 +2189,7 @@ class OwnerVmClient:
                 "volume_release_unsupported",
                 f"the platform lists {count} data volume{'s' if count != 1 else ''} on this VM, but its stage-0 release "
                 f"{entry.release} signs no Intel TDX measurement for that disk layout: detach the volume, or approve a "
-                "release that takes data volumes (chutes vm boot-update while the VM is stopped)",
+                "release that takes data volumes (vms vm boot-update while the VM is stopped)",
             )
         return selections[count]
 
@@ -2345,6 +2361,20 @@ class OwnerVmClient:
                           "are never sent again.")
                 self.sleep(RESUME_DELAY_SECONDS)
 
+    def look_again(self) -> None:
+        """The SSH server of a boot that was unlocked before does not answer: when the VM has restarted
+        since (a reboot from inside) and waits for its unlock, unlock it, with every check of
+        :meth:`run`, and raise :class:`UnlockedAgain`. Returns while there is nothing to do but wait; a
+        VM that is stopped, or a refusal that waiting does not change, is raised."""
+        try:
+            outcome = self.run()
+        except OwnerVmRefusal as exc:
+            if exc.code not in TRANSIENT or getattr(exc, "state", None) == "stopped":
+                raise
+            return
+        if outcome.kind in ("unlocked", "rescue"):
+            raise UnlockedAgain(outcome)
+
     def _run(self, rescue, accept_reinitialise, resume) -> Outcome:
         state = st.load(self.vm_id)
         if state.get("access") is not None:
@@ -2359,7 +2389,7 @@ class OwnerVmClient:
         connection, resolution, catalog_status = self.discover(state)
         entry = resolution.entry
         if connection["state"] not in LIVE_STATES or connection["endpoint"] is None:
-            raise OwnerVmRefusal("vm_not_running", f"the VM is {connection['state']}" + self._stop_note(state, connection))
+            raise VmNotRunning(connection["state"], self._stop_note(state, connection))
         if connection["claim_token"] is None:
             raise OwnerVmRefusal("vm_not_running", "the website names no claim token yet")
         self._volume_gates(state, connection, entry, resume)
@@ -2421,7 +2451,7 @@ class OwnerVmClient:
             raise OwnerVmRefusal("discovery_invalid", "the website lists more data volumes than the release takes")
         if items and not feature and not gcp_tdx(state):
             self._warn_once("closed", f"stage-0 release {entry.release} does not take data volumes: the attached "
-                            "volumes stay closed (approve a release that takes them with chutes vm boot-update)")
+                            "volumes stay closed (approve a release that takes them with vms vm boot-update)")
         names = {item["volume_id"] for item in items}
         for flag, ids in (("--accept-volume", self.volumes.accept), ("--accept-volume-counters",
                           self.volumes.accept_counters), ("--accept-reinitialise-volume",
@@ -2441,7 +2471,7 @@ class OwnerVmClient:
                     vol.mark_platform_deleted(volume_id, None, now=self.now())
                 self._warn_once(("deleted", volume_id),
                                 f"the platform reports volume {volume['name']} ({volume_id}) deleted. Its key stays on "
-                                "this computer until you confirm: chutes vm volume list --prune")
+                                "this computer until you confirm: vms vm volume list --prune")
                 continue
             if view is not None:
                 from chutes.entrypoint import owner_vm_volume_broker as broker
@@ -3095,7 +3125,7 @@ def ssh_server_answers(host: str, port: int = SSH_PORT, timeout: float = SSH_PRO
 
 
 def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers=None,
-            notice=None, attempts=SSH_ATTEMPTS, tunnel=None) -> int:
+            notice=None, attempts=SSH_ATTEMPTS, tunnel=None, look_again=None) -> int:
     """SSH as root to 10.66.0.1 with the pinned host key (the rescue host key in rescue); with
     ``tunnel`` (the VM's ``vms-tunnel`` file, :func:`userspace_tunnel`) through the tunnel in
     user space, else over the tunnel interface.
@@ -3103,7 +3133,8 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
     The only retry is the wait for the VM's sshd (``answers``, up to ``attempts`` tries
     ``SSH_RETRY_SECONDS`` apart; ``notice`` is told once). ssh then runs exactly once and its exit
     status is returned (255 also ends a dropped session, so the command never runs twice); no answer
-    at all is ``ssh_unreachable``, with nothing run."""
+    at all is ``ssh_unreachable``, with nothing run. ``look_again`` is called after each try without
+    an answer, and may raise to end the wait (:meth:`OwnerVmClient.look_again`)."""
     run = run or subprocess.run
     sleep = sleep or time.sleep
     boot = state["boot"]
@@ -3134,6 +3165,8 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
             )
         if attempt == 0 and notice is not None:
             notice(f"Waiting for the VM's SSH server at {host}:{SSH_PORT}…")
+        if look_again is not None:
+            look_again()
         sleep(SSH_RETRY_SECONDS)
     descriptor, path = tempfile.mkstemp(prefix="chutes_owner_vm_known_hosts_")
     try:
@@ -3224,8 +3257,8 @@ def backup_stale_text(vm_id: str, *, after_unlock: bool) -> str:
     lead = "Your VM is unlocked, but your" if after_unlock else "Your"
     return (
         f"{lead} key backup was taken before the VM's first unlock (or before it was recovered), so "
-        "it cannot restore access to the disk. Make a new one now: chutes vm key-backup "
-        f"{vm_id} --out <file>, then connect again. (chutes vm key-backup {vm_id} --status shows it.)"
+        "it cannot restore access to the disk. Make a new one now: vms vm key-backup "
+        f"{vm_id} --out <file>, then connect again. (vms vm key-backup {vm_id} --status shows it.)"
     )
 
 
@@ -3305,7 +3338,7 @@ def key_restore(backup: Path, passphrase: str, *, platform=None, echo=print, rea
         echo("This copy is read-only on bare-metal SEV-SNP: it never claims a launch.")
     elif snp:
         echo(
-            "This copy is now the only one that unlocks this VM: make any other copy read-only (chutes vm "
+            "This copy is now the only one that unlocks this VM: make any other copy read-only (vms vm "
             "key-restore --read-only there). The VM must restart before it can be unlocked (launch "
             f"generation {merged['instance']['last_claimed_launch_generation']} is treated as claimed)."
         )

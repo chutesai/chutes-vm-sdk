@@ -1116,7 +1116,7 @@ def _discard_failed_upload(image_id: str, profile: Optional[str], exc: Exception
     from chutes.entrypoint.website_auth import profile_flag
 
     # --profile only when it is not the installation's default website.
-    command = f"chutes vm image delete {image_id}" + (profile_flag(profile) if profile else "")
+    command = f"vms vm image delete {image_id}" + (profile_flag(profile) if profile else "")
     return ImageRefusal(
         "image_upload_failed",
         f"{cause}. The local key was removed, but the store still holds image {image_id}: "

@@ -1150,7 +1150,7 @@ def plan(*, vm_id: str, items: list, disks: list, volumes: dict, os_key: str, re
                 raise VolumeRefusal(
                     "volume_key_missing",
                     f"volume {item['name']} ({volume_id}) is in use but this computer holds no key for it: "
-                    "restore your keyring backup (chutes vm volume key-restore FILE)",
+                    "restore your keyring backup (vms vm volume key-restore FILE)",
                 )
             if rescue:
                 warnings.append(f"volume {item['name']}: its first use waits for a normal unlock (not opened in rescue)")
@@ -1186,7 +1186,7 @@ def plan(*, vm_id: str, items: list, disks: list, volumes: dict, os_key: str, re
                 raise VolumeRefusal(
                     "key_backup_required",
                     f"volume {volume['name']}'s key is in no verified keyring backup yet: make one first "
-                    f"(chutes vm volume key-backup{_flag(volume['profile'])} --out <file>), then unlock again",
+                    f"(vms vm volume key-backup{_flag(volume['profile'])} --out <file>), then unlock again",
                 )
         counters = volume_id in options.accept_counters
         if counters and mode not in ("open", "recover"):
@@ -1323,7 +1323,7 @@ def stale_text(volumes: list, *, after_unlock: bool) -> str:
     return (
         f"{lead} keyring backup of volume {names} is not current ({reason}), so it may not restore access to it. "
         "Make a new one now: "
-        + " and ".join(f"chutes vm volume key-backup{_flag(name)} --out <file>" for name in profiles)
+        + " and ".join(f"vms vm volume key-backup{_flag(name)} --out <file>" for name in profiles)
         + ", then connect again. " + WITHOUT_TEXT
     )
 

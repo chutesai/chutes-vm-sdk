@@ -430,9 +430,10 @@ def _order_vm(
         notice = vms_gpus.notice(review.get("rental"), size)
         if notice:
             _echo(vms_gpus.notice_line(notice))
-        for line in (*vms_gpus.review_lines(review.get("rental"), length), vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
+        for line in (*vms_gpus.review_lines(review.get("rental"), length, own_image=image_id is not None),
+                     vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
             _echo(line)
-    trust, existed = owner_trust.ensure_saved(profile, review_id)
+    trust, existed = owner_trust.ensure_saved(profile, review_id, ordered_here=True)
     saved = owner_trust.saved_result(trust, existed)
     if ordered is not None:
         vms_gpus.check_review(ordered, review, saved)
@@ -534,7 +535,7 @@ def create(
     gpu: Optional[str] = typer.Option(None, "--gpu", help=vms_gpus.GPU_HELP),
     os_name: Optional[str] = typer.Option(None, "--os", help="The seed OS, e.g. ubuntu-26.04 (default: the size's)."),
     image: Optional[str] = typer.Option(None, "--image", help="Your own VM image id (vms vm image list) instead of the seed OS."),
-    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB, up to 512, with a GPU up to 1024 (default: the smallest; with GPUs 100)."),
+    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB: up to 512 (default: the smallest); with GPUs up to disk_gb in vms offers --kind gpu --json (default: 100)."),
     ssh_public_key: Optional[Path] = typer.Option(
         None, "--ssh-public-key", help="Root's SSH public key file (default: this computer's profile key, made at first use)."
     ),

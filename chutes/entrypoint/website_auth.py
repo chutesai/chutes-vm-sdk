@@ -71,6 +71,9 @@ CLIENT_CAPABILITIES = (
     "gpu-vms/v1",
     # The site's ``notice`` on a size with GPUs: shown before the order, and in the price an agent's user confirms.
     "rental-notice/v1",
+    # Every `vms vm connect` of a computer shares one connection to the VM, and a refused SSH key is
+    # explained (owner_vm_shared): the site tells an older program to update when it orders a VM.
+    "vm-connection/v1",
 )
 CAPABILITIES_HEADER = "X-Chutes-Client-Capabilities"
 _active = ContextVar("chutes_website_connection", default=None)

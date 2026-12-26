@@ -531,6 +531,7 @@ def test_every_cli_request_names_the_clients_owner_vm_protocol(monkeypatch):
         "runtime-events/v1",
         "gpu-vms/v1",
         "rental-notice/v1",
+        "vm-connection/v1",
     )
     assert auth.CAPABILITIES_HEADER == "X-Chutes-Client-Capabilities"
     paths = [
@@ -544,7 +545,8 @@ def test_every_cli_request_names_the_clients_owner_vm_protocol(monkeypatch):
         assert headers["X-Chutes-Client-Capabilities"] == (
             "owner-vm/v2, data-volumes/v1, gcp-firmware-floor/v1, gcp-tdx-provenance/v1, "
             "encrypted-images/v1, tdx-vm-endpoint/v1, owner-volume-keys/v1, key-vault-volumes/v1, "
-            "runtime-events/v1, gpu-vms/v1, rental-notice/v1, pool-receipt-log/v1"
+            "runtime-events/v1, gpu-vms/v1, rental-notice/v1, vm-connection/v1, "
+            "pool-receipt-log/v1"
         )
         assert headers["Content-Type"] == "application/json"
         assert headers["Authorization"] == "Bearer token"
@@ -556,7 +558,8 @@ def test_every_cli_request_names_the_clients_owner_vm_protocol(monkeypatch):
         "X-Chutes-Client-Capabilities": (
             "owner-vm/v2, data-volumes/v1, gcp-firmware-floor/v1, gcp-tdx-provenance/v1, "
             "encrypted-images/v1, tdx-vm-endpoint/v1, owner-volume-keys/v1, key-vault-volumes/v1, "
-            "runtime-events/v1, gpu-vms/v1, rental-notice/v1, pool-receipt-log/v1"
+            "runtime-events/v1, gpu-vms/v1, rental-notice/v1, vm-connection/v1, "
+            "pool-receipt-log/v1"
         ),
     }
 

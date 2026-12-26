@@ -575,6 +575,22 @@ def _owner_vm(vm_id) -> bool:
     return owner_vm_state.exists(vm_id)
 
 
+def _keys_elsewhere(vm_id, profile) -> None:
+    """Refuse (``state_missing``) an owner VM of this account whose keys another computer has, as the
+    website lists it. Any other VM, or no answer, is for the path that follows."""
+    from chutes import vms_api
+    from chutes.entrypoint import owner_vm_state
+
+    canonical = owner_vm_state.canonical_uuid(vm_id)
+    if canonical is None or resolve_profile(profile) != "vms":
+        return
+    try:
+        vms_api.request("vms", "GET", f"/vms/{canonical}")
+    except (ValueError, OSError, cli_contract.CliError):  # a requests error is an OSError
+        return
+    _owner_state(canonical, profile)
+
+
 def _owner_vm_dispatch(function):
     """``chutes vm connect`` of an owner-administered VM (this computer holds its owner state):
     unlock if locked, then WireGuard and SSH as root. Every other VM keeps the BYOVM path; the
@@ -604,13 +620,9 @@ def _owner_vm_dispatch(function):
                 identity=arguments.get("identity") if isinstance(arguments.get("identity"), (str, Path)) else None,
                 wg_quick=arguments.get("wg_quick") is True,
             )
-        with _owner_errors():
-            from chutes.entrypoint import website_auth
-
-            native = any(arguments.get(name) for name in ("manifest", "manifest_signature", "manifest_key", "intent", "trust_file"))
-            if not native and website_auth.resolve_profile(arguments.get("profile")) == "vms":
-                # Every VM there is its owner's: without its keys on this computer, say so.
-                _owner_state(arguments.get("vm_id"), arguments.get("profile"))
+        if not any(arguments.get(name) for name in ("manifest", "manifest_signature", "manifest_key", "intent", "trust_file")):
+            with _owner_errors():
+                _keys_elsewhere(arguments.get("vm_id"), arguments.get("profile"))
         if (arguments.get("command") or arguments.get("tunnel_only") is True
                 or arguments.get("accept_reinitialise") is True or volume_flags[0] is True
                 or any(volume_flags[1:]) or isinstance(backup_dir, (str, Path))

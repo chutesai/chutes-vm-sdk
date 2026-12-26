@@ -434,12 +434,26 @@ def test_a_vm_without_state_on_this_computer_is_named(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("command", [(), ("--", "uptime")])
 def test_connect_from_a_computer_without_the_vms_keys_says_so(monkeypatch, tmp_path, command):
-    """Not "sign in again": the site isn't even asked."""
+    """Not "sign in again". The website knows the VM as this account's; one that it doesn't know goes on as before."""
+    from chutes import vms_api
+
     monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
-    monkeypatch.setenv("CHUTES_VMS_API_KEY", "")
+    known, asked = {VM_ID}, []
+
+    def request(profile, method, path, **more):
+        asked.append((profile, method, path))
+        if path.removeprefix("/vms/") not in known:
+            raise vms_api.ApiError("vm_not_found", "No such VM.", exit_code=5, http_status=404)
+        return {"vm": {"vm_id": VM_ID}}
+
+    monkeypatch.setattr(vms_api, "request", request)
     outcome = run("vm", "connect", VM_ID, "--profile", "vms", *command)
-    assert outcome.exit_code == 5 and "This computer doesn't have that VM's keys." in " ".join(outcome.output.split())
-    assert "vms vm key-restore" in " ".join(outcome.output.split())
+    text = " ".join(outcome.output.split())
+    assert outcome.exit_code == 5 and "This computer doesn't have that VM's keys." in text and "vms vm key-restore" in text
+    assert asked == [("vms", "GET", f"/vms/{VM_ID}")]
+    known.clear()
+    outcome = run("vm", "connect", VM_ID, "--profile", "vms", *command)
+    assert outcome.exit_code != 0 and "doesn't have that VM's keys" not in " ".join(outcome.output.split())
 
 
 def test_the_websites_connection_answer_is_validated(make_site):

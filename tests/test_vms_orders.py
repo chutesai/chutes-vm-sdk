@@ -53,7 +53,7 @@ def shop(site, saved, monkeypatch, tmp_path):  # noqa: F811
         found = {**result(trust, existed), "policy_sha256": POLICY}
         return {**found, **({"gpu": review["gpu"]} if review and review.get("gpu") else {})}
 
-    monkeypatch.setattr(owner_trust, "ensure_saved", lambda profile, review_id, approve=False: save(profile, review_id))
+    monkeypatch.setattr(owner_trust, "ensure_saved", lambda profile, review_id, approve=False, ordered_here=False: save(profile, review_id))
     monkeypatch.setattr(owner_trust, "saved_result", saved_result)
     monkeypatch.setattr(owner_vm_state, "load", lambda vm_id: {"vm_id": vm_id})
     monkeypatch.setattr(owner_vm_state, "backup_current", lambda state: True)

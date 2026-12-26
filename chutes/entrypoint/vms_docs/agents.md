@@ -370,8 +370,8 @@ did not before:
   none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
 - On another computer, copy the trust file there first (`~/.chutes/trust/JOB_ID.json`); without it the commands
   exit with `trust_file_required`. A container keeps the first SSH key it is given: if you connected before, copy
-  `~/.chutes/profiles/vms.ssh-ed25519` and its `.pub` file too, and name the copy with `--identity`. With Easy
-  connect, `--via gateway --identity KEY` with the SSH key you gave the container needs no trust file.
+  `~/.chutes/profiles/vms.ssh-ed25519` too (mode 0600), and name the copy with `--identity`. With Easy connect,
+  `--via gateway --identity KEY` with the SSH key you gave the container needs no trust file.
 - A container with a public image on a GPU machine has no trust file. The client verifies its machine against the
   reference Chutes signs and publishes for the machine's image, with fresh evidence from the
   processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command. The

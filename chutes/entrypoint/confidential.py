@@ -313,10 +313,24 @@ def _render_verification(result, host: str, port: int) -> None:
         console.print(f"pinned TLS pubkey sha256: {result.pinned_cert_pubkey_sha256}")
 
 
+def _public_half(private: Path) -> Optional[str]:
+    """The public key line of an SSH private key; None for one with a passphrase and for any other file."""
+    from cryptography.exceptions import UnsupportedAlgorithm
+    from cryptography.hazmat.primitives import serialization
+
+    try:
+        with open(private, "rb") as stream:
+            key = serialization.load_ssh_private_key(stream.read(16385), password=None)
+        return key.public_key().public_bytes(serialization.Encoding.OpenSSH, serialization.PublicFormat.OpenSSH).decode("ascii")
+    except (OSError, ValueError, TypeError, UnsupportedAlgorithm):
+        return None
+
+
 def _read_user_pubkey(identity: Optional[str]) -> tuple[str, Optional[str]]:
     """Return (ssh_public_key_line, identity_private_key_path).
 
-    The user's own key: an explicit --identity (its .pub), else the first default key found. This
+    The user's own key: an explicit --identity (its .pub, else worked out from the private key, as for a
+    copy of the profile's key, which has none), else the first default key found. This
     never generates a keypair; with a website profile and no --identity, the commands use the
     profile's key instead (``website_auth.profile_ssh_identity``, created once).
     """
@@ -330,6 +344,9 @@ def _read_user_pubkey(identity: Optional[str]) -> tuple[str, Optional[str]]:
             pub = Path(str(ident) + ".pub")
             priv = ident
         if not pub.exists():
+            public = _public_half(priv) if ident is priv else None
+            if public is not None:
+                return public, str(priv)
             err_console.print(f"[red]public key not found:[/red] {pub}")
             raise _refused()
         return pub.read_text().strip(), (str(priv) if priv.exists() else None)

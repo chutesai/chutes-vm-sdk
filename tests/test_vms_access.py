@@ -394,6 +394,32 @@ def test_every_other_container_needs_its_trust_file(world):
         assert words in _error(outcome)["hint"]
 
 
+def test_a_copy_of_the_profiles_key_is_enough_on_another_computer(monkeypatch, tmp_path):
+    """The profile's key has no .pub file, so ``--identity COPY`` works its public half out."""
+    from chutes.entrypoint import confidential, website_auth
+    from cryptography.hazmat.primitives import serialization
+
+    (tmp_path / "profiles").mkdir(mode=0o700)
+    monkeypatch.setenv("CHUTES_PROFILE_DIR", str(tmp_path / "profiles"))
+    public, path = website_auth.profile_ssh_identity("vms")
+    copy = tmp_path / "copy"
+    copy.write_bytes(open(path, "rb").read())
+    assert not os.path.exists(f"{path}.pub") and confidential._read_user_pubkey(str(copy)) == (public, str(copy))
+    for named in (tmp_path / "copy.pub", tmp_path / "none", tmp_path):
+        with pytest.raises(cli_contract.CliExit):
+            confidential._read_user_pubkey(str(named))
+
+    def locked(data, password):
+        raise TypeError("Password was not given but private key is encrypted")
+
+    # A key with a passphrase needs its .pub beside it, and one that is there counts.
+    monkeypatch.setattr(serialization, "load_ssh_private_key", locked)
+    with pytest.raises(cli_contract.CliExit):
+        confidential._read_user_pubkey(str(copy))
+    (tmp_path / "copy.pub").write_text("ssh-ed25519 AAAA beside\n")
+    assert confidential._read_user_pubkey(str(copy))[0] == "ssh-ed25519 AAAA beside"
+
+
 def test_a_session_of_a_trust_file_is_not_one_of_the_published_reference(world):
     assert _invoke("exec", CONTAINER, "--", "true").exit_code == 0
     world.extra = GPU

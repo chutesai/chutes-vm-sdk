@@ -986,8 +986,8 @@ def trust_file_elsewhere(resource: dict) -> cli_contract.CliError:
         f"No trust file for job {job} on this computer: it was saved where the container was made.",
         exit_code=cli_contract.EXIT_USAGE,
         hint=f"Copy ~/.chutes/trust/{job}.json from that computer into {here}. If you connected from there before, the container "
-        "takes only that computer's SSH key: copy ~/.chutes/profiles/vms.ssh-ed25519 and its .pub file too, and name the copy "
-        "with --identity. With Easy connect the SSH key you gave the container is enough, without a trust file: vms ssh "
+        "takes only that computer's SSH key: copy ~/.chutes/profiles/vms.ssh-ed25519 too (mode 0600), and name the copy with "
+        "--identity. With Easy connect the SSH key you gave the container is enough, without a trust file: vms ssh "
         f"{resource.get('id')} --via gateway --identity KEY.",
     )
 

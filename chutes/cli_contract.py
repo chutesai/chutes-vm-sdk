@@ -356,7 +356,7 @@ def _terminal_hint(session: _Session, code: int) -> Optional[str]:
     error = session.error
     if error is None or not error.hint or code == EXIT_OK or error.exit_code != code:
         return None
-    return None if re.split(r"[,.;:]", error.hint)[0] in error.message else error.hint
+    return None if re.split(r"[,.;:]", error.hint)[0].lower() in error.message.lower() else error.hint
 
 
 def _finish(session: _Session, code: int) -> None:

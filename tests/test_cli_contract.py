@@ -191,7 +191,7 @@ def test_not_signed_in_is_exit_3_with_a_hint(monkeypatch, tmp_path):
     ("It failed.", "Do this.", None, "It failed.\nDo this.\n"),
     ("It failed.", None, None, "It failed.\n"),
     # Said once.
-    ("Not signed in: run vms auth login.", "run vms auth login, or set a key.", None, "Not signed in: run vms auth login.\n"),
+    ("Not signed in: run vms auth login.", cli_contract._HINTS[cli_contract.EXIT_AUTH], None, "Not signed in: run vms auth login.\n"),
     # As the error stands when the command ends.
     ("It failed.", "Run it again.", "It is there: look at it.", "It failed.\nIt is there: look at it.\n"),
 ])

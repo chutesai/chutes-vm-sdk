@@ -384,8 +384,9 @@ def after_order(order, *, costs: Optional[str] = None):
         found = details["resource"] = details.get("resource") or {"kind": kind, "id": identifier}
         details.setdefault("idempotency_key", order.key)
         error.details = details
-        if error.exit_code == cli_contract.EXIT_PLATFORM:
-            # Not the order failed but a look at it, so the same command isn't the way to go on.
+        if error.exit_code in (cli_contract.EXIT_PLATFORM, cli_contract.EXIT_RATE_LIMITED, cli_contract.EXIT_FUNDS):
+            # Not the order failed but what came after it. Their own hints say to run the command again, and that
+            # would order another one.
             error.retryable, error.hint = False, f"It still exists: {by_hand(kind, identifier)}."
         ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopped", "failed", "deleted")
         # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.

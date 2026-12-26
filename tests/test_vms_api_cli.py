@@ -375,18 +375,23 @@ def test_root_and_internet_access_are_the_places_own_unless_they_are_named(
     assert words in outcome.stderr and outcome.stderr.index(words) < outcome.stderr.index("Container ")
 
 
-def test_a_check_that_loses_the_site_advises_no_second_order(api, monkeypatch, tmp_path):
+@pytest.mark.parametrize("failure, exit_code", [
+    ("lost", 12), (cli_contract.CliError("rate_limited", "Too many requests.", exit_code=11, http_status=429, retryable=True, hint=cli_contract._HINTS[11]), 11),
+    (cli_contract.CliError("insufficient_balance", "Your balance is too low.", exit_code=7, http_status=402, hint=cli_contract._HINTS[7]), 7),
+])
+def test_a_check_that_fails_advises_no_second_order(api, monkeypatch, tmp_path, failure, exit_code):
     """The container runs by then: the same command again would order another one."""
     import requests
 
+    failure = requests.ConnectionError("The website could not be reached.") if failure == "lost" else failure
     Saved(monkeypatch, tmp_path)
     clock = iter(range(0, 10**6, 200))
     monkeypatch.setattr(vms_containers, "_sleep", lambda seconds: None)
     monkeypatch.setattr(vms_containers, "_monotonic", lambda: next(clock))
-    monkeypatch.setattr(vms_verify, "verify_job", lambda **given: cli_contract.fail(requests.ConnectionError("The website could not be reached.")))
+    monkeypatch.setattr(vms_verify, "verify_job", lambda **given: cli_contract.fail(failure))
     outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms")
     (made,) = api.containers
-    assert outcome.exit_code == 12 and "safe to retry" not in outcome.stderr
+    assert outcome.exit_code == exit_code and "the command again" not in outcome.stderr
     assert outcome.stderr.splitlines()[-1].startswith("It still exists: ") and f"vms wait {made}" in outcome.stderr.splitlines()[-1]
 
 

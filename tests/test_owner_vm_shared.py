@@ -450,6 +450,18 @@ def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeyp
     assert client.events[-1] == "exit"
 
 
+def test_an_interface_that_cannot_be_looked_for_refuses_nobody(vm, tmp_path, monkeypatch):
+    closed = tmp_path / "wireguard"
+    closed.mkdir()
+    (closed / "chutesovm0.name").write_text("")
+    closed.chmod(0)
+    monkeypatch.setattr(ovm, "INTERFACE_PLACES", (tmp_path / "no such interface", closed / "chutesovm0.name"))
+    try:
+        ovm.refuse_beside_interface(vm)
+    finally:
+        closed.chmod(0o700)
+
+
 def test_a_connection_whose_log_is_gone_is_left_alone(vm, ssh, tmp_path, monkeypatch):
     """/tmp was cleaned while a command runs: nothing says that its ssh has not signed in."""
     at = shared.files(vm)

@@ -3334,9 +3334,10 @@ INTERFACE_PLACES = Path("/sys/class/net", WG_IFACE), Path("/var/run/wireguard", 
 
 
 def interface_up(state) -> bool:
-    """Whether the tunnel interface of ``--wg-quick`` is up with this VM's key; it stays after its command."""
-    there = INTERFACE_PLACES[0].exists()
-    if not there and INTERFACE_PLACES[1].exists():
+    """Whether the tunnel interface of ``--wg-quick`` is up with this VM's key; it stays after its command. False when
+    that can't be seen, as in a folder closed to this user (``os.path.exists``, not ``Path``'s, which raises there)."""
+    there = os.path.exists(INTERFACE_PLACES[0])
+    if not there and os.path.exists(INTERFACE_PLACES[1]):
         there = any(program_of(text) == "wireguard-go" for _, text in commands())
     return there and _config_private_key(wireguard_config_path()) == state["keys"]["wireguard_private_key"]
 
@@ -3471,8 +3472,8 @@ CONNECTION_OPEN = (
 )
 CONNECTION_ELSEWHERE = (
     "another computer that shares this home folder has a connection to this VM ({who}). Both use the same key, and a second "
-    "connection would end what runs in the first, so nothing was done. Connect from there, or close it there first; it "
-    "can't be ended from here"
+    "connection would end what runs in the first, so nothing was done. Connect from there, or close its shells there: the "
+    "connection ends 10 minutes after the last one. It can't be ended from here"
 )
 INTERFACE_UP = (
     "this computer's tunnel interface {interface} to this VM is up: vms vm connect --wg-quick made it, and it stays after its "

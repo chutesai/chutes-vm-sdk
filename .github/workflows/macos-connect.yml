@@ -1,5 +1,5 @@
 # `vms vm connect` with the runner's own OpenSSH, on macOS (arm64) and Linux: checks/real_ssh.py, signed in as the
-# runner's user and as root, and the tests of the shared connection. actions/checkout and actions/setup-python are pinned by
+# runner's user and as root, and the tests of the shared connection and of its tunnel's keeper. actions/checkout and actions/setup-python are pinned by
 # commit: 11bd7190... is the tag v4.2.2, a26af69b... is the tag v5.6.0
 # (git ls-remote https://github.com/actions/setup-python refs/tags/v5.6.0).
 name: macos-connect
@@ -30,6 +30,6 @@ jobs:
       - name: Real ssh, signed in as root
         if: ${{ !cancelled() }}
         run: .venv/bin/python checks/real_ssh.py --sudo
-      - name: The tests of the shared connection
+      - name: The tests of the shared connection and the keeper
         if: ${{ !cancelled() }}
-        run: env -u GITHUB_ACTIONS -u FORCE_COLOR PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_owner_vm_shared.py
+        run: env -u GITHUB_ACTIONS -u FORCE_COLOR PYTHONPATH=. .venv/bin/python -m pytest -p no:cacheprovider -q tests/test_owner_vm_shared.py tests/test_owner_vm_ssh_once.py

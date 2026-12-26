@@ -198,16 +198,19 @@ exec {shlex.quote(self.ssh)} -F {shlex.quote(str(self.base / "ssh_config"))} "$@
 """)
         wrapper.chmod(0o755)
         self.log = self.base / "sshd.log"
+        # Newer versions refuse a computer for a while after refused keys; only a_lockout wants that.
+        self.quiet = ["PerSourcePenalties no"] if self.takes("PerSourcePenalties no") else []
 
     # sshd
 
-    def server(self, *options: str) -> None:
+    def server(self, *options: str, penalties: str = "") -> None:
         """Start the sshd, instead of the one before."""
         self.no_server()
         config = [
             f"Port {self.port}", "ListenAddress 127.0.0.1", f"HostKey {self.base}/host", f"PidFile {self.base}/sshd.pid",
             f"AuthorizedKeysFile {self.base}/authorized", "UsePAM no", "PasswordAuthentication no", "KbdInteractiveAuthentication no",
             "StrictModes no", "PermitRootLogin prohibit-password", "MaxStartups 100", "LogLevel VERBOSE", *options,
+            *([penalties] if penalties else self.quiet),
         ]
         (self.base / "sshd_config").write_text("\n".join(config) + "\n")
         self.log.write_text("")
@@ -566,7 +569,7 @@ def no_half_open_logins(check):
     for _ in range(3):
         check.clean_softly()
         check.connect("true")
-    time.sleep(6)
+    time.sleep(10)  # newer versions add up to four seconds to the time a login has
     said = check.log.read_text()
     counted = len(re.findall(r"Timeout before authentication|exceeded LoginGraceTime", said))
     logins = said.count("Accepted publickey")
@@ -577,16 +580,20 @@ def no_half_open_logins(check):
 @case
 def a_lockout(check):
     """The sshd refuses this computer for a while: the command says so at once, and does not try on."""
-    penalties = "PerSourcePenalties grace-exceeded:40s min:1s"
+    penalties = "PerSourcePenalties noauth:40s authfail:40s grace-exceeded:40s min:5s max:60s"
     if not check.takes(penalties):
         return None, "this sshd has no PerSourcePenalties"
-    check.server("LoginGraceTime 2", penalties)
-    with socket.create_connection(("127.0.0.1", check.port)):  # a login that nobody finishes
-        time.sleep(4)
+    check.server(penalties=penalties)
+    for _ in range(2):  # connections without a login
+        with contextlib.suppress(OSError), socket.create_connection(("127.0.0.1", check.port), 5) as line:
+            line.recv(4)
+        time.sleep(0.5)
+    if not until(lambda: "penalty" in check.log.read_text(), 10):
+        return False, "the sshd did not lock this computer out"
     refused = check.connect("echo x", limit=60)
     check.server()
     after = check.connect("echo in")
-    return refused[0] != 0 and "refuses" in refused[2] and refused[3] < 15 and after[:2] == (0, "in\n"), (
+    return refused[0] != 0 and "ssh_locked_out" in refused[2] and refused[3] < 15 and after[:2] == (0, "in\n"), (
         f"exit {refused[0]} in {refused[3]:.1f} s: {refused[2].strip()[-300:]!r}; afterwards: {after[0]}")
 
 

@@ -131,6 +131,8 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, b
 def container_offers(catalog) -> tuple:
     """``(items, notes)``: the sizes of ``gpu_rental``, also those that aren't free now (their
     ``availability`` says until about when)."""
+    from chutes.entrypoint import vms_account
+
     block = _dict(_dict(catalog).get("gpu_rental"))
     identifier = str(block.get("id") or "").removeprefix("gpu_")
     limits = _dict(block.get("limits"))
@@ -150,6 +152,7 @@ def container_offers(catalog) -> tuple:
             memory_mib=memory * 1024 if memory is not None else None,
             cache_gib=_whole(machine.get("cache_gib")),
             account_gpus=_whole(limits.get("account_gpus")),
+            defaults=vms_account.defaults(block),
             images={
                 "ready_made": {"name": _text(ready.get("alias")) or READY_IMAGE, "id": ready.get("id"), "title": ready.get("title")} if ready else None,
                 "os": [name for name in block.get("os_templates") or () if isinstance(name, str)],
@@ -420,16 +423,16 @@ def _at(value) -> Optional[float]:
 
 
 def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float, *, vm: bool = False,
-          notice: Optional[str] = None) -> dict:
-    """What an order would cost and when it would end if it were sent now, with the site's ``notice``:
-    ``quote`` for the agent and ``text`` for the user."""
+          notice: Optional[str] = None, access: Optional[dict] = None, access_text: str = "") -> dict:
+    """What an order would cost and when it would end if it were sent now, with the site's ``notice`` and a
+    container's root and internet ``access``: ``quote`` for the agent and ``text`` for the user."""
     ends = _iso(math.ceil((time.time() + start_seconds + seconds) / 300) * 300)
     return {
         "text": f"{what}: {cost_line(hourly, seconds, vm=vm)} It would end about {ends}. "
-                + (f"{notice_line(notice)} " if notice else "") + "This call ordered nothing and reserves nothing.",
+                + (f"{access_text} " if access_text else "") + (f"{notice_line(notice)} " if notice else "") + "This call ordered nothing and reserves nothing.",
         "quote": {
             "what": what, "seconds": seconds, "hourly_usd": hourly, "at_most_usd": at_most(hourly, seconds), "ends_at": ends,
-            "notice": notice,
+            "notice": notice, **(access or {}),
         },
     }
 
@@ -464,7 +467,7 @@ def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
 
 class Quotes:
     """The prices one MCP server has told its agent. Each counts for one order, of the same size and length
-    at the same price and with the same notice, and for an hour; the same call with its idempotency key goes
+    with the same access at the same price and with the same notice, and for an hour; the same call with its idempotency key goes
     out again while both are still the same."""
 
     TOLD_SECONDS, SENT_SECONDS = HOUR, 23 * HOUR
@@ -475,7 +478,7 @@ class Quotes:
     @staticmethod
     def _same(told: Optional[dict], quote: dict) -> bool:
         return told is not None and all(
-            told["quote"].get(name) == quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now", "notice")
+            told["quote"].get(name) == quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now", "notice", "root", "egress")
         )
 
     def agreed(self, order: tuple, quote: dict, confirm: bool, key: Optional[str]) -> Optional[dict]:

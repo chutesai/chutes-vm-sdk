@@ -576,6 +576,26 @@ def test_the_sites_notice_comes_before_an_order(site, saved, monkeypatch):
     assert vms_gpus.notice({"notice": "New."}, {"notice": NOTICE}) == "New." and vms_gpus.notice({"notice": ""}, None, {"notice": 5}) is None
 
 
+def test_an_agents_user_confirms_root_and_internet_access_with_the_price(site, saved, monkeypatch):
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count, site.offers["gpu_rental"]["defaults"] = 1, {"root": True, "egress": True}
+    one, yes = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}, {"confirm": True}
+    answers = [document for _failed, document in calls(
+        ("container_create", one),
+        ("container_create", {**one, "egress": False, **yes}),       # not what was told
+        ("container_create", {**one, "egress": False}), ("container_create", {**one, "egress": False, **yes}),
+    )]
+    assert [answer.get("error", {}).get("code") for answer in answers] == [*["confirmation_required"] * 3, None]
+    first, last = answers[0]["error"], answers[2]["error"]
+    assert ("Root in the container: on (root: false turns it off). Internet access: on (egress: false turns it off). "
+            "Neither can be changed later.") in first["message"]
+    assert (first["details"]["quote"]["root"], first["details"]["quote"]["egress"]) == (True, True)
+    assert "Internet access: off. Neither" in last["message"] and last["details"]["quote"]["egress"] is False
+    (body,) = site.bodies(REVIEWS)
+    assert body["container_root"] is True and body["allow_external_egress"] is False
+    assert (answers[3]["container_root"], answers[3]["egress"]) == (True, False)
+
+
 def test_an_agents_user_confirms_the_notice_with_the_price(site, saved, monkeypatch):
     monkeypatch.setattr(cli_contract, "interactive", lambda: False)
     saved.count, block = 1, site.offers["gpu_rental"]

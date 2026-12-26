@@ -187,6 +187,18 @@ def test_not_signed_in_is_exit_3_with_a_hint(monkeypatch, tmp_path):
     assert "vms auth login" in error["message"] and error["hint"]
 
 
+def test_a_terminal_shows_the_hint_too(monkeypatch, capsys):
+    for hint, shown in (("Do this.", "It failed.\nDo this.\n"), (None, "It failed.\n"), ("It failed.", "It failed.\n")):
+        with pytest.raises(cli_contract.CliExit):
+            cli_contract.fail(cli_contract.CliError("refused", "It failed.", hint=hint))
+        assert capsys.readouterr().err == shown
+    # With --json the error object has it.
+    monkeypatch.setattr(cli_contract, "json_mode", lambda: True)
+    with pytest.raises(cli_contract.CliExit):
+        cli_contract.fail(cli_contract.CliError("refused", "It failed.", hint="Do this."))
+    assert capsys.readouterr().err == "It failed.\n"
+
+
 def test_a_conflict_is_exit_6(website):
     website.answers.append((409, "volume_in_use", None))
     outcome = _run("volume", "get", VOLUME_ID, "--profile", "vms", "--json")

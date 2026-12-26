@@ -102,6 +102,14 @@ def _sort(items) -> list:
     return sorted(items, key=lambda item: (item["hourly_usd"] is None, item["hourly_usd"] or 0.0, item["id"] or ""))
 
 
+def defaults(block) -> dict:
+    """What a container starts with at a place when its owner names neither: ``{"root", "egress"}``, as the
+    site says it in the place's ``block``. Where it says nothing: internet access, and no root."""
+    said = block.get("defaults") if isinstance(block, dict) else None
+    said = said if isinstance(said, dict) else {}
+    return {"root": said.get("root") is True, "egress": said.get("egress") is not False}
+
+
 def container_offers(catalog, cloud, pricing) -> tuple:
     """``(items, notes)``: where a container without GPUs can run now, cheapest first: each
     bare-metal pool TEE (and each Intel TDX location) at its smallest size, and each Traditional
@@ -143,6 +151,7 @@ def container_offers(catalog, cloud, pricing) -> tuple:
                     "custom": BARE_METAL_CUSTOM,
                     "policy_sha256": None,
                     "pending_timeout_seconds": pool.get("pending_timeout_seconds"),
+                    "defaults": defaults(pool),
                 }
             )
     elif isinstance(catalog, dict) and catalog.get("reason"):
@@ -170,6 +179,7 @@ def container_offers(catalog, cloud, pricing) -> tuple:
                     "custom": None,
                     "policy_sha256": offer.get("policy_sha256"),
                     "image_version": offer.get("image_version"),
+                    "defaults": defaults(cloud),
                 }
             )
     elif isinstance(cloud, dict) and cloud.get("reason"):

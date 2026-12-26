@@ -719,6 +719,9 @@ def fail(exc, *, printed: bool = False, exit_code: Optional[int] = None,
         error.code = code
     if not printed:
         typer.echo(error.message, err=True)
+        # With --json the error object has it.
+        if error.hint and not json_mode() and error.hint not in error.message:
+            typer.echo(error.hint, err=True)
     session = _session.get()
     if session is not None:
         session.error = error

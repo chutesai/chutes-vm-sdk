@@ -947,6 +947,25 @@ def configuration(source: dict, place: dict, *, name, vcpus, memory_gib, disk, c
     return body
 
 
+def access(says: dict, endpoint: Optional[dict], root: Optional[bool], egress: Optional[bool]) -> dict:
+    """Root inside a new container and its internet access: what its owner names, else ``says``, the place's own
+    (``vms_account.defaults``). An isolated endpoint starts with neither."""
+    if (endpoint or {}).get("mode") == "isolated":
+        says = {"root": False, "egress": False}
+    return {"root": says["root"] if root is None else root, "egress": says["egress"] if egress is None else egress}
+
+
+def access_line(has: dict, root: Optional[bool], egress: Optional[bool], endpoint: Optional[dict] = None) -> str:
+    """:func:`access` in a sentence each, and how to change what the owner didn't name."""
+    if (endpoint or {}).get("mode") == "isolated" and not has["root"] and not has["egress"]:
+        return "An isolated endpoint has no root in the container and no internet access."
+    parts = []
+    for name, title, named in (("root", "Root in the container", root), ("egress", "Internet access", egress)):
+        turn = f"{name}: {str(not has[name]).lower()}" if vms_gpus.over_mcp() else f"--{'no-' if has[name] else ''}{name}"
+        parts.append(f"{title}: {'on' if has[name] else 'off'}" + (f" ({turn} turns it {'off' if has[name] else 'on'})." if named is None else "."))
+    return " ".join([*parts, "Neither can be changed later."])
+
+
 def deployment_ids(owner: str, review_id: str, where: str) -> tuple:
     """``(deployment id, job id)`` of a launch keyed by its review id: a bare-metal job is its own
     deployment; a Traditional Cloud deployment is ``uuid5(review, "gcp-deploy:" + owner)``."""
@@ -1248,8 +1267,8 @@ def _order_container(
     disk=None,
     command=None,
     ports=(),
-    egress=False,
-    root=False,
+    egress=None,
+    root=None,
     volume=None,
     endpoint=None,
     policy=None,
@@ -1284,9 +1303,10 @@ def _order_container(
         vms_gpus.check_seconds(ttl, size)
         disk = vms_gpus.choose_disk(disk, size, "--disk", repeat=repeat)
         vms_gpus.require_verifier()
+        has = access(size["defaults"], endpoint, root, egress)
         vms_gpus.ask(profile, "container_create", wanted, ttl, lambda: vms_gpus.quote(
             f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0,
-            notice=size["notice"],
+            notice=size["notice"], access=has, access_text=access_line(has, root, egress, endpoint),
         ))
         wait_seconds = vms_gpus.wait_seconds(size)
     deadline = began + (timeout or wait_seconds)
@@ -1301,6 +1321,9 @@ def _order_container(
         catalog, cloud, pricing, where=where, tee=tee, region=region, offer_id=offer_id,
         policy=policy, volume=volume_choice is not None,
     )
+    if size is None:
+        # The place's own: the cheapest one is chosen only now.
+        has = access(vms_account.defaults(cloud if place["where"] == "cloud" else catalog.get("pool")), endpoint, root, egress)
     template = os_template(catalog, source_text)
     ready = gpu_source(catalog, size, source_text) if size is not None else None
     if ready is not None:
@@ -1327,8 +1350,8 @@ def _order_container(
     body = configuration(
         source, place,
         name=name or default_name(template["id"] if template else source_text),
-        vcpus=vcpus, memory_gib=memory_gib, disk=disk, command=command, ports=ports, egress=egress,
-        root=root, volume=volume_choice, endpoint=endpoint,
+        vcpus=vcpus, memory_gib=memory_gib, disk=disk, command=command, ports=ports, egress=has["egress"],
+        root=has["root"], volume=volume_choice, endpoint=endpoint,
     )
     if easy is not None:
         # Easy connect, as the site's Deploy page asks for it: the saved key's id; the review sets
@@ -1367,6 +1390,7 @@ def _order_container(
         f", about ${hourly:.3f}/hr" if isinstance(hourly, float) else ""
     )
     _echo(f"Reviewed {review_id}: {reviewed.get('name') or body['name']} on {machine}{price}")
+    _echo(access_line(has, root, egress, endpoint))
     if size is not None:
         if size["notice"]:
             _echo(vms_gpus.notice_line(size["notice"]))
@@ -1427,6 +1451,8 @@ def _order_container(
         "ttl_seconds": (options or {}).get("ttl_seconds"),
         "labels": (options or {}).get("labels") or {},
         "warnings": review.get("warnings") or [],
+        "container_root": has["root"],
+        "egress": has["egress"],
         "phase": "starting",
         "waiting": None,
         "verified": False,
@@ -1552,8 +1578,14 @@ def create(
     ),
     command: Optional[str] = typer.Option(None, "--command", help="Your image's command (split like a shell)."),
     port: Optional[List[int]] = typer.Option(None, "--port", help="An application port to open (repeat)."),
-    egress: bool = typer.Option(False, "--egress", help="Allow outbound internet access."),
-    root: bool = typer.Option(False, "--root", help="Root inside the container (default: locked down)."),
+    egress: Optional[bool] = typer.Option(
+        None, "--egress/--no-egress", show_default=False,
+        help="Outbound internet access: on unless --no-egress, off for an isolated endpoint. It can't be changed later.",
+    ),
+    root: Optional[bool] = typer.Option(
+        None, "--root/--no-root", show_default=False,
+        help="Root inside the container (default: as the site says for the place; printed before the order). It can't be changed later.",
+    ),
     volume: Optional[str] = typer.Option(None, "--volume", help="Traditional Cloud: VOLUME_ID[:PATH] (default path /data)."),
     volume_phrase_file: Optional[str] = typer.Option(
         None, "--volume-phrase-file",
@@ -1614,7 +1646,7 @@ def create(
     if result.get("easy_connect"):
         typer.echo(
             f"Easy connect: vms exec {result['id']} --via gateway -- COMMAND, or ssh "
-            f"{_inert(result['easy_connect'].get('ssh_user') or ('root' if root else 'chutes'))}@{result['easy_connect']['host']} "
+            f"{_inert(result['easy_connect'].get('ssh_user') or ('root' if result.get('container_root') else 'chutes'))}@{result['easy_connect']['host']} "
             "(vms docs containers: the ssh config stanza)"
         )
     cli_contract.result(**result)

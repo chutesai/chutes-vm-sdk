@@ -717,7 +717,7 @@ def exec_command(
                 code = EXIT_TIMED_OUT
                 _echo(
                     f"vms exec: the command ran for {seconds}s: ssh was stopped (exit {EXIT_TIMED_OUT}); "
-                    "it may still run in the container."
+                    "it may still run in the container" + (", and the connection to it stays open until it ends." if target is not None else ".")
                 )
             elif code == 255 and (target is None or _tunnel_lost(target)):
                 if target is not None:

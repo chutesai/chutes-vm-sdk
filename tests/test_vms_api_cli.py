@@ -326,7 +326,7 @@ def test_run_reviews_saves_trust_launches_waits_and_verifies_on_bare_metal(api, 
     assert result["trust_file"].endswith(f"{job_id}.json") and result["idempotency_key"]
     (body,) = api.bodies("/api/v1/containers/reviews")
     assert body == {"kind": "container", "container_mode": "standalone", "name": "ubuntu-24-04", "scratch_gb": 10,
-                    "allow_external_egress": False, "os_template_id": "ubuntu-24-04", "provider": "automatic",
+                    "allow_external_egress": True, "os_template_id": "ubuntu-24-04", "provider": "automatic",
                     "tee_type": "sev-snp", "vcpus": 2, "memory_mib": 2048}
     (launch,) = api.headers("/api/v1/containers/reviews/{review_id}/launch")
     assert launch["Idempotency-Key"] == review_id
@@ -335,6 +335,72 @@ def test_run_reviews_saves_trust_launches_waits_and_verifies_on_bare_metal(api, 
     calls = api.calls()
     assert calls.index(("POST", "/api/v1/containers/reviews")) < calls.index(
         ("POST", "/api/v1/containers/reviews/{review_id}/launch"))
+
+
+ON, OFF = {"root": True, "egress": True}, {"root": False, "egress": False}
+
+
+@pytest.mark.parametrize("arguments, pool, cloud, root, egress, words", [
+    # As the site says for the place that is chosen, here the cheapest: its own machines.
+    ([], ON, {"root": True, "egress": False}, True, True,
+     "Root in the container: on (--no-root turns it off). Internet access: on (--no-egress turns it off). Neither can be changed later."),
+    (["--where", "cloud"], ON, {"root": True, "egress": False}, True, False,
+     "Root in the container: on (--no-root turns it off). Internet access: off (--egress turns it on). Neither can be changed later."),
+    # The cheapest is Traditional Cloud's when the site offers no machine of its own.
+    ([], None, {"root": True, "egress": False}, True, False, "Internet access: off (--egress turns it on)."),
+    # What is named holds, and needs no advice.
+    (["--no-root", "--no-egress"], ON, ON, False, False, "Root in the container: off. Internet access: off. Neither"),
+    (["--egress"], OFF, OFF, False, True, "Root in the container: off (--root turns it on). Internet access: on. Neither"),
+    # A site that says nothing: internet access, and no root.
+    ([], "nothing", "nothing", False, True, "Root in the container: off (--root turns it on). Internet access: on (--no-egress turns it off)."),
+    (["--where", "cloud"], "nothing", "nothing", False, True, "Internet access: on (--no-egress turns it off)."),
+])
+def test_root_and_internet_access_are_the_places_own_unless_they_are_named(
+    api, monkeypatch, tmp_path, arguments, pool, cloud, root, egress, words
+):
+    Saved(monkeypatch, tmp_path, policy=POLICY)
+    if pool is None:
+        api.offers.update(available=False, reason="Closed.")
+    elif pool != "nothing":
+        api.offers["pool"]["defaults"] = pool
+    if cloud != "nothing":
+        api.cloud["defaults"] = cloud
+    outcome = run("container", "create", "ubuntu-24.04", *arguments, "--profile", "vms", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    (body,) = api.bodies("/api/v1/containers/reviews")
+    assert (body.get("container_root", False), body["allow_external_egress"]) == (root, egress)
+    result = document(outcome)
+    assert (result["container_root"], result["egress"]) == (root, egress)
+    # Said before the order, also with --json.
+    assert words in outcome.stderr and outcome.stderr.index(words) < outcome.stderr.index("Container ")
+
+
+def test_offers_say_what_a_container_starts_with(api):
+    def said():
+        return {item["where"]: item["defaults"] for item in document(run("offers", "--profile", "vms", "--json"))["items"]}
+
+    nothing = {"root": False, "egress": True}
+    assert said() == {"bare-metal": nothing, "cloud": nothing}
+    api.offers["pool"]["defaults"], api.cloud["defaults"] = ON, {"root": True, "egress": False}
+    assert said() == {"bare-metal": ON, "cloud": {"root": True, "egress": False}}
+
+
+@pytest.mark.parametrize("arguments, root, egress, words", [
+    ([], False, False, "An isolated endpoint has no root in the container and no internet access."),
+    # Asked for by name, it is the site's to refuse.
+    (["--egress"], False, True, "Internet access: on."),
+])
+def test_an_isolated_endpoint_starts_with_neither(api, monkeypatch, tmp_path, arguments, root, egress, words):
+    Saved(monkeypatch, tmp_path)
+    api.offers["pool"]["defaults"] = ON
+    endpoint = ["--endpoint-port", "8080", "--route", "/v1", "--endpoint"]
+    outcome = run("container", "create", str(uuid.uuid4()), *endpoint, "isolated", "--caller", str(uuid.uuid4()), *arguments, "--profile", "vms", "--json")
+    (body,) = api.bodies("/api/v1/containers/reviews")
+    assert (body.get("container_root", False), body["allow_external_egress"]) == (root, egress), outcome.output
+    assert words in outcome.stderr
+    # An owner's endpoint is a container like any other.
+    run("container", "create", str(uuid.uuid4()), *endpoint, "owner", "--profile", "vms", "--json")
+    assert api.bodies("/api/v1/containers/reviews")[-1]["allow_external_egress"] is True
 
 
 def test_run_on_bare_metal_names_one_pool(api, monkeypatch, tmp_path):

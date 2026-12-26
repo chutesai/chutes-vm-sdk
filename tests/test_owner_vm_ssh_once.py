@@ -51,6 +51,18 @@ def test_after_a_login_ssh_runs_exactly_once_whatever_it_returns(code):
     assert ssh.argvs[0][-2:] == ["root@10.66.0.1", "docker run --name web nginx"]
 
 
+@pytest.mark.parametrize("said", ["", "OpenSSH_9.6p1\ndebug1: Connecting"])
+def test_without_ssh_s_word_that_nothing_was_run_nothing_starts_again(said):
+    """Its log couldn't be written, e.g. on a full disk: the command may have run."""
+    outcome, ssh, _ = start((255, said), "ok")
+    assert outcome == 255 and len(ssh.events) == 1
+
+
+def test_a_mistake_in_ssh_s_configuration_is_said_at_once():
+    outcome, ssh, _ = start("configuration", "ok")
+    assert outcome.code == "ssh_config_invalid" and "line 3: Bad configuration option: controlmastr" in str(outcome) and len(ssh.events) == 1
+
+
 def test_only_a_start_without_a_login_is_tried_again():
     wait, run = ("sleep", ovm.SSH_RETRY_SECONDS), ("ssh", "docker run --name web nginx")
     looks = []
@@ -63,7 +75,7 @@ def test_no_ssh_server_after_every_try_runs_nothing():
     outcome, ssh, _ = start(*["silent"] * ovm.SSH_ATTEMPTS)
     assert str(outcome) == (
         "Owner VM refused (ssh_unreachable): no SSH server answered at 10.66.0.1:22 after 12 "
-        "tries; nothing was run on the VM"
+        "tries (ssh: Connection to UNKNOWN port 65535 timed out); nothing was run on the VM"
     )
     assert [event[0] for event in ssh.events].count("sleep") == ovm.SSH_ATTEMPTS - 1
 
@@ -351,16 +363,55 @@ def test_a_tunnel_says_goodbye_when_ssh_is_gone(tmp_path):
     assert keeper.wait(timeout=10) == 0 and goodbye.read_text() == "said\n"
 
 
-def test_a_tunnel_never_stays_without_ssh(tmp_path):
+@pytest.mark.parametrize("how", ["closed", "hangup only"])
+def test_a_tunnel_never_stays_without_ssh(tmp_path, how):
     """The VM is out of reach, so nothing answers the goodbye: a tunnel that stayed would silence the next one."""
     keeper = _keeper(tmp_path, "echo $$; exec sleep 60\n", linger=0.3)
     pid = int(keeper.stdout.readline())
-    keeper.stdin.close()
+    if how == "closed":
+        keeper.stdin.close()
+    else:
+        keeper.send_signal(signal.SIGHUP)
     assert keeper.wait(timeout=10) != 0
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     # The next command waits longer than that for it.
     assert ovm.GOODBYE_SECONDS > __import__("chutes.entrypoint.tunnel_keeper", fromlist=["x"]).LINGER_SECONDS
+
+
+@pytest.mark.parametrize("poll", ["as macOS's without a mask", "never a word"])
+def test_the_keeper_never_outlives_its_tunnel(tmp_path, poll):
+    """It holds the VM's lock: one that stayed would lock its owner out. macOS's poll reports nothing that isn't asked for."""
+    from chutes.entrypoint import tunnel_keeper
+
+    kind = "mask" if poll.startswith("as") else "nothing"
+    code = f"""
+import runpy, select, sys, time
+real = select.poll
+class Poll:
+    def __init__(self): self.real, self.masks = real(), {{}}
+    def register(self, fd, mask): self.masks[fd] = mask; self.real.register(fd, mask)
+    def unregister(self, fd): self.real.unregister(fd)
+    def poll(self, timeout=None):
+        assert timeout is not None  # it would wait for ever
+        if {kind!r} == "nothing": time.sleep(min(timeout, 200) / 1000); return []
+        assert all(self.masks.values()); return self.real.poll(timeout)
+select.poll = Poll
+m = runpy.run_path({tunnel_keeper.__file__!r}); m['main'].__globals__['LINGER_SECONDS'] = 0.3
+sys.exit(m['main'](sys.argv[1:]))"""
+    keeper = subprocess.Popen([sys.executable, "-I", "-c", code, "/bin/sh", "-c", "echo up; read line; exit 3"], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    assert keeper.stdout.readline() == b"up\n"
+    keeper.stdin.close()  # the tunnel ends by itself
+    assert keeper.wait(timeout=10) != 75
+
+
+def test_a_keeper_that_is_ended_ends_its_tunnel(tmp_path):
+    keeper = _keeper(tmp_path, "echo $$; exec sleep 60\n")
+    pid = int(keeper.stdout.readline())
+    keeper.terminate()
+    keeper.wait(timeout=10)
+    with pytest.raises(ProcessLookupError):
+        os.kill(pid, 0)
 
 
 def test_ssh_learns_that_the_tunnel_has_ended(tmp_path):

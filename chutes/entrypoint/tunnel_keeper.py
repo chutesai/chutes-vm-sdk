@@ -53,6 +53,7 @@ def main(argv) -> int:
         pass
     for name in (signal.SIGHUP, signal.SIGINT):
         signal.signal(name, signal.SIG_IGN)  # the tunnel inherits this
+    gone = []  # since when ssh is gone
     if argv[:1] == ["--lock"]:
         if not lock(argv[1]):
             return 75
@@ -61,14 +62,22 @@ def main(argv) -> int:
     tunnel = subprocess.Popen(argv, pass_fds=(tunnels_end,))  # nosec B603
     os.close(tunnels_end)
     os.close(1)  # or ssh would not see the tunnel's end
+    # In a session of its own, only ssh sends this: as it ends its ProxyCommand.
+    signal.signal(signal.SIGHUP, lambda *_: gone.append(time.monotonic()))
+    signal.signal(signal.SIGTERM, lambda *_: tunnel.terminate())
+    # POLLHUP is asked for by name: macOS reports nothing that isn't. No reading here, only that ssh has closed its
+    # side. And the tunnel itself is looked at every second, whatever poll says: this process never outlives it.
     watch = select.poll()
-    watch.register(0, 0)  # no reading here: only that ssh has closed its side
-    watch.register(ended, 0)
-    if not any(fd == ended for fd, _ in watch.poll()):
-        watch.unregister(0)
-        if not watch.poll(LINGER_SECONDS * 1000):
+    watch.register(0, select.POLLHUP)
+    watch.register(ended, select.POLLHUP)
+    while tunnel.poll() is None:
+        if any(fd == 0 for fd, _ in watch.poll(200 if gone else 1000)):
+            watch.unregister(0)
+            gone.append(time.monotonic())
+        if gone and time.monotonic() - gone[0] > LINGER_SECONDS:
             tunnel.kill()
-    return tunnel.wait()
+            tunnel.wait()
+    return tunnel.returncode
 
 
 if __name__ == "__main__":

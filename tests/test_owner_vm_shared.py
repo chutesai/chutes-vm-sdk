@@ -149,12 +149,13 @@ def test_the_wait_for_sshd_makes_no_second_tunnel(vm, ssh):
     assert said == ["Waiting for the VM's SSH server at 10.66.0.1:22…"]
     shared.files(vm).socket.unlink()
     error = refused(lambda: connect(vm, ssh(*["silent"] * 3), attempts=3))
-    assert error.code == "ssh_unreachable" and "after 3 tries; nothing was run" in str(error)
+    # ssh's own last words, so that a mistake outside of the VM can be found.
+    assert error.code == "ssh_unreachable" and "after 3 tries (ssh: Connection to UNKNOWN port 65535 timed out); nothing was run" in str(error)
 
 
 @pytest.mark.parametrize("start, code", [
     ("refused", "ssh_key_refused"), ("not here", "ssh_key_refused"), ("locked out", "ssh_locked_out"), ("other host", "host_key_mismatch"),
-    ("other tunnel", "vm_connection_open"), ("no socket", "vm_connection_open"),
+    ("configuration", "ssh_config_invalid"), ("no socket", "vm_connection_open"),
 ])
 def test_what_waiting_does_not_change_ends_it_at_once(vm, ssh, start, code):
     client = ssh(start, "ok")
@@ -162,8 +163,8 @@ def test_what_waiting_does_not_change_ends_it_at_once(vm, ssh, start, code):
     assert error.code == code and client.events == [("master", "quiet")]
     if start == "not here":
         assert "Tried: none, neither ~/.ssh nor your ssh agent has it" in str(error) and "passphrase" not in str(error)
-    if start == "other tunnel":
-        assert "(process 4711)" in str(error)
+    if start == "configuration":
+        assert "Bad configuration option: controlmastr" in str(error) and "Nothing was run" in str(error)
     if start == "locked out":
         said = shared.cli_contract.classify(error)
         assert (said.exit_code, said.retryable) == (11, True)
@@ -213,9 +214,32 @@ def test_a_session_that_breaks_says_how_to_go_on(vm, ssh):
 
 
 def test_a_session_that_never_began_has_run_nothing(vm, ssh):
-    client = ssh(sessions=["lost"])
+    """Only where ssh says so. Without a word in its log, e.g. on a full disk, the command may have run."""
+    client = ssh(sessions=["lost", "no log"])
     at, _ = connect(vm, client)
     assert shared.session(vm, at, "one") is None
+    at, _ = connect(vm, client)
+    assert shared.session(vm, at, "one") == 255
+
+
+def test_who_waits_for_a_silent_vm_is_told_so(vm, ssh, monkeypatch):
+    client = ssh()
+    at, _ = connect(vm, client)
+    said, told = [], threading.Event()
+    monkeypatch.setattr(shared, "SAY_SECONDS", 0.05)
+    run = client.run
+
+    def slow(argv, **options):
+        if argv[-1] == "true":
+            told.wait(5)
+        return run(argv, **options)
+
+    monkeypatch.setattr(shared.subprocess, "run", slow)
+    assert shared.running(vm, lambda text: said.append(text) or told.set()) == at
+    assert said == ["The VM doesn't answer yet over this computer's open connection: waiting for it, up to 80 seconds."]
+    said.clear()
+    monkeypatch.setattr(shared.subprocess, "run", run)
+    assert shared.running(vm, said.append) == at and said == []
 
 
 def test_more_sessions_than_the_vm_takes(vm, ssh):
@@ -280,6 +304,51 @@ def test_beside_an_older_version_s_shell_nothing_is_made(vm, ssh, tmp_path):
         process.wait()
 
 
+def test_the_connection_of_an_earlier_boot_is_over(vm, ssh, tmp_path):
+    """The VM has started anew and was unlocked: the old connection would only stand for its last minute, in the way."""
+    client = ssh()
+    process = _process(["ssh", "-o", "ControlMaster=yes", "-o", "ControlPath=/tmp/old.sock", "-o", f"ProxyCommand=x proxy --config /w/ovm-{vm['vm_id']}.tunnel.json"], tmp_path)
+    another = _process(["ssh", "-o", "ControlMaster=yes", "-o", "ControlPath=/tmp/old.sock", "-o", "ProxyCommand=x proxy --config /w/ovm-another.tunnel.json"], tmp_path)
+    try:
+        connect(vm, client)
+        assert process.wait(timeout=5) != 0 and another.poll() is None
+    finally:
+        for each in (process, another):
+            each.kill()
+            each.wait()
+
+
+HOLD = "import fcntl, os, sys, time; f = open(sys.argv[1], 'w'); fcntl.flock(f, fcntl.LOCK_EX); f.write(f'{os.getpid()} {sys.argv[2]}'.strip()); f.flush(); print('held', flush=True); time.sleep(60)"
+
+
+@pytest.mark.parametrize("name, what", [("tunnel", ""), ("connect", "open")])
+def test_whatever_holds_the_vm_is_named_and_can_be_ended(vm, ssh, name, what):
+    """No tunnel is in the process list, but the lock is held: the number is read from the lock. --take-over ends that process,
+    also a suspended one, by its number."""
+    import signal
+
+    lock = ovm.st.ensure_dir() / f"{vm['vm_id']}.{name}.lock"
+    process = subprocess.Popen([sys.executable, "-c", HOLD, str(lock), what], stdout=subprocess.PIPE)
+    client = ssh()
+    try:
+        assert process.stdout.readline() == b"held\n"
+
+        def attempt():
+            with shared.turn(vm["vm_id"], None, lambda: None):
+                connect(vm, client)
+
+        error = refused(attempt)
+        assert error.code == "vm_connection_open" and f"(process {process.pid})" in str(error) and client.events == []
+        os.kill(process.pid, signal.SIGSTOP)
+        threading.Thread(target=process.wait).start()
+        ovm.take_over(vm)
+        attempt()
+        assert client.events == [("master", "quiet")]
+    finally:
+        process.kill()
+        process.wait()
+
+
 @pytest.mark.parametrize("signed_in", [False, True])
 def test_what_a_killed_command_left_behind(vm, ssh, tmp_path, signed_in):
     """Its ssh goes on alone: ended before a new start while it hasn't signed in; one that has is a connection."""
@@ -304,11 +373,13 @@ def test_the_end_of_it(vm, ssh):
 # --- the tunnel's own lock --------------------------------------------------------------------------
 
 
-def test_a_second_tunnel_does_not_start(tmp_path):
+def test_a_second_tunnel_does_not_start(tmp_path, monkeypatch):
     """Whatever was killed or crashed: the tunnel itself holds the lock, for as long as it lives."""
     from chutes.entrypoint import tunnel_keeper
 
     lock = tmp_path / "vm.tunnel.lock"
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path))
+    tmp_path.chmod(0o700)
     code = f"import runpy, sys; m = runpy.run_path({tunnel_keeper.__file__!r}); m['main'].__globals__.update(LOCK_SECONDS=0.5, LINGER_SECONDS=0.3); sys.exit(m['main'](sys.argv[1:]))"
 
     def start(script):
@@ -319,9 +390,10 @@ def test_a_second_tunnel_does_not_start(tmp_path):
     assert first.stdout.readline() == b"up\n"
     second = start("echo never")
     out, err = second.communicate(timeout=20)
-    assert second.returncode == 75 and out == b""
-    assert ovm.TUNNEL_RUNS.search(err.decode())["pid"] == str(first.pid)
+    assert second.returncode == 75 and out == b"" and f"(process {first.pid})" in err.decode()
+    assert ovm.lock_holder("vm", "tunnel") == ovm.other_tunnel("vm", 0) == str(first.pid)
     first.stdin.close()
     first.wait(timeout=20)
+    assert ovm.lock_holder("vm", "tunnel") is None
     third = start("echo up")
     assert third.communicate(timeout=20)[0] == b"up\n"

@@ -1147,7 +1147,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
 
             def ready():
                 current = owner_vm_state.load(state["vm_id"])
-                at = None if look or tunnel_only else owner_vm_shared.running(current)
+                at = None if look or tunnel_only else owner_vm_shared.running(current, notice)
                 return None if at is None else ("already_unlocked", current, at)
 
             code, again, losses = None, None, 0

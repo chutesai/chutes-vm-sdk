@@ -3251,12 +3251,38 @@ def vm_tunnels(vm_id: str) -> list:
     return sorted(pid for pid, text in commands() if pattern.match(text) and "tunnel_keeper.py" not in text)
 
 
-def tunnels_after(vm_id: str, seconds: float) -> list:
-    """The VM's tunnels that are still there after at most ``seconds``."""
+def lock_holder(vm_id: str, name: str) -> Optional[str]:
+    """What the process wrote that holds the VM's lock ``name`` (``tunnel``, ``connect``) now, its id first; else None."""
+    descriptor = None
+    try:
+        descriptor = os.open(st.state_dir() / f"{vm_id}.{name}.lock", os.O_RDWR | os.O_NOFOLLOW | os.O_CLOEXEC)
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
+        return os.pread(descriptor, 40, 0).decode(errors="replace").strip() or "unknown"
+    except OSError:
+        pass
+    finally:
+        if descriptor is not None:
+            os.close(descriptor)
+    return None
+
+
+def other_tunnel(vm_id: str, seconds: float) -> Optional[str]:
+    """The process of a tunnel to the VM on this computer that is still there after at most ``seconds``: a running
+    ``vms-tunnel``, or what holds the tunnel's lock."""
     deadline = time.monotonic() + seconds
-    while (found := vm_tunnels(vm_id)) and time.monotonic() < deadline:
+    while True:
+        found = next(iter(map(str, vm_tunnels(vm_id))), None) or lock_holder(vm_id, "tunnel")
+        if found is None or time.monotonic() > deadline:
+            return found
         time.sleep(0.2)
-    return found
+
+
+def refuse_beside_another(vm_id: str) -> None:
+    """``vm_connection_open`` while another tunnel to the VM is there."""
+    pid = other_tunnel(vm_id, GOODBYE_SECONDS)
+    if pid is not None:
+        raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=pid))
 
 
 @contextlib.contextmanager
@@ -3286,23 +3312,30 @@ def only_connection(vm_id: str):
     """Hold a connection of this command's own (``--wg-quick``, or no place for a shared one);
     ``vm_connection_open`` while another command has the VM, or another tunnel to it runs."""
     with connection_lock(vm_id, "open") as holder:
-        pid = holder.partition(" ")[0] if holder else next(iter(tunnels_after(vm_id, GOODBYE_SECONDS)), None)
-        if pid is not None:
-            raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=pid))
+        if holder:
+            raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=holder.partition(" ")[0]))
+        refuse_beside_another(vm_id)
         yield
 
 
 def take_over(state) -> None:
-    """End this computer's other connections to the VM, on its owner's word (``--take-over``)."""
+    """End this computer's other connections to the VM, on its owner's word (``--take-over``): the shared one, and
+    the processes that hold the VM's locks or run a tunnel to it. By their numbers, never by a name."""
     import signal
 
     from chutes.entrypoint import owner_vm_shared
 
+    vm_id = state["vm_id"]
     owner_vm_shared.end(state)
-    for pid in tunnels_after(state["vm_id"], GOODBYE_SECONDS):
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
-    tunnels_after(state["vm_id"], GOODBYE_SECONDS)
+    other_tunnel(vm_id, GOODBYE_SECONDS)
+    holders = [lock_holder(vm_id, name) or "" for name in ("connect", "tunnel")]
+    for pid in {*(int(pid) for holder in holders if (pid := holder.partition(" ")[0]).isdigit()), *vm_tunnels(vm_id)}:
+        for name in (signal.SIGTERM, signal.SIGCONT):  # a suspended one ends only when it goes on
+            with contextlib.suppress(OSError):
+                os.kill(pid, name)
+    deadline = time.monotonic() + GOODBYE_SECONDS
+    while (lock_holder(vm_id, "connect") or other_tunnel(vm_id, 0)) and time.monotonic() < deadline:
+        time.sleep(0.2)
 
 
 def tunnel_proxy(state, tunnel) -> str:
@@ -3319,14 +3352,14 @@ def tunnel_proxy(state, tunnel) -> str:
 
 def explain_refused_login(state, said: str, expected) -> None:
     """Raise what ssh's log of a start without a login says for certain: a lockout, a refused key, another host key, or
-    another tunnel. Return when nothing answered, which a later try may change."""
-    vm_id = state["vm_id"]
-    found = TUNNEL_RUNS.search(said)
-    if found:
-        raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=found["pid"]))
+    a mistake in ssh's own configuration. Return when nothing answered, which a later try may change."""
     if "Not allowed at this time" in said:
-        raise OwnerVmRefusal("ssh_locked_out", LOCKED_OUT.format(vm_id=vm_id))
+        raise OwnerVmRefusal("ssh_locked_out", LOCKED_OUT.format(vm_id=state["vm_id"]))
     lines, offered, _ = login_log(said)
+    # 7. ssh doesn't even start.
+    mistake = next((line for line in lines if "onfiguration option" in line), None)
+    if mistake is not None:
+        raise OwnerVmRefusal("ssh_config_invalid", f"ssh doesn't start with your configuration: {mistake.strip()}. Nothing was run")
     if any("Permission denied" in line for line in lines):
         # The VM's own public keys, given to ssh to look for in its agent, are no keys of this computer.
         here = [(path, sha256) for path, sha256, agent in offered if agent or path not in expected]
@@ -3335,8 +3368,24 @@ def explain_refused_login(state, said: str, expected) -> None:
         raise OwnerVmRefusal("host_key_mismatch", "the SSH server is not the one that the boot stage reported")
 
 
-TUNNEL_RUNS = re.compile(r"another tunnel to this VM runs on this computer \(process (?P<pid>\w+)\)")
-UNREACHABLE = "no SSH server answered at {host}:{port} after {attempts} tries; nothing was run on the VM"
+# ssh's words for a start that ended before a login. 3. Without them, also with an empty log, a command may have run.
+_NO_LOGIN = re.compile(
+    r"Not allowed at this time|Permission denied|Host key verification failed|onfiguration option|kex_exchange_identification"
+    r"|onnection (closed|reset|refused|timed out|to \S+ port \d+ timed out)|No route to host|unreachable|Could not resolve"
+)
+
+
+def never_signed_in(said: str) -> bool:
+    """Whether ssh's log says for certain that no login happened, so that nothing was run."""
+    return not login_log(said)[2] and _NO_LOGIN.search(said) is not None
+
+
+def unreachable(host: str, attempts: int, said: str) -> OwnerVmRefusal:
+    lines = login_log(said)[0]
+    last = f" (ssh: {lines[-1].strip()})" if lines else ""
+    return OwnerVmRefusal("ssh_unreachable", f"no SSH server answered at {host}:{SSH_PORT} after {attempts} tries{last}; nothing was run on the VM")
+
+
 CONNECTION_OPEN = (
     "this computer already has a connection to this VM that can't be shared (process {pid}): a shell of a version before "
     "0.7.1-vms.16, one with --wg-quick, or one that is suspended. A second one would end what runs in it, so nothing was "
@@ -3381,12 +3430,12 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, notice=
             log.write_text("")
             code = run(ssh_argv(state, str(known_hosts), command, identity or expected, proxy=proxy, log=log), check=False, **options).returncode
             said = log.read_text(errors="replace")
-            lines, _, authenticated = login_log(said)
-            if code != 255 or authenticated:
+            lines, _, _ = login_log(said)
+            if code != 255 or not never_signed_in(said):
                 break
             explain_refused_login(state, said, expected)
             if attempt + 1 == attempts:
-                raise OwnerVmRefusal("ssh_unreachable", UNREACHABLE.format(host=host, port=SSH_PORT, attempts=attempts))
+                raise unreachable(host, attempts, said)
             if attempt == 0 and notice is not None:
                 notice(f"Waiting for the VM's SSH server at {host}:{SSH_PORT}…")
             if look_again is not None:

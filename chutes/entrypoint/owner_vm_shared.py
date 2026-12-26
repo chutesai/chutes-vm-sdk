@@ -19,11 +19,13 @@ from __future__ import annotations
 
 import contextlib
 import os
+import re
 import shlex
 import signal
 import subprocess  # nosec B404 - the user's own ssh client with fixed argv
 import sys
 import tempfile
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -38,6 +40,7 @@ START_SECONDS = 60  # one start: the VM's answer and the login
 ASK_SECONDS = 120  # a passphrase typed on this terminal
 ANSWER_SECONDS = 80  # longer than ssh itself waits for a VM that no longer answers (15 s, four times)
 CHECK_SECONDS = 15
+SAY_SECONDS = 5  # without an answer before it is said that this command waits
 WAIT_SECONDS = 600  # for another command that is making the connection
 
 BUSY = (
@@ -115,18 +118,26 @@ def runs(state, at: Files) -> bool:
         return False
 
 
-def answers(state, at: Files) -> bool:
+def answers(state, at: Files, status=None) -> bool:
     """Whether the VM answers over the master. False only when the master is gone, by itself or because the VM did not
     answer it for a minute; while it runs, a VM too slow to answer is ``vm_connection_busy``."""
     if not runs(state, at):
         return False
     code, said = 255, b""
-    with contextlib.suppress(subprocess.TimeoutExpired):
+    waiting = threading.Timer(SAY_SECONDS, status or (lambda text: None), [
+        f"The VM doesn't answer yet over this computer's open connection: waiting for it, up to {ANSWER_SECONDS} seconds."])
+    waiting.daemon = True
+    waiting.start()
+    try:
         done = subprocess.run(  # nosec B603 - fixed argv
             _through(state, at, "true"), timeout=ANSWER_SECONDS, check=False, env=_environment(),
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
         code, said = done.returncode, done.stderr or b""
+    except subprocess.TimeoutExpired:
+        pass
+    finally:
+        waiting.cancel()
     if code != 255 or b"refused by peer" in said:
         return True  # reached: 255 alone is ssh's own; and it may have no room for one more session
     if runs(state, at):
@@ -134,21 +145,26 @@ def answers(state, at: Files) -> bool:
     return False
 
 
-def running(state) -> Optional[Files]:
+def running(state, status=None) -> Optional[Files]:
     """The shared connection to the VM's present boot, when it is there and the VM answers; else None. It was made after
     that boot was verified and unlocked, against the host key that its boot stage reported."""
     if not state.get("boot"):
         return None
     at = files(state)
-    return at if answers(state, at) else None
+    return at if answers(state, at, status) else None
 
 
-def _masters(at: Files) -> list:
-    """The process ids of ssh masters with this socket."""
-    return [
-        pid for pid, text in owner_vm.commands()
-        if os.path.basename(text.split(" ", 1)[0]) == "ssh" and f"ControlPath={at.socket}" in text and "ControlMaster=yes" in text
-    ]
+def _masters() -> list:
+    """``(process id, command line)`` of the ssh masters on this computer."""
+    return [(pid, text) for pid, text in owner_vm.commands()
+            if os.path.basename(text.split(" ", 1)[0]) == "ssh" and "ControlMaster=yes" in text]
+
+
+def _end_masters(which) -> None:
+    for pid, text in _masters():
+        if which(text):
+            with contextlib.suppress(OSError):
+                os.kill(pid, signal.SIGTERM)
 
 
 def _end_unfinished(at: Files) -> None:
@@ -156,9 +172,7 @@ def _end_unfinished(at: Files) -> None:
     with contextlib.suppress(OSError):
         if owner_vm.login_log(at.log.read_text(errors="replace"))[2]:
             return
-    for pid in _masters(at):
-        with contextlib.suppress(OSError):
-            os.kill(pid, signal.SIGTERM)
+    _end_masters(lambda text: f"ControlPath={at.socket}" in text)
 
 
 def _start(state, at: Files, keys, way: str, *, ask: bool) -> tuple:
@@ -214,17 +228,17 @@ def start(state, tunnel, identity, *, status, look_again=None, attempts=None, sl
     for the VM's sshd is retried; a refused key, a lockout or another host key ends it at once."""
     at, sleep, attempts = files(state), sleep or time.sleep, attempts or owner_vm.SSH_ATTEMPTS
     vm_id, host = state["vm_id"], state["boot"]["overlay_server_ip"]
-    if answers(state, at):
+    if answers(state, at, status):
         return at
     vms_tunnel.ssh_path()  # says how to install ssh when there is none
     _end_unfinished(at)
-    left = owner_vm.tunnels_after(vm_id, owner_vm.GOODBYE_SECONDS)
-    if left:
-        raise OwnerVmRefusal("vm_connection_open", owner_vm.CONNECTION_OPEN.format(vm_id=vm_id, pid=left[0]))
+    # The VM has started anew since: what an earlier boot's connection carried has ended with it.
+    _end_masters(lambda text: f"ovm-{vm_id}.tunnel.json" in text and f"ControlPath={at.socket}" not in text)
     way = owner_vm.tunnel_proxy(state, tunnel)
     with tempfile.TemporaryDirectory(prefix="chutes_owner_vm_") as keys:  # mode 0700
         expected = [] if identity else owner_vm.expected_key_files(state, Path(keys))
         for attempt in range(attempts):
+            owner_vm.refuse_beside_another(vm_id)
             code, said = _start(state, at, identity or expected, way, ask=False)
             wanted = owner_vm.accepted_key(said, expected)
             if code != 0 and "Permission denied" in said and wanted is not None and can_ask():
@@ -233,13 +247,11 @@ def start(state, tunnel, identity, *, status, look_again=None, attempts=None, sl
             if code == 0 and "disabling multiplexing" not in said:
                 return at
             if code == 0:  # another master took the socket meanwhile; this one has no way for a session
-                for pid in _masters(at):
-                    with contextlib.suppress(OSError):
-                        os.kill(pid, signal.SIGTERM)
+                _end_masters(lambda text: f"ControlPath={at.socket}" in text)
                 raise OwnerVmRefusal("vm_connection_open", owner_vm.CONNECTION_OPEN.format(vm_id=vm_id, pid="unknown"))
             owner_vm.explain_refused_login(state, said, expected)
             if attempt + 1 == attempts:
-                raise OwnerVmRefusal("ssh_unreachable", owner_vm.UNREACHABLE.format(host=host, port=owner_vm.SSH_PORT, attempts=attempts))
+                raise owner_vm.unreachable(host, attempts, said)
             if attempt == 0:
                 status(f"Waiting for the VM's SSH server at {host}:{owner_vm.SSH_PORT}…")
             if look_again is not None:
@@ -248,9 +260,12 @@ def start(state, tunnel, identity, *, status, look_again=None, attempts=None, sl
     raise AssertionError("unreachable")
 
 
+_NEVER_ASKED = re.compile(r"Control socket (\".*\" does not exist|connect\(.*\): )|master hello exchange failed")
+
+
 def session(state, at: Files, command=None, *, run=None, notice=None) -> Optional[int]:
-    """One shell or command through the shared connection: ssh's exit status. None: the connection was gone before it, so
-    nothing was run."""
+    """One shell or command through the shared connection: ssh's exit status. None: ssh says that it did not reach the
+    connection, so nothing was run. Whatever else ends with 255, also without a word in the log, may have run."""
     descriptor, log = tempfile.mkstemp(prefix="chutes_owner_vm_ssh_")
     os.close(descriptor)
     try:
@@ -261,7 +276,7 @@ def session(state, at: Files, command=None, *, run=None, notice=None) -> Optiona
     lines, _, _ = owner_vm.login_log(said)
     if code == 255 and "session request failed" in said:
         raise OwnerVmRefusal("ssh_sessions_full", SESSIONS_FULL)
-    if code == 255 and "master session id" not in said:
+    if code == 255 and "master session id" not in said and _NEVER_ASKED.search(said):
         return None
     if notice is not None:
         for line in lines:
@@ -316,9 +331,7 @@ def end(state) -> None:
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             if at.socket.exists():
                 _control(state, at, "exit")
-        for pid in _masters(at):
-            with contextlib.suppress(OSError):
-                os.kill(pid, signal.SIGTERM)
+        _end_masters(lambda text: f"ControlPath={at.socket}" in text)
         for path in (at.socket, at.log):
             with contextlib.suppress(OSError):
                 path.unlink()

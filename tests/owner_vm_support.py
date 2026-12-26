@@ -1341,7 +1341,7 @@ class FakeSsh:
             "passphrase": (255, f"{offer}\ndebug1: Server accepts key: {key} ED25519 SHA256:offered explicit\ndebug1: read_passphrase: can't open /dev/tty: No such device or address\n{self.DENIED}"),
             "locked out": (255, "debug1: kex_exchange_identification: banner line 0: Not allowed at this time\nkex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535"),
             "other host": (255, "Host key verification failed."),
-            "other tunnel": (255, "tunnel_keeper: another tunnel to this VM runs on this computer (process 4711)\nConnection closed by UNKNOWN port 65535"),
+            "configuration": (255, "/keys/.ssh/config: line 3: Bad configuration option: controlmastr\n/keys/.ssh/config: terminating, 1 bad configuration options"),
             "no socket": (0, f"ControlSocket /tmp/x.sock already exists, disabling multiplexing\n{self.IN}"),
         }.get(start, start)
 
@@ -1363,8 +1363,8 @@ class FakeSsh:
 
 class FakeMaster(FakeSsh):
     """ssh with a shared connection: ``starts`` are the logins of its masters (as :class:`FakeSsh`'s, and "no socket": the
-    socket was there already), ``sessions`` the ends of the sessions through one: an exit code, ``(exit, log)``, "full" or
-    "lost" (the master went before the session began). ``vm``: True; "busy", it doesn't answer; "gone", nor does the
+    socket was there already), ``sessions`` the ends of the sessions through one: an exit code, ``(exit, log)``, "full",
+    "lost" (the master went before the session began) or "no log" (exit 255, and the log couldn't be written). ``vm``: True; "busy", it doesn't answer; "gone", nor does the
     master's ssh any more; "forced", root's login runs a command of its own."""
 
     def __init__(self, *starts, sessions=(), vm=True):
@@ -1416,7 +1416,9 @@ class FakeMaster(FakeSsh):
         began = "debug1: mux_client_request_session: master session id: 2"
         if end == "lost":
             path.unlink(missing_ok=True)
-            end = (255, "Control socket connect: No such file or directory\nkex_exchange_identification: Connection closed by remote host")
+            end = (255, f'Control socket connect({path}): No such file or directory\ndebug1: Control socket "{path}" does not exist\nkex_exchange_identification: Connection closed by remote host')
+        elif end == "no log":
+            end = (255, "")
         elif end == "full":
             end = (255, "mux_client_request_session: session request failed: Session open refused by peer")
         elif isinstance(end, int):

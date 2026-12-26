@@ -24,10 +24,12 @@ import os
 from pathlib import Path
 import re
 import secrets
+import shlex
 import socket
 import ssl
 import struct
 import subprocess  # nosec B404 - the user's own ssh client with fixed argv
+import sys
 import tempfile
 import time
 from dataclasses import dataclass, field
@@ -2370,7 +2372,8 @@ class OwnerVmClient:
         try:
             outcome = self.run()
         except OwnerVmRefusal as exc:
-            if exc.code not in TRANSIENT or getattr(exc, "state", None) == "stopped":
+            # Another command of this computer may be looking or unlocking right now.
+            if exc.code not in TRANSIENT | {"unlock_in_progress"} or getattr(exc, "state", None) == "stopped":
                 raise
             return
         if outcome.kind in ("unlocked", "rescue"):
@@ -3030,7 +3033,13 @@ def tunnel_up(state, connection, *, use_sudo=True) -> Path:
 
 
 SSH_PORT = 22
+UNREACHABLE = "no SSH server answered at {host}:{port} after {attempts} tries; nothing was run on the VM"
+SESSIONS_FULL = (
+    "the VM takes no more sessions over this computer's connection at once (its sshd's MaxSessions, 10 unless "
+    "you changed it); nothing was run. End one, or raise MaxSessions in the VM's sshd_config"
+)
 # ssh ended an established session itself (its exit 255), e.g. a restart, or no answer for a minute.
+_BROKEN_LOG = re.compile(r"closed by remote host|roken pipe|not responding|reset by peer|read from master failed|closed by UNKNOWN")
 BROKEN = (
     "The connection to the VM ended. What it ran may go on or not: look before you run it again. "
     "Connect again: vms vm connect {vm_id}"
@@ -3107,7 +3116,7 @@ _OFFERED = re.compile(r"debug1: Offering public key: (?P<path>.*) \S+ (?P<sha256
 _SSH_LOG_ONLY = ("debug1:", "OpenSSH_", "Transferred: ", "Bytes per second: ")
 
 
-def key_refused_text(state, offered) -> str:
+def key_refused_text(state, offered, *, needs_passphrase: bool = False) -> str:
     """The VM refused every key ssh offered: which one it expects, which were tried, and what to do."""
     from chutes.entrypoint.website_auth import _inert
 
@@ -3121,6 +3130,11 @@ def key_refused_text(state, offered) -> str:
         expected.append(fingerprint(line) + (f" ({_inert(comment)})" if comment else ""))
     tried = [f"{shown(path)} ({sha256})" for path, sha256 in offered]
     one = len(expected) == 1
+    if needs_passphrase:
+        return (
+            f"the VM takes your SSH key {tried[-1] if tried else ', '.join(expected)}, but the key needs its passphrase and "
+            f"there is no terminal to ask for it. Give it to your ssh agent first (ssh-add KEY_FILE), then: vms vm connect {state['vm_id']}"
+        )
     return (
         f"the VM runs, but it refused your SSH key. It takes the key{'' if one else 's'} {', '.join(expected)}, "
         f"which {'was' if one else 'were'} chosen when the VM was ordered. Tried: "
@@ -3223,11 +3237,155 @@ def ssh_server_answers(host: str, port: int = SSH_PORT, timeout: float = SSH_PRO
     return False
 
 
+# --- one connection for every command -------------------------------------------------------------
+#
+# The VM knows one WireGuard key of this computer, and answers whoever used it last: a second tunnel takes
+# the way back from the first, whose ssh then hangs. So one ssh master (OpenSSH ``ControlMaster``) per boot
+# holds the only tunnel, and every shell and command goes through it.
+
+MASTER_PERSIST_SECONDS = 600
+MASTER_START_SECONDS = 60
+MASTER_ANSWER_SECONDS = 30
+_NO_WAY = "false"  # a ProxyCommand that fails: a session never opens a tunnel of its own
+
+
+def shared_paths(state, tunnel):
+    """The files of the boot's shared connection beside its tunnel file: a new boot has new ones."""
+    from chutes.entrypoint import vms_tunnel
+
+    boot = sha256_hex(canonical({"boot": state["boot"].get("result_sha256"), "peer": state["boot"].get("server_public_key")}))
+    paths = vms_tunnel.Paths(Path(tunnel).parent, f"ovm-{state['vm_id']}-{boot[:8]}")
+    paths.tunnel, paths.known_hosts = Path(tunnel), userspace_tunnel_paths(state["vm_id"], Path(tunnel).parent)[1]
+    return paths
+
+
+def open_connection(state) -> Optional[Path]:
+    """The tunnel file of this computer's open connection to the VM's boot, when it answers; else None. It was made
+    after that boot was verified and unlocked, against the host key that its boot stage reported."""
+    if not state.get("boot"):
+        return None
+    tunnel = userspace_tunnel_paths(state["vm_id"])[0]
+    try:
+        return tunnel if tunnel.is_file() and _master_answers(state, shared_paths(state, tunnel)) else None
+    except (OSError, ValueError, KeyError):
+        return None
+
+
+def _ssh_environment() -> dict:
+    # ssh runs the ProxyCommand with $SHELL; a POSIX shell reads its quoting.
+    return {**os.environ, "SHELL": "/bin/sh"}
+
+
+def _through(state, paths, command=None) -> list:
+    """ssh through the shared connection, and never by a way of its own."""
+    argv = ssh_argv(state, str(paths.known_hosts), command, proxy=_NO_WAY)
+    return [value if value != "ControlPath=none" else f"ControlPath={paths.socket}" for value in argv]
+
+
+def _master_answers(state, paths) -> bool:
+    """Whether the shared connection reaches the VM: its socket answers, and so does the VM (``true``). One that
+    doesn't is told to take nothing new; it ends by itself."""
+    quiet = {"stdin": subprocess.DEVNULL, "stdout": subprocess.DEVNULL, "stderr": subprocess.PIPE, "check": False, "env": _ssh_environment()}
+    destination = f"root@{state['boot']['overlay_server_ip']}"
+    if not paths.socket.exists():
+        return False
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        done = subprocess.run(_through(state, paths, "true"), timeout=MASTER_ANSWER_SECONDS, **quiet)  # nosec B603
+        if done.returncode == 0 or b"refused by peer" in (done.stderr or b""):
+            return True  # reached, though it may have no room for one more session
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        subprocess.run(["ssh", "-o", f"ControlPath={paths.socket}", "-O", "stop", destination], timeout=15, **quiet)  # nosec B603 B607
+    return False
+
+
+def _start_master(state, paths, identity, proxy, *, ask: bool) -> tuple:
+    """Start the shared connection in the background: ``(ssh's exit, its log)``. First without a question and out of
+    this terminal's reach, so that neither Ctrl+C nor closing it ends the others' connection; ``ask``: ssh may ask
+    for a passphrase here, and only its tunnel is put out of reach."""
+    if ask:
+        words = [sys.executable, "-I", "-c", "import os, sys; os.setsid(); os.execv(sys.argv[1], sys.argv[1:])"]
+        proxy = shlex.join(words).replace("%", "%%") + " " + proxy
+    argv = ssh_argv(state, str(paths.known_hosts), None, identity, proxy=proxy, log=paths.log)
+    argv = [{"ControlPath=none": f"ControlPath={paths.socket}", "ControlMaster=no": "ControlMaster=yes"}.get(value, value) for value in argv]
+    argv[-1:-1] = ["-o", f"ControlPersist={MASTER_PERSIST_SECONDS}", "-N", "-f", *([] if ask else ["-o", "BatchMode=yes"])]
+    from chutes.entrypoint import vms_tunnel
+
+    vms_tunnel.write_private(paths.log, "")
+    try:
+        code = subprocess.run(  # nosec B603 - the user's own ssh client with fixed argv
+            argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=_ssh_environment(),
+            start_new_session=not ask, timeout=None if ask else MASTER_START_SECONDS, check=False,
+        ).returncode
+    except subprocess.TimeoutExpired:
+        code = 255
+    return code, paths.log.read_text(errors="replace")
+
+
+def _can_ask() -> bool:
+    try:
+        os.close(os.open("/dev/tty", os.O_RDWR | os.O_NOCTTY))
+    except OSError:
+        return False
+    return True
+
+
+def _shared_connection(state, paths, identity, *, sleep, notice, attempts, look_again) -> None:
+    """The boot's shared connection, started when there is none. The only retry is the wait for the VM's sshd, up to
+    ``attempts`` tries; a refused key ends it at once."""
+    from chutes.entrypoint import vms_tunnel
+
+    host = state["boot"]["overlay_server_ip"]
+    with vms_tunnel.locked(paths):
+        if _master_answers(state, paths):
+            return
+        vms_tunnel.ssh_path()  # says how to install ssh when there is none
+        proxy = vms_tunnel.proxy_command(vms_tunnel.helper_path(), paths.tunnel, host, SSH_PORT)
+        for attempt in range(attempts):
+            code, log = _start_master(state, paths, identity, proxy, ask=False)
+            if code != 0 and "Permission denied" in log and _can_ask():
+                code, log = _start_master(state, paths, identity, proxy, ask=True)
+            if code == 0:
+                return
+            lines, offered, _ = login_log(log)
+            if any("Permission denied" in line for line in lines):
+                raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, offered, needs_passphrase="Server accepts key:" in log))
+            if any("Host key verification failed" in line for line in lines):
+                raise OwnerVmRefusal("host_key_mismatch", "the SSH server is not the one that the boot stage reported")
+            if attempt + 1 == attempts:
+                raise OwnerVmRefusal("ssh_unreachable", UNREACHABLE.format(host=host, port=SSH_PORT, attempts=attempts))
+            if attempt == 0 and notice is not None:
+                notice(f"Waiting for the VM's SSH server at {host}:{SSH_PORT}…")
+            if look_again is not None:
+                look_again()
+            sleep(SSH_RETRY_SECONDS)
+
+
+def end_shared(vm_id: str, directory: Path) -> list:
+    """End the VM's shared connections of this computer (its stop or its delete); the files that are gone."""
+    from chutes.cli_contract import CliError
+    from chutes.entrypoint import vms_tunnel
+
+    removed = []
+    for lock in sorted(directory.glob(f"ovm-{vm_id}-*.lock")):
+        with contextlib.suppress(OSError, subprocess.SubprocessError, CliError):
+            paths = vms_tunnel.Paths(directory, lock.stem)  # its socket may lie elsewhere (a deep directory)
+            if paths.socket.exists():
+                subprocess.run(  # nosec B603 B607 - fixed argv
+                    ["ssh", "-o", f"ControlPath={paths.socket}", "-O", "exit", f"root@{OVERLAY_SERVER_IP}"], timeout=15, check=False,
+                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                )
+            for path in (paths.socket, paths.log, paths.lock):
+                if os.path.lexists(path):
+                    path.unlink()
+                    removed.append(path)
+    return removed
+
+
 def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers=None,
             notice=None, attempts=SSH_ATTEMPTS, tunnel=None, look_again=None) -> int:
     """SSH as root to 10.66.0.1 with the pinned host key (the rescue host key in rescue); with
-    ``tunnel`` (the VM's ``vms-tunnel`` file, :func:`userspace_tunnel`) through the tunnel in
-    user space, else over the tunnel interface.
+    ``tunnel`` (the VM's ``vms-tunnel`` file, :func:`userspace_tunnel`) through the boot's shared
+    connection in user space, else over the tunnel interface.
 
     The only retry is the wait for the VM's sshd (``answers``, up to ``attempts`` tries
     ``SSH_RETRY_SECONDS`` apart; ``notice`` is told once). ssh then runs exactly once and its exit
@@ -3241,51 +3399,52 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
     if not key:
         raise OwnerVmRefusal("host_key_missing", "no pinned host key for this boot")
     host = boot["overlay_server_ip"]
-    proxy, options = None, {}
     if tunnel is not None:
-        from chutes.entrypoint import vms_tunnel
-
-        helper = vms_tunnel.helper_path()
-        proxy = vms_tunnel.proxy_command(helper, Path(tunnel), host, SSH_PORT)
-        # ssh runs the ProxyCommand with $SHELL; a POSIX shell reads its quoting.
-        options = {"env": {**os.environ, "SHELL": "/bin/sh"}}
-        if answers is None:
-            def answers(address, port):
-                return tunnel_ssh_answers(helper, tunnel, address, port)
+        paths = shared_paths(state, tunnel)
+        _shared_connection(state, paths, identity, sleep=sleep, notice=notice, attempts=attempts, look_again=look_again)
+        return _logged(state, lambda log: _through(state, paths, command)[:1] + ["-v", "-E", log] + _through(state, paths, command)[1:],
+                       run, notice, env=_ssh_environment())
     answers = answers or ssh_server_answers
     for attempt in range(attempts):
         if answers(host, SSH_PORT):
             break
         if attempt + 1 == attempts:
-            raise OwnerVmRefusal(
-                "ssh_unreachable",
-                f"no SSH server answered at {host}:{SSH_PORT} after {attempts} tries; "
-                "nothing was run on the VM",
-            )
+            raise OwnerVmRefusal("ssh_unreachable", UNREACHABLE.format(host=host, port=SSH_PORT, attempts=attempts))
         if attempt == 0 and notice is not None:
             notice(f"Waiting for the VM's SSH server at {host}:{SSH_PORT}…")
         if look_again is not None:
             look_again()
         sleep(SSH_RETRY_SECONDS)
     descriptor, path = tempfile.mkstemp(prefix="chutes_owner_vm_known_hosts_")
-    log_descriptor, log = tempfile.mkstemp(prefix="chutes_owner_vm_ssh_")
-    os.close(log_descriptor)
     try:
         with os.fdopen(descriptor, "w") as stream:
             stream.write(f"{host} {key}\n")
-        code = run(ssh_argv(state, path, command, identity, proxy=proxy, log=log), check=False, **options).returncode
-        lines, offered, authenticated = login_log(Path(log).read_text(errors="replace"))
-        if code == 255 and not authenticated and any("Permission denied" in line for line in lines):
-            raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, offered))
-        for line in lines:
-            if notice is not None:
-                notice(line)
-        if code == 255 and authenticated and notice is not None:
-            notice(BROKEN.format(vm_id=state["vm_id"]))
-        return code
+        return _logged(state, lambda log: ssh_argv(state, path, command, identity, log=log), run, notice)
     finally:
         os.unlink(path)
+
+
+def _logged(state, argv, run, notice, **options) -> int:
+    """Run ssh once, its own messages in a log (``argv(log)``) that is read afterwards: what it says is passed on,
+    and a refused key, a full connection and one that broke are explained."""
+    descriptor, log = tempfile.mkstemp(prefix="chutes_owner_vm_ssh_")
+    os.close(descriptor)
+    try:
+        code = run(argv(log), check=False, **options).returncode
+        lines, offered, authenticated = login_log(Path(log).read_text(errors="replace"))
+    finally:
         os.unlink(log)
+    said = "\n".join(lines)
+    if code == 255 and not authenticated and "Permission denied" in said:
+        raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, offered))
+    if code == 255 and "refused by peer" in said:
+        raise OwnerVmRefusal("ssh_sessions_full", SESSIONS_FULL)
+    if notice is not None:
+        for line in lines:
+            notice(line)
+        if code == 255 and _BROKEN_LOG.search(said):
+            notice(BROKEN.format(vm_id=state["vm_id"]))
+    return code
 
 
 # --- delete: forget the VM on this computer -------------------------------------------------------
@@ -3323,7 +3482,8 @@ def forget(state: dict) -> list:
         st.shred(config)
         removed.append(config)
     vm_id = state["vm_id"]
-    # The tunnel in user space: this VM's own files.
+    # The tunnel in user space: this VM's own files, and its shared connection.
+    removed += end_shared(vm_id, userspace_tunnel_paths(vm_id)[0].parent)
     for path in userspace_tunnel_paths(vm_id):
         if os.path.lexists(path):
             st.shred(path)

@@ -262,30 +262,158 @@ def test_nothing_listening_does_not_answer():
 # --- through the tunnel in user space -------------------------------------------------------------
 
 
-def test_ssh_through_the_user_space_tunnel_runs_vms_tunnel_as_its_proxy(tmp_path):
+@pytest.fixture
+def shared(tmp_path, monkeypatch):
+    """``ssh_run`` through the tunnel in user space, with the ssh client faked."""
+    from owner_vm_support import FakeSsh
+
+    tunnel = tmp_path / "ovm-vm.tunnel.json"
+    tunnel.write_text("{}")
+    state = {**_state(), "vm_id": "vm"}
+    state["ssh"]["authorized_keys"] = {"root": ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey me@laptop"]}
+    monkeypatch.setattr(ovm, "_can_ask", lambda: False)
+    monkeypatch.setattr(ovm.subprocess, "run", FakeSsh().run)
+
+    def start(*logins, codes=(), alive=True):
+        ovm.end_shared("vm", tmp_path)
+        ssh = FakeSsh(logins, codes, alive)
+        monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
+        said = []
+
+        def run(command="id -u", **more):
+            return ovm.ssh_run(state, command, "/home/me/.ssh/key", tunnel=tunnel, notice=said.append,
+                               **{"sleep": lambda seconds: ssh.events.append(("sleep", seconds)), **more})
+
+        return ssh, run, said
+
+    return start
+
+
+def test_every_command_goes_through_one_connection(shared):
+    """The VM answers the tunnel used last: a second one would silence the first. So there is only one."""
     import os
     import shlex
 
     from chutes.entrypoint import vms_tunnel
 
-    tunnel = tmp_path / "ovm-vm.tunnel.json"
-    tunnel.write_text("{}")
-    seen = []
+    ssh, run, said = shared(codes=[0, 7, 0])
+    assert [run("id -u"), run("exit 7"), run(None)] == [0, 7, 0]
+    assert ssh.events == [("master", "quiet"), ("ssh", "id -u"), ("ssh", "exit 7"), ("ssh", None)] and said == []
+    master, *sessions = ssh.argvs
+    proxy = shlex.split(ssh.option(master, "ProxyCommand"))
+    assert proxy[0] == os.environ[vms_tunnel.HELPER_ENV] and proxy[1] == "proxy"
+    assert proxy[proxy.index("--target") + 1] == "10.66.0.1:22"
+    assert {"-N", "-f", "ControlMaster=yes", "HostKeyAlgorithms=ssh-ed25519", "StrictHostKeyChecking=yes"} <= set(master)
+    assert master[-1] == "root@10.66.0.1" and "/home/me/.ssh/key" in master
+    assert "ServerAliveInterval=15" in master and "ServerAliveCountMax=4" in master  # a dead one ends after a minute
+    sockets = {ssh.option(argv, "ControlPath") for argv in ssh.argvs}
+    assert len(sockets) == 1 and all("ControlMaster=no" in argv for argv in sessions)
+    assert all(environment["SHELL"] == "/bin/sh" for environment in ssh.environments)
 
-    def run(argv, check, **kwargs):
-        seen.append((list(argv), kwargs))
-        return SimpleNamespace(returncode=0)
 
-    code = ovm.ssh_run(_state(), "id -u", run=run, sleep=lambda s: None, answers=lambda h, p: True,
-                       tunnel=tunnel)
-    assert code == 0
-    ((argv, kwargs),) = seen
-    proxy = next(value for value in argv if value.startswith("ProxyCommand="))
-    words = shlex.split(proxy.removeprefix("ProxyCommand="))
-    assert words[0] == os.environ[vms_tunnel.HELPER_ENV] and words[1] == "proxy"
-    assert words[words.index("--config") + 1] == str(tunnel) and words[words.index("--target") + 1] == "10.66.0.1:22"
-    assert "ControlMaster=no" in argv and "ControlPath=none" in argv and "HostKeyAlgorithms=ssh-ed25519" in argv
-    assert argv[-2:] == ["root@10.66.0.1", "id -u"] and kwargs["env"]["SHELL"] == "/bin/sh"
+def test_a_new_boot_has_a_connection_of_its_own(tmp_path):
+    state = {**_state(), "vm_id": "vm"}
+    first = ovm.shared_paths(state, tmp_path / "t.json").socket
+    state["boot"]["server_public_key"] = "another"
+    assert ovm.shared_paths(state, tmp_path / "t.json").socket != first
+
+
+def test_a_connection_that_no_longer_answers_is_replaced_and_not_cut(shared):
+    ssh, run, _ = shared()
+    assert run() == 0
+    ssh.alive = False
+    assert run() == 0
+    # "stop" takes nothing new; what still runs over it goes on to its own end.
+    assert ssh.events == [("master", "quiet"), ("ssh", "id -u"), "stop", ("master", "quiet"), ("ssh", "id -u")]
+
+
+def test_the_wait_for_sshd_opens_no_second_tunnel(shared):
+    ssh, run, said = shared("silent", "silent", "ok")
+    looks = []
+    assert run(look_again=lambda: looks.append(1)) == 0
+    wait = ("sleep", ovm.SSH_RETRY_SECONDS)
+    assert ssh.events == [("master", "quiet"), wait, ("master", "quiet"), wait, ("master", "quiet"), ("ssh", "id -u")]
+    assert said == ["Waiting for the VM's SSH server at 10.66.0.1:22…"] and looks == [1, 1]
+    ssh, run, _ = shared(*["silent"] * 3)
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        run(attempts=3)
+    assert refused.value.code == "ssh_unreachable" and "after 3 tries; nothing was run" in str(refused.value)
+
+
+def test_a_refused_key_ends_it_at_once_and_says_what_to_do(shared):
+    ssh, run, _ = shared("refused")
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        run()
+    text = str(refused.value)
+    expected = ovm.fingerprint("ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey")
+    assert refused.value.code == "ssh_key_refused" and ssh.events == [("master", "quiet")]
+    assert f"It takes the key {expected} (me@laptop)" in text and "/home/me/.ssh/key (SHA256:offered)" in text
+    assert "vms vm connect vm --identity KEY_FILE" in text
+
+
+@pytest.mark.parametrize("terminal", [True, False])
+def test_a_key_with_a_passphrase_is_asked_for_on_a_terminal_only(shared, monkeypatch, terminal):
+    ssh, run, _ = shared("passphrase", "ok")
+    monkeypatch.setattr(ovm, "_can_ask", lambda: terminal)
+    if terminal:
+        assert run() == 0
+        assert ssh.events == [("master", "quiet"), ("master", "asks"), ("ssh", "id -u")]
+        # Only its tunnel is out of the terminal's reach: Ctrl+C in one command must not end the others.
+        assert "os.setsid()" in ssh.option(ssh.argvs[1], "ProxyCommand")
+    else:
+        with pytest.raises(ovm.OwnerVmRefusal) as refused:
+            run()
+        assert "needs its passphrase" in str(refused.value) and "ssh-add" in str(refused.value)
+
+
+def test_another_host_key_ends_it(shared):
+    ssh, run, _ = shared("other host")
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        run()
+    assert refused.value.code == "host_key_mismatch" and ssh.events == [("master", "quiet")]
+
+
+def test_a_session_that_breaks_says_how_to_go_on(shared):
+    _, run, said = shared(codes=[(255, "Timeout, server 10.66.0.1 not responding."), (255, "debug1: Exit status 255"), (0, "Shared connection to 10.66.0.1 closed.")])
+    assert run() == 255
+    assert said == ["Timeout, server 10.66.0.1 not responding.", ovm.BROKEN.format(vm_id="vm")]
+    said.clear()
+    assert run("exit 255") == 255 and said == []  # the command's own
+    assert run() == 0 and said == ["Shared connection to 10.66.0.1 closed."]
+
+
+def test_more_sessions_than_the_vm_takes(shared):
+    _, run, _ = shared(codes=[(255, "mux_client_request_session: session request failed: Session open refused by peer")])
+    with pytest.raises(ovm.OwnerVmRefusal) as refused:
+        run()
+    assert refused.value.code == "ssh_sessions_full" and "nothing was run" in str(refused.value)
+
+
+def test_root_s_key_is_found_by_the_vm_s_public_key(tmp_path, monkeypatch):
+    """Its name doesn't matter: the one named at the order, else the one in ~/.ssh whose public key the VM has."""
+    monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "state"))
+    state = {"vm_id": "vm", "ssh": {"authorized_keys": {"root": ["ssh-ed25519 AAAAmine me@laptop"]}}}
+    keys = tmp_path / ".ssh"
+    assert ovm.find_identity(state) is None
+    keys.mkdir()
+    (keys / "id_ed25519.pub").write_text("ssh-ed25519 AAAAother x\n")
+    (keys / "id_ed25519").write_text("private")
+    (keys / "work-laptop-2026.pub").write_text("ssh-ed25519 AAAAmine another comment\n")
+    assert ovm.find_identity(state) is None  # the private key isn't here
+    (keys / "work-laptop-2026").write_text("private")
+    assert ovm.find_identity(state) == keys / "work-laptop-2026"
+    note = ovm.identity_note("vm")
+    note.parent.mkdir()
+    note.write_text(f"{tmp_path / 'elsewhere'}\n")
+    assert ovm.find_identity(state) == keys / "work-laptop-2026"  # it is gone from there
+    (tmp_path / "elsewhere").write_text("private")
+    assert ovm.find_identity(state) == tmp_path / "elsewhere"
+
+
+def test_the_fingerprint_is_the_one_that_ssh_prints():
+    line = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl github"
+    assert ovm.fingerprint(line) == "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 
 
 def _helper(tmp_path, script):

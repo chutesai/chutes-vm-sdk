@@ -1319,3 +1319,54 @@ def gcp_tdx_template_rtmr0(cfv: bytes = TDX_CFV, template=None) -> str:
     from chutes.entrypoint import owner_vm_firmware as fw
 
     return fw.evaluate_rtmr0_template(template or RTMR0_TEMPLATE, hashlib.sha384(cfv).hexdigest())
+
+
+class FakeSsh:
+    """The user's ssh client for a VM's shared connection: a master that comes up (``logins``: ok, silent, refused,
+    passphrase, other host), its socket, and the sessions through it (``codes``)."""
+
+    OFFER = "debug1: Offering public key: {key} ED25519 SHA256:offered explicit"
+
+    def __init__(self, logins=(), codes=(), alive=True):
+        self.logins, self.codes, self.alive = list(logins), list(codes), alive
+        self.events, self.argvs, self.environments = [], [], []
+
+    @staticmethod
+    def option(argv, name):
+        return next((value.split("=", 1)[1] for value in argv if value.startswith(name + "=")), None)
+
+    def run(self, argv, **options):
+        import subprocess
+        from pathlib import Path
+
+        argv = list(argv)
+        socket = Path(self.option(argv, "ControlPath"))
+        if "-O" in argv:
+            self.events.append(argv[argv.index("-O") + 1])
+            socket.unlink(missing_ok=True)
+            return subprocess.CompletedProcess(argv, 0, b"", b"")
+        if "ControlMaster=yes" in argv:
+            login = self.logins.pop(0) if self.logins else "ok"
+            identity = argv[argv.index("-i") + 1] if "-i" in argv else None
+            self.events.append(("master", "asks" if "BatchMode=yes" not in argv else "quiet"))
+            self.argvs.append(argv)
+            log = {"ok": 'Authenticated to 10.66.0.1 (via proxy) using "publickey".',
+                   "silent": "Connection timed out during banner exchange\nConnection to UNKNOWN port 65535 timed out",
+                   "refused": self.OFFER.format(key=identity) + "\nroot@10.66.0.1: Permission denied (publickey).",
+                   "passphrase": self.OFFER.format(key=identity) + "\ndebug1: Server accepts key: x\nroot@10.66.0.1: Permission denied (publickey).",
+                   "other host": "Host key verification failed."}[login]
+            Path(argv[argv.index("-E") + 1]).write_text("OpenSSH_9.6p1\ndebug1: Connecting\n" + log + "\n")
+            if login == "ok":
+                socket.touch()
+            return subprocess.CompletedProcess(argv, 0 if login == "ok" else 255)
+        assert self.option(argv, "ProxyCommand") == "false"  # never a tunnel of its own
+        if argv[-1] == "true":
+            return subprocess.CompletedProcess(argv, 0 if self.alive else 255, b"", b"")
+        self.events.append(("ssh", None if argv[-1].startswith("root@") else argv[-1]))
+        self.argvs.append(argv)
+        self.environments.append(options.get("env"))
+        code = self.codes.pop(0) if self.codes else 0
+        if isinstance(code, tuple):
+            code, said = code
+            Path(argv[argv.index("-E") + 1]).write_text(said + "\n")
+        return subprocess.CompletedProcess(argv, code)

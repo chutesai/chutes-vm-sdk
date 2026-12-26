@@ -17,7 +17,7 @@ from chutes.entrypoint import owner_trust
 from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import owner_vm_state as st
 from chutes.entrypoint import website_auth as auth
-from owner_vm_support import OWNER, REVIEW, SSH_KEY, TOKEN, VM_ID, World
+from owner_vm_support import OWNER, REVIEW, SSH_KEY, TOKEN, VM_ID, FakeSsh, World
 from runtime_statement_support import FakeResponse, fake_session
 from test_owner_vm_gpu import gpus
 
@@ -713,14 +713,10 @@ def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_
     _unlocked(monkeypatch)
     wgquick, seen = [], {}
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
-    monkeypatch.setattr(ovm, "tunnel_ssh_answers", lambda helper, tunnel, host, port: True)
-
-    def ssh(argv, check, **kwargs):
-        seen.update(argv=argv, env=kwargs.get("env"))
-        return type("Completed", (), {"returncode": 3})()
-
-    monkeypatch.setattr(ovm.subprocess, "run", ssh)
+    ssh = FakeSsh(codes=[3])
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     outcome = run("vm", "connect", VM_ID, "--", "uname", "-a")
+    seen.update(argv=ssh.argvs[0], command=ssh.argvs[1][-1], env=ssh.environments[0])
     assert outcome.exit_code == 3, outcome.output
     assert wgquick == [] and not (wg_dir / f"{ovm.WG_IFACE}.conf").exists()
     tunnel, known_hosts = ovm.userspace_tunnel_paths(VM_ID, wg_dir)
@@ -732,7 +728,7 @@ def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_
     assert oct(tunnel.stat().st_mode & 0o777) == "0o600"
     assert known_hosts.read_text() == "10.66.0.1 ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey\n"
     assert any(value.startswith("ProxyCommand=") and str(tunnel) in value for value in seen["argv"])
-    assert seen["argv"][-1] == "uname -a" and seen["env"]["SHELL"] == "/bin/sh"
+    assert seen["command"] == "uname -a" and seen["env"]["SHELL"] == "/bin/sh"
     assert "Tunnel: in user space -> 10.66.0.1" in outcome.stderr and "Tunnel" not in outcome.stdout
     # The VM's delete forgets its tunnel files with the rest.
     removed = ovm.forget(st.load(VM_ID))
@@ -788,21 +784,22 @@ def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_s
     it alone. Another root key leaves ssh's own choice (--identity names one)."""
     make_site(saved=True)
     _unlocked(monkeypatch)
-    monkeypatch.setattr(ovm, "tunnel_ssh_answers", lambda helper, tunnel, host, port: True)
-    seen = []
-    monkeypatch.setattr(ovm.subprocess, "run", lambda argv, check, **kwargs: seen.append(argv) or
-                        type("Completed", (), {"returncode": 0})())
+    ssh = FakeSsh()
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     assert run("vm", "connect", VM_ID, "--", "id").exit_code == 0
-    assert "-i" not in seen[-1]
+    assert "-i" not in ssh.argvs[0]
     public, private = auth.profile_ssh_identity("vms")
 
     def root_key(value):
         value["ssh"]["authorized_keys"]["root"] = [public]
 
     st.update(VM_ID, root_key)
+    ssh = FakeSsh()
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
+    ovm.end_shared(VM_ID, wg_dir)
     outcome = run("vm", "connect", VM_ID, "--", "id")
     assert outcome.exit_code == 0, outcome.output
-    argv = seen[-1]
+    argv = ssh.argvs[0]
     assert argv[argv.index("-i") + 1] == private and "IdentitiesOnly=yes" in argv
 
 
@@ -822,20 +819,67 @@ def test_connect_goes_on_with_a_vm_that_restarted(make_site, monkeypatch, wg_dir
         state["ssh"]["host_key"] = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey"
         return ovm.Outcome(outcome, state, {"endpoint": {"host": "203.0.113.7", "wg_port": 40123}})
 
-    def answers(helper, tunnel, host, port):
-        return json.loads(tunnel.read_text())["peer_public_key"] == st.b64(b"n" * 32)
+    class Ssh(FakeSsh):
+        def run(self, argv, **options):
+            if "ControlMaster=yes" in argv:
+                new = json.loads(ovm.userspace_tunnel_paths(VM_ID, wg_dir)[0].read_text())["peer_public_key"] == st.b64(b"n" * 32)
+                self.logins = ["ok" if new else "silent"]
+            return super().run(argv, **options)
 
-    commands = []
+    ssh = Ssh()
     monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
-    monkeypatch.setattr(ovm, "tunnel_ssh_answers", answers)
     monkeypatch.setattr(ovm.time, "sleep", lambda seconds: None)
-    monkeypatch.setattr(ovm.subprocess, "run", lambda argv, check, **kwargs: commands.append(argv[-1]) or
-                        type("Completed", (), {"returncode": 0})())
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     outcome = run("vm", "connect", VM_ID, "--", "uptime")
     if looks:
         assert outcome.exit_code == 0, outcome.output
-        assert commands == ["uptime"] and outcome.stdout == ""
+        assert [event for event in ssh.events if event[0] == "ssh"] == [("ssh", "uptime")] and outcome.stdout == ""
         assert outcome.stderr.count("The VM had restarted and waited for its unlock.") == 1
     else:
         # A boot that this very command unlocked is only waited for.
-        assert outcome.exit_code != 0 and "ssh_unreachable" in outcome.output and commands == []
+        assert outcome.exit_code != 0 and "ssh_unreachable" in outcome.output
+        assert not [event for event in ssh.events if event[0] == "ssh"]
+
+
+def test_a_second_command_uses_the_open_connection_and_asks_nobody(make_site, monkeypatch, wg_dir):
+    """The site and the VM's boot stage are asked once: afterwards the open connection is enough, unless the
+    command names a choice for an unlock or its backups."""
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    runs, real = [], ovm.OwnerVmClient.run
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", lambda self, **given: runs.append(1) or _saved_boot(real(self, **given)))
+    ssh = FakeSsh()
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
+    for command in ("one", "two", "three"):
+        outcome = run("vm", "connect", VM_ID, "--", command)
+        assert outcome.exit_code == 0 and outcome.stdout == "", outcome.output
+    assert runs == [1] and "Through this computer's open connection to the VM." in outcome.stderr
+    assert ssh.events == [("master", "quiet"), ("ssh", "one"), ("ssh", "two"), ("ssh", "three")]
+    assert run("vm", "connect", VM_ID, "--without-volumes", "--", "four").exit_code == 0 and runs == [1, 1]
+    # Its delete ends it.
+    ovm.forget(st.load(VM_ID))
+    assert ssh.events[-1] == "exit" and not list(wg_dir.glob(f"ovm-{VM_ID}*"))
+
+
+def _saved_boot(outcome):
+    """The boot that an unlock keeps in the owner state."""
+    st.update(VM_ID, lambda value: value.update(boot=outcome.state["boot"], ssh=outcome.state["ssh"]))
+    return outcome
+
+
+def test_a_command_waits_while_another_one_connects(make_site, monkeypatch, wg_dir):
+    make_site(saved=True)
+    _unlocked(monkeypatch)
+    real, busy = ovm.OwnerVmClient.run, [1, 1]
+
+    def fake_run(self, **given):
+        if busy:
+            busy.pop()
+            raise ovm.OwnerVmRefusal("unlock_in_progress", "another unlock of this VM is running here")
+        return real(self, **given)
+
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", fake_run)
+    monkeypatch.setattr(ovm.subprocess, "run", FakeSsh().run)
+    monkeypatch.setattr(ovm.time, "sleep", lambda seconds: None)
+    outcome = run("vm", "connect", VM_ID, "--", "id")
+    assert outcome.exit_code == 0 and outcome.stderr.count("Another command of this computer is connecting to this VM") == 1

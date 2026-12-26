@@ -69,7 +69,15 @@ Unlock and connect:
 vms vm connect VM_ID
 ```
 
-After the first unlock, make a new backup: Connect refuses while your backup is out of date. `--status` says whether your backup restores access.
+If your SSH private key isn’t in one of ssh’s usual files, such as `~/.ssh/id_ed25519`, name its file.
+
+Connect with your key file:
+
+```
+vms vm connect VM_ID --identity KEY_FILE
+```
+
+After the first unlock, Connect stops until you make a new backup, with a new file name. Then run `vms vm connect VM_ID` again. `--status` says whether your backup restores access.
 
 Check the backup:
 

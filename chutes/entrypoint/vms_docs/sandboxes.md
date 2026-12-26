@@ -44,18 +44,18 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.8.12-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.13-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
 
 Install:
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
-python -m pip install ./chutes_sandboxes-0.8.12-py3-none-any.whl
+python -m pip install ./chutes_sandboxes-0.8.13-py3-none-any.whl
 ```
 
-Client 0.8.12 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+Client 0.8.13 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
 
-Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/0b4cc5bec8c337806278ce484000abc69b68a298), commit `0b4cc5bec8c337806278ce484000abc69b68a298`.
+Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/0b2b430a77b32b47e26def7095ba17d8e4ea9032), commit `0b2b430a77b32b47e26def7095ba17d8e4ea9032`.
 
 ## Check a model first
 
@@ -94,7 +94,7 @@ What AMD SEV-SNP’s attestation rests on:
 
 ## OpenShell variant
 
-A sandbox created with `sandbox_variant: "openshell"` runs its workload under OpenShell v0.1.10, NVIDIA’s agent sandbox, inside an Isolated VM on Intel TDX of image 1.25.3-os1, behind this site’s egress fence. Its signed records carry OpenShell’s binary digests, its network policy with every live revision, and OpenShell’s allow, deny and audit decisions. Make, seal and check one with the client and its `verify` extra:
+A sandbox created with `sandbox_variant: "openshell"` runs its workload under OpenShell v0.1.10, NVIDIA’s agent sandbox, inside an Isolated VM on Intel TDX of image 1.25.6-os1, behind this site’s egress fence. Its signed records carry OpenShell’s binary digests, its network policy with every live revision, and OpenShell’s allow, deny and audit decisions. Make, seal and check one with the client and its `verify` extra:
 
 Create an OpenShell variant sandbox:
 
@@ -147,7 +147,7 @@ File operations on an OpenShell sandbox (reading and writing files, the director
 
 The outer fence is derived from the policy’s endpoints and the providers’ profile endpoints, one egress rule per host, fixed at the create and never widened. A live revision of the network policy (`python -m chutes_sandboxes.openshell policy`) may add, narrow or remove endpoints inside it; the filesystem, Landlock and process sections cannot change. Audit endpoints are allowed and labelled “Audit, not enforced” in every record, view and export.
 
-Provider credentials are sealed to the VM by the client, never through this site: no browser verifies an attestation. Before it seals, the client checks the running sandbox’s attestation itself against its own pin table, not the service’s pins: it seals to the variant’s members of image 1.25.3-os1 on the five Google Cloud Intel TDX firmware builds this release admits. Values come from named environment variables (`--from-env`) or an inherited file descriptor (`--from-fd`), never from the command line. The workload sees placeholders only; OpenShell substitutes a value only on the endpoints, binaries and placements its profile binds it to.
+Provider credentials are sealed to the VM by the client, never through this site: no browser verifies an attestation. Before it seals, the client checks the running sandbox’s attestation itself against its own pin table, not the service’s pins: it seals to the variant’s members of images 1.25.3-os1 and 1.25.6-os1, each on the Google Cloud Intel TDX firmware builds that the client’s table lists for it. Values come from named environment variables (`--from-env`) or an inherited file descriptor (`--from-fd`), never from the command line. The workload sees placeholders only; OpenShell substitutes a value only on the endpoints, binaries and placements its profile binds it to.
 
 Seal a provider credential to the VM:
 

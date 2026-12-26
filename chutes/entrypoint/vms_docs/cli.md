@@ -140,6 +140,7 @@ VM commands:
 vms vm key-backup VM_ID --out BACKUP_FILE
 vms vm key-backup VM_ID --status
 vms vm connect VM_ID
+vms vm connect VM_ID --identity KEY_FILE
 vms vm connect VM_ID --backup-dir BACKUP_DIR
 vms vm unlock VM_ID --watch
 vms vm unlock VM_ID --rescue

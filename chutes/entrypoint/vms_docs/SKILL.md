@@ -93,7 +93,9 @@ vms vm rm ID --yes --json
 
 The VM's keys are made on this computer and backed up into the backup directory (the passphrase is
 read from the file). Run the VM commands on the computer that created it.
-`vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
+`vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here). Several run at once,
+also beside the user's open shell, since 0.7.1-vms.16. If the VM refuses the SSH key (`ssh_key_refused`), the error
+names the key it takes: ask the user for that private key's file and add `--identity FILE`. Don't try it again without.
 
 ## GPUs by the hour
 
@@ -132,7 +134,8 @@ vms rm ID --yes --json                  # done: this ends the charge
 - A VM can have GPUs only while `vms offers --kind gpu --json` lists a size with `"workload": "vm"`. Without one, the
   order ends with exit 9 and nothing is made. With one: `vms vm create --gpu h200 --os-volume 300 --ttl 8h
   --backup-dir vm-keys --passphrase-file pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
-  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). A day after the stop the
+  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). With your own image, you
+  also pay while the image is written to the disk. A day after the stop the
   VM and everything on its disk are deleted for good (`rental.disk.erased_at` in `vms vm get`); starting it before that needs a free GPU.
   After `vms vm start ID --ttl 4h`, unlock it at once (`vms vm wait ID --for locked`, then
   `vms vm unlock ID`): the wait for an unlock is charged.

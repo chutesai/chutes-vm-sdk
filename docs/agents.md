@@ -418,6 +418,11 @@ They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client shi
   mode 0600) and the pinned known_hosts, and prints an `ssh` line that runs `vms-tunnel` as its
   `ProxyCommand`; `vms connect --iface IFACE --down` removes them. A job's application ports are
   at the overlay address, which only a tunnel interface routes.
+- All `vms vm connect` of one computer share one connection to a VM, so several commands and shells run at
+  once. It stays for 10 minutes after the last one, and one that has died ends within about a minute (exit 255).
+- Root's SSH key is found by itself: the one that `vms vm create` gave the VM, or the one in `~/.ssh` or the ssh
+  agent whose public key the VM has. `--identity FILE` names another. A refused key is `ssh_key_refused`; the
+  error names the key that the VM takes. The same command again gives the same answer.
 - `vms vm connect ID [-- COMMAND]` unlocks the VM if it waits, then runs ssh as root through
   `vms-tunnel`, pinned to the host key its boot stage reported; `--tunnel-only` prints that `ssh`
   line instead.

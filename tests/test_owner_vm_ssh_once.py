@@ -462,29 +462,6 @@ def test_the_fingerprint_is_the_one_that_ssh_prints():
     assert ovm.fingerprint(line) == "SHA256:+DiY3wvvV6TuJJhbpZisF/zLDA0zPMSvHdkr4UvCOqU"
 
 
-def _helper(tmp_path, script):
-    path = tmp_path / "vms-tunnel"
-    path.write_text("#!/bin/sh\n" + script)
-    path.chmod(0o755)
-    return str(path)
-
-
-def test_the_probe_through_the_tunnel_reads_the_servers_identification(tmp_path):
-    record = tmp_path / "argv"
-    helper = _helper(tmp_path, f'echo "$@" > {record}\nprintf "SSH-2.0-OpenSSH_9.9\\r\\n"\nexec sleep 30\n')
-    assert ovm.tunnel_ssh_answers(helper, tmp_path / "t.json", "10.66.0.1", 22, timeout=5) is True
-    assert record.read_text().split() == [
-        "proxy", "--config", str(tmp_path / "t.json"), "--target", "10.66.0.1:22", "--timeout", "5",
-    ]
-
-
-@pytest.mark.parametrize("script", ["exit 1\n", 'printf "HTTP/1.1 400\\r\\n"\nexit 0\n', "exec sleep 30\n"],
-                         ids=["fails", "not-ssh", "silent"])
-def test_the_probe_through_the_tunnel_is_false_without_an_ssh_server(tmp_path, script):
-    helper = _helper(tmp_path, script)
-    assert ovm.tunnel_ssh_answers(helper, tmp_path / "t.json", "10.66.0.1", 22, timeout=1) is False
-
-
 def test_the_tunnel_network_holds_both_addresses():
     assert ovm._tunnel_network("10.66.0.2", "10.66.0.1") == "10.66.0.0/30"
     assert ovm._tunnel_network("10.66.0.9", "10.66.0.1") == "10.66.0.0/28"

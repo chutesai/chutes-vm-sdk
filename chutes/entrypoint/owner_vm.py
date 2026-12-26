@@ -3209,49 +3209,6 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, l
     return argv
 
 
-def tunnel_ssh_answers(helper: str, tunnel_file, host: str, port: int = SSH_PORT,
-                       timeout: float = SSH_PROBE_TIMEOUT_SECONDS, *, popen=subprocess.Popen,
-                       clock=time.monotonic) -> bool:
-    """:func:`ssh_server_answers` through the tunnel in user space: ``vms-tunnel proxy`` to
-    ``host:port`` and the server's identification line on its output within ``timeout``. Nothing
-    is sent (its input stays open and empty) and the helper is stopped after."""
-    import selectors
-
-    argv = [helper, "proxy", "--config", str(tunnel_file), "--target", f"{host}:{port}",
-            "--timeout", str(max(1, int(timeout)))]
-    try:
-        process = popen(argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE,  # nosec B603 - fixed argv
-                        stderr=subprocess.DEVNULL)
-    except OSError:
-        return False
-    # The helper's own --timeout bounds the connection; the identification line follows at once.
-    deadline = clock() + timeout + 2
-    received, pending = 0, b""
-    try:
-        with selectors.DefaultSelector() as selector:
-            selector.register(process.stdout, selectors.EVENT_READ)
-            while received < SSH_PROBE_MAX_BYTES:
-                remaining = deadline - clock()
-                if remaining <= 0 or not selector.select(remaining):
-                    return False
-                chunk = os.read(process.stdout.fileno(), 512)
-                if not chunk:
-                    return False
-                received += len(chunk)
-                *lines, pending = (pending + chunk).split(b"\n")
-                if any(line.startswith(b"SSH-") for line in lines):
-                    return True
-        return False
-    finally:
-        with contextlib.suppress(OSError):
-            process.kill()
-        with contextlib.suppress(OSError, subprocess.SubprocessError):
-            process.wait(timeout=5)
-        for stream in (process.stdin, process.stdout):
-            with contextlib.suppress(OSError):
-                stream.close()
-
-
 def ssh_server_answers(host: str, port: int = SSH_PORT, timeout: float = SSH_PROBE_TIMEOUT_SECONDS,
                        *, connect=socket.create_connection, clock=time.monotonic) -> bool:
     """Whether an SSH server answers at ``host:port``: a TCP connection opens and the server's

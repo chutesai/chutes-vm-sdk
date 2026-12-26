@@ -390,9 +390,10 @@ def test_every_other_container_needs_its_trust_file(world, monkeypatch, tmp_path
     outcome = _invoke("exec", "--json", CONTAINER, "--", "true")
     assert outcome.exit_code == 125 and world.established == [] and world.ran == []
     assert _error(outcome)["code"] == "trust_file_required"
-    # What its owner can do on this computer.
+    # What its owner can do on this computer: in the message, the only thing that a terminal shows.
     for words in (f"~/.chutes/trust/{JOB}.json", "vms.ssh-ed25519", "--identity", f"vms container ssh {CONTAINER} --via gateway"):
-        assert words in _error(outcome)["hint"]
+        assert words in _error(outcome)["message"]
+    assert "Copy ~/.chutes/trust" in _invoke("exec", CONTAINER, "--", "true").output
     # The folder that the file is copied into.
     assert stat.S_IMODE((tmp_path / "chutes" / "trust").stat().st_mode) == 0o700
 

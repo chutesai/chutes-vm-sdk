@@ -18,7 +18,7 @@ from owner_vm_support import FakeSsh
 HOST_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIHostKeyForTheOwnerVmSshOnceTests0000000000"
 RESCUE_KEY = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIRescueKeyForTheOwnerVmSshOnceTests000000000"
 MINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey me@laptop"
-KEY = "/home/me/.ssh/key"
+KEY = "/keys/mine"
 
 
 def _state(rescue=False, root=(MINE,)):
@@ -229,7 +229,7 @@ def tunnel(tmp_path):
     started = []
 
     def start(vm_id):
-        words = ["vms-tunnel", "-c", "import time; time.sleep(60)", "proxy", "--config", f"/home/other/.config/chutes/wg/ovm-{vm_id}.tunnel.json", "--target", "10.66.0.1:22"]
+        words = ["vms-tunnel", "-c", "import time; time.sleep(60)", "proxy", "--config", f"/other/wg/ovm-{vm_id}.tunnel.json", "--target", "10.66.0.1:22"]
         process = subprocess.Popen(words, executable=sys.executable)
         started.append(process)
         assert _wait_for(lambda: process.pid in ovm.vm_tunnels(vm_id))
@@ -314,8 +314,8 @@ def test_a_look_that_cannot_be_made_refuses_nobody(quick, monkeypatch):
 
 
 def test_the_process_list_of_a_mac(monkeypatch):
-    said = """  101 /Users/margaret/.chutes-vms/chutes vms/bin/vms-tunnel proxy --config /Users/margaret/.config/chutes/wg/ovm-one.tunnel.json --target 10.66.0.1:22
-  102 /Users/margaret/.chutes-vms/bin/python3.12 -I /x/tunnel_keeper.py /x/vms-tunnel proxy --config /y/ovm-one.tunnel.json --target 10.66.0.1:22
+    said = """  101 /opt/chutes vms/bin/vms-tunnel proxy --config /opt/wg/ovm-one.tunnel.json --target 10.66.0.1:22
+  102 /opt/python3.12 -I /x/tunnel_keeper.py /x/vms-tunnel proxy --config /y/ovm-one.tunnel.json --target 10.66.0.1:22
   103 vms-tunnel proxy --config /y/ovm-two.tunnel.json --target 10.66.0.1:22
   104 grep vms-tunnel proxy ovm-one.tunnel.json
 """

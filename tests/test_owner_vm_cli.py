@@ -430,7 +430,7 @@ def test_a_vm_without_state_on_this_computer_is_named(monkeypatch, tmp_path):
 
 @pytest.mark.parametrize("command", [(), ("--", "uptime")])
 def test_connect_from_a_computer_without_the_vms_keys_says_so(monkeypatch, tmp_path, command):
-    """Not "sign in again". The website knows the VM as this account's; one that it doesn't know goes on as before."""
+    """Not "sign in again". The website knows the VM as this account's; one that it doesn't know is for the other ways to connect."""
     from chutes import vms_api
 
     monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))

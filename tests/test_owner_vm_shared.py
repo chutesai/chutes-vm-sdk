@@ -14,7 +14,7 @@ from chutes.entrypoint import owner_vm_shared as shared
 from owner_vm_support import FakeMaster
 
 MINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey me@laptop"
-KEY = "/home/me/.ssh/key"
+KEY = "/keys/mine"
 WAIT = ("sleep", ovm.SSH_RETRY_SECONDS)
 
 
@@ -266,7 +266,7 @@ def _process(words, tmp_path):
 
 
 def test_beside_an_older_version_s_shell_nothing_is_made(vm, ssh, tmp_path):
-    process = _process(["vms-tunnel", "proxy", "--config", f"/home/other/ovm-{vm['vm_id']}.tunnel.json"], tmp_path)
+    process = _process(["vms-tunnel", "proxy", "--config", f"/other/ovm-{vm['vm_id']}.tunnel.json"], tmp_path)
     client = ssh()
     try:
         error = refused(lambda: connect(vm, client))

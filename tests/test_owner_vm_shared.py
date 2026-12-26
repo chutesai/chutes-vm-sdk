@@ -391,15 +391,13 @@ def test_the_number_of_a_predecessor_is_not_taken_for_the_holder_s(vm, monkeypat
     assert (found.pid, found.what, found.computer, found.sure) == (str(os.getpid()), "tunnel", "", True)
 
 
-def test_a_command_s_own_ssh_ends_with_it(vm, tmp_path):
+def test_a_command_s_own_ssh_ends_with_it(vm):
     """With --wg-quick the ssh is no tunnel of its own and holds no lock: it would go on beside the new connection."""
     import signal
 
-    ssh = tmp_path / "ssh"
-    ssh.symlink_to(sys.executable)
     code = ("import subprocess, sys\nfrom chutes.entrypoint import owner_vm\n"
             f"with owner_vm.only_connection({vm['vm_id']!r}):\n"
-            f"    child = subprocess.Popen(['ssh', '-c', 'import time; time.sleep(60)'], executable={str(ssh)!r})\n"
+            "    child = subprocess.Popen(['ssh', '-c', 'while :; do sleep 1; done'], executable='/bin/sh')\n"
             "    print(child.pid, flush=True)\n    child.wait()\n    child.wait()\n")
     holder = subprocess.Popen([sys.executable, "-c", code], stdout=subprocess.PIPE)
     child = int(holder.stdout.readline())

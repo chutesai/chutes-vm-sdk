@@ -356,6 +356,9 @@ def _terminal_hint(session: _Session, code: int) -> Optional[str]:
     error = session.error
     if error is None or not error.hint or code == EXIT_OK or error.exit_code != code:
         return None
+    if error.hint in (_HINTS[EXIT_FUNDS], _HINTS[EXIT_RATE_LIMITED], _HINTS[EXIT_PLATFORM]):
+        # To run the command again is general advice, which isn't right after every command.
+        return None
     return None if re.split(r"[,.;:]", error.hint)[0].lower() in error.message.lower() else error.hint
 
 

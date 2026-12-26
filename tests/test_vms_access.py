@@ -408,7 +408,7 @@ def test_vms_ssh_with_a_containers_id_names_the_command_that_takes_it(monkeypatc
     monkeypatch.setattr(confidential, "_resolve_target", lookup)
     monkeypatch.setattr(website_auth, "default_profile", lambda: "vms")
     outcome = _invoke("ssh", CONTAINER)
-    assert outcome.exit_code == 2 and "--job JOB_ID" in outcome.output and "vms container ssh ID" in outcome.output
+    assert outcome.exit_code == 2 and "--job JOB_ID" in outcome.output and "vms container ssh ID" in outcome.output and "For a VM: vms vm connect ID" in " ".join(outcome.output.split())
     monkeypatch.setattr(website_auth, "default_profile", lambda: None)
     assert isinstance(_invoke("ssh", CONTAINER).exception, NotConfigured)
 

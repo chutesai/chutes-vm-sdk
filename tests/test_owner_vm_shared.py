@@ -111,6 +111,8 @@ def test_a_busy_vm_keeps_its_connection(vm, ssh):
     assert error.code == "vm_connection_busy" and f"vms vm connect {vm['vm_id']} --take-over" in str(error)
     assert client.events == [("master", "quiet")]
     assert shared.ANSWER_SECONDS > 15 * 5  # longer than ssh itself waits for the VM
+    said = shared.cli_contract.classify(error)
+    assert (said.exit_code, said.retryable, said.hint) == (8, True, None)
 
 
 def test_a_master_that_does_not_even_say_so_is_there(vm, ssh, monkeypatch):
@@ -162,6 +164,9 @@ def test_what_waiting_does_not_change_ends_it_at_once(vm, ssh, start, code):
         assert "Tried: none, neither ~/.ssh nor your ssh agent has it" in str(error) and "passphrase" not in str(error)
     if start == "other tunnel":
         assert "(process 4711)" in str(error)
+    if start == "locked out":
+        said = shared.cli_contract.classify(error)
+        assert (said.exit_code, said.retryable) == (11, True)
 
 
 @pytest.mark.parametrize("somebody", [True, False])

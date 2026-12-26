@@ -109,6 +109,9 @@ _CODE_EXITS = {
     "volume_unknown": EXIT_NOT_FOUND,
     "wait_timeout": EXIT_TIMEOUT,
     "vm_connection_open": EXIT_CONFLICT,
+    # An own VM that is there and doesn't answer over the open connection, or lets nobody in for a while: later.
+    "vm_connection_busy": EXIT_TIMEOUT,
+    "ssh_locked_out": EXIT_RATE_LIMITED,
     "input_required": EXIT_USAGE,
     "confirmation_required": EXIT_USAGE,
     "usage_error": EXIT_USAGE,
@@ -181,6 +184,7 @@ _RETRYABLE_CODES = frozenset(
         "broker_unavailable",
         "owner_vm_volume_operation_pending",
         "volume_platform_unanswered",
+        "vm_connection_busy",
         "stage0_unreachable",
         "idempotency_in_progress",
     }

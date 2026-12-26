@@ -400,7 +400,7 @@ def _lookup_or_exit(lookup, *args, **kwargs):
         if website_auth.default_profile() is None:
             raise
         cli_contract.fail(cli_contract.InputError(
-            "Name the container's job: --job JOB_ID (job_id in vms get ID --json). For a shell with the container's id: vms container ssh ID."
+            "Name the container's job: --job JOB_ID (job_id in vms get ID --json). For a shell with the container's id: vms container ssh ID. For a VM: vms vm connect ID."
         ))
     except ApiLookupError as exc:
         err_console.print(f"[red]{_console_text(exc)}[/red]")

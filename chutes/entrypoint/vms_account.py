@@ -3,6 +3,7 @@ and the balance, read from the vms API (``/api/v1``) with the vms API key."""
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from typing import Optional
 
 import requests
@@ -401,14 +402,87 @@ def _sub_profile(ctx: typer.Context, profile):
     return profile if profile is not None else (ctx.obj or {}).get("profile")
 
 
+# What a line of usage is, by the site's ``runtime``.
+USAGE_KINDS = {
+    "gcp": "Container", "bare-metal": "Container", "owner-vm": "VM", "volume": "Volume", "vm-image": "VM image",
+    "container-image": "Encrypted image", "endpoint": "Endpoint traffic", "sandbox": "Sandbox VM time",
+}
+USAGE_PLACES = {"gcp": "Traditional Cloud", "bare_metal": "bare metal"}
+STORED = ("volume", "vm-image", "container-image")
+
+
+def usage_what(item: dict) -> str:
+    """``Container, bare metal, 1 × NVIDIA H200``: what it is, where it ran, and its GPUs or machine."""
+    runtime, gpu = item.get("runtime"), item.get("gpu")
+    kind = "VM volume" if runtime == "volume" and item.get("volume_kind") == "vm" else USAGE_KINDS.get(runtime, runtime)
+    if item.get("unit") is not None:
+        return _inert(kind)
+    parts = [kind, None if runtime in STORED else USAGE_PLACES.get(item.get("destination"))]
+    if isinstance(gpu, dict) and gpu.get("model"):
+        parts.append(vms_gpus.gpus_text(gpu))
+    elif item.get("cls") == "bare_metal_gpu":
+        parts.append("with GPUs")  # a site that doesn't name them
+    else:
+        parts.append(item.get("machine_type") or TEE_NAMES.get(item.get("tee_type")))
+    return _inert(", ".join(str(part) for part in parts if part))
+
+
+def _usage_time(moment) -> str:
+    at = _number(moment)
+    return "" if at is None else datetime.fromtimestamp(at, timezone.utc).strftime("%Y-%m-%d %H:%M")
+
+
+def _usage_row(item: dict) -> tuple:
+    quantity, unit = _number(item.get("quantity")) or 0.0, item.get("unit")
+    if unit is None:
+        amount = f"{_number(item.get('hours')) or 0.0:.2f}"
+    else:
+        amount = {"byte": f"{quantity / 2**30:.3f} GiB", "second": f"{quantity / 3600:.2f}"}.get(unit, _inert(f"{quantity:g} {unit}"))
+    if item.get("ended_at") is not None or unit is not None:
+        until = _usage_time(item.get("ended_at"))
+    elif item.get("runtime") in STORED:
+        until = "stored"
+    else:
+        until = "running" if item.get("running") else "stopped"
+    cost = _number(item.get("cost"))
+    return (
+        _inert(item.get("name") or item.get("id")), usage_what(item), _usage_time(item.get("started_at")), until, amount,
+        "" if cost is None else f"${cost:.4f}",
+    )
+
+
+def usage_lines(answer: dict, *, everything: bool = False) -> list:
+    """A month's usage for people: the sum, then a line for each thing that was used, what still runs first."""
+    rows = [item for item in answer.get("items") or () if isinstance(item, dict)]
+    rows.sort(key=lambda item: item.get("ended_at") is not None)
+    total, now, lines = _number(answer.get("month_to_date")), _number(answer.get("hourly_now")), []
+    if total is not None:
+        lines.append(
+            f"{_inert(answer.get('month'))}: ${total:.4f}" + (f", and ${now:.4f} an hour now" if now else "") + "."
+        )
+    if not rows and not total:
+        return [*lines, "Nothing was used in this month."]
+    if rows:
+        table = [("NAME", "WHAT", "FROM (UTC)", "TO (UTC)", "HOURS", "AMOUNT"), *(_usage_row(item) for item in rows)]
+        widths = [max(len(row[column]) for row in table) for column in range(6)]
+        lines += [
+            "  ".join(cell.rjust(width) if column > 3 else cell.ljust(width) for column, (cell, width) in enumerate(zip(row, widths)))
+            for row in table
+        ]
+    other = None if total is None else total - sum(_number(item.get("cost")) or 0.0 for item in rows)
+    if other is not None and not everything and other > 0.0001 * (len(rows) + 1):
+        lines.append(f"The month's sum also has ${other:.4f} for endpoint traffic and sandbox VM time: --all lists them.")
+    return lines
+
+
 @billing_app.command("usage")
 def usage(
     ctx: typer.Context,
     profile: Optional[str] = typer.Option(None, help=PROFILE_HELP),
     month: Optional[str] = typer.Option(None, "--month", help="YYYY-MM (default: this month)."),
-    all_: bool = typer.Option(False, "--all", help="Every usage line, not only this month's."),
+    all_: bool = typer.Option(False, "--all", help="Also list endpoint traffic and sandbox VM time."),
 ):
-    """Metered usage and charges for a month."""
+    """What you used in a month: what, from when to when, its hours and its amount in that month."""
     try:
         name = site(_sub_profile(ctx, profile))
         if month is not None and not (len(month) == 7 and month[4] == "-" and month.replace("-", "").isdigit()):
@@ -418,10 +492,9 @@ def usage(
     except ERRORS as exc:
         cli_contract.fail(exc)
     answer = answer if isinstance(answer, dict) else {"value": answer}
-    for key in ("total", "total_usd", "charged_usd"):
-        if isinstance(answer.get(key), (int, float)):
-            typer.echo(f"{key}: ${answer[key]:.4f}")
-    cli_contract.result("usage", None, month=month, **{k: v for k, v in answer.items() if k != "month"})
+    for line in usage_lines(answer, everything=all_):
+        typer.echo(line)
+    cli_contract.result("usage", None, month=answer.get("month") or month, **{k: v for k, v in answer.items() if k != "month"})
 
 
 @billing_app.command("pricing")

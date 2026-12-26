@@ -77,7 +77,7 @@ def saved(monkeypatch, tmp_path):
     order are under test here."""
     verifications = []
 
-    def ensure_saved(profile, review_id, approve=False):
+    def ensure_saved(profile, review_id, approve=False, ordered_here=False):
         return {"review_id": review_id}, False
 
     def saved_result(trust, existed):

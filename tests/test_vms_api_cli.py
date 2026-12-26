@@ -8,6 +8,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import stat
 import uuid
 
@@ -78,7 +79,7 @@ class Saved:
 
         self.approvals = []
 
-        def ensure_saved(profile, review_id, approve=False):
+        def ensure_saved(profile, review_id, approve=False, ordered_here=False):
             self.saves.append(review_id)
             self.approvals.append(approve)
             return {"review_id": review_id}, False
@@ -310,6 +311,64 @@ def test_billing_reads_the_balance_and_usage(api):
     assert run("billing", "usage", "--profile", "vms", "--month", "11-2026", "--json").exit_code == 2
 
 
+def used(name, runtime, cost, *, ended=1798257071.3, **more):
+    """One line of ``GET /usage``, as the site sends it."""
+    return {
+        "id": str(uuid.uuid4()), "runtime": runtime, "name": name, "destination": "bare_metal", "cls": "bare_metal_container",
+        "classes": {}, "tee_type": "tdx", "machine_type": None, "running": ended is None, "hours": 1.0, "hourly": 0.04,
+        "quantity": None, "unit": None, "cost": cost, "exact_cost": "1/1", "started_at": 1798253471.3, "ended_at": ended,
+        "volume_kind": None, "gpu": None, **more,
+    }
+
+
+def test_the_usage_is_a_table_with_what_still_runs_first(api):
+    api.usage = [
+        used("trainer", "bare-metal", 3.95, cls="bare_metal_gpu", gpu={"count": 1, "model": "NVIDIA H200", "vram_gb": 141}),
+        used("old-site", "owner-vm", 31.6, cls="bare_metal_gpu", hours=1.004),
+        used("web", "gcp", 0.0718, destination="gcp", tee_type="sev-snp", machine_type="n2d-standard-4", hours=0.3553),
+        used("notes", "volume", 0.0018, destination="gcp", tee_type=None, ended=None, volume_kind="vm", running=True),
+        used("desk", "owner-vm", 0.5, ended=None, running=False),
+        used("shell", "bare-metal", 0.6393, ended=None, hours=15.7504),
+        used("api", "endpoint", 0.12, destination="gcp", ended=None, running=False, hourly=0.0, quantity=2**30, unit="byte", hours=0.0),
+        used("cpu", "sandbox", 0.4, destination="gcp", ended=None, running=False, hourly=0.0, quantity=5400, unit="second", hours=0.0),
+    ]
+    outcome = run("billing", "usage", "--profile", "vms")
+    assert outcome.exit_code == 0, outcome.output
+    first, head, *rows, last = outcome.stdout.splitlines()
+    assert first == "2026-12: $37.2829, and $0.1200 an hour now."
+    assert head.split() == ["NAME", "WHAT", "FROM", "(UTC)", "TO", "(UTC)", "HOURS", "AMOUNT"]
+    cells = [re.split(r" {2,}", row.strip()) for row in rows]
+    assert cells == [
+        ["notes", "VM volume", "2026-12-26 02:51", "stored", "1.00", "$0.0018"],
+        ["desk", "VM, bare metal, Intel TDX", "2026-12-26 02:51", "stopped", "1.00", "$0.5000"],
+        ["shell", "Container, bare metal, Intel TDX", "2026-12-26 02:51", "running", "15.75", "$0.6393"],
+        ["trainer", "Container, bare metal, 1 × NVIDIA H200", "2026-12-26 02:51", "2026-12-26 03:51", "1.00", "$3.9500"],
+        ["old-site", "VM, bare metal, with GPUs", "2026-12-26 02:51", "2026-12-26 03:51", "1.00", "$31.6000"],
+        ["web", "Container, Traditional Cloud, n2d-standard-4", "2026-12-26 02:51", "2026-12-26 03:51", "0.36", "$0.0718"],
+    ]
+    assert len({len(row) for row in (head, *rows)}) == 1  # the columns stand below each other
+    assert last == "The month's sum also has $0.5200 for endpoint traffic and sandbox VM time: --all lists them."
+    everything = run("billing", "usage", "--profile", "vms", "--all").stdout
+    assert "--all" not in everything and re.search(r"^api +Endpoint traffic .* 1\.000 GiB +\$0\.1200$", everything, re.M)
+    assert re.search(r"^cpu +Sandbox VM time .* 1\.50 +\$0\.4000$", everything, re.M)
+    # For programs nothing changed but the month, which is the site's when none is asked for.
+    said = document(run("billing", "usage", "--profile", "vms", "--json"))
+    assert said["month"] == "2026-12" and said["month_to_date"] == 37.2829 and len(said["items"]) == 6
+
+
+def test_a_month_without_usage_says_so(api):
+    text = run("billing", "usage", "--profile", "vms", "--month", "2026-11").stdout
+    assert text.splitlines() == ["2026-11: $0.0000.", "Nothing was used in this month."]
+    api.usage = [used("cpu", "sandbox", 0.4, ended=None, running=False, hourly=0.0, quantity=5400, unit="second")]
+    text = run("billing", "usage", "--profile", "vms").stdout
+    assert "Nothing was used" not in text and "$0.4000 for endpoint traffic and sandbox VM time: --all" in text
+
+
+def test_a_name_in_the_usage_cannot_move_the_terminal(api):
+    api.usage = [used("bad\x1b[2Jname", "bare-metal", 0.1)]
+    assert "\x1b" not in run("billing", "usage", "--profile", "vms").stdout
+
+
 # --- vms run --------------------------------------------------------------------------------------
 
 
@@ -489,6 +548,21 @@ def test_run_pins_a_policy_with_policy_sha256(api, monkeypatch, tmp_path):
     assert document(outcome)["policy"]["offer_id"] == "vms-gcp-tdx-4-vms13"
     outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--policy-sha256", "0" * 64, "--json")
     assert outcome.exit_code == 9 and error(outcome)["code"] == "capacity_unavailable"
+    assert "No Traditional Cloud offer matches" in error(outcome)["message"]
+
+
+@pytest.mark.parametrize("offers_too", [False, True])
+def test_a_closed_traditional_cloud_says_the_sites_own_reason(api, monkeypatch, tmp_path, offers_too):
+    """Its list couldn't be read, or the account has as many machines as it may (then it still lists offers)."""
+    Saved(monkeypatch, tmp_path)
+    reason = "Google Cloud availability could not be checked. Try again."
+    api.cloud.update(enabled=False, reason=reason, blockers=[{"code": "catalog_unreachable", "message": reason}])
+    if not offers_too:
+        api.cloud.update(offers=[], volume_offers=[])
+    outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms", "--where", "cloud", "--json")
+    assert outcome.exit_code == 9 and error(outcome)["code"] == "capacity_unavailable"
+    assert error(outcome)["message"] == f"Traditional Cloud: {reason}"
+    assert api.bodies("/api/v1/containers/reviews") == []
 
 
 def test_a_trust_file_with_another_policy_launches_nothing(api, monkeypatch, tmp_path):

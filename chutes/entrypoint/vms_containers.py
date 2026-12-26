@@ -895,9 +895,11 @@ def placement(catalog, cloud, pricing, *, where, tee, region, offer_id, policy, 
         cloud, tee=tee, region=region, offer_id=offer_id, policy=policy, volume=volume, pricing=pricing
     )
     if offer is None:
+        closed = isinstance(cloud, dict) and not cloud.get("enabled") and cloud.get("reason")
         raise cli_contract.CliError(
             "capacity_unavailable",
-            "No Traditional Cloud offer matches this choice now (vms offers --where cloud lists them).",
+            f"Traditional Cloud: {_inert(closed)}" if closed
+            else "No Traditional Cloud offer matches this choice now (vms offers --where cloud lists them).",
             exit_code=cli_contract.EXIT_CAPACITY,
         )
     return {"where": "cloud", "offer": offer, "tee": offer["tee_type"]}

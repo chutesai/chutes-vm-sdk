@@ -406,6 +406,7 @@ class ApiV1:
         self.answers = []
         self.idempotency = {}  # key -> (fingerprint, status, body)
         self.offers, self.cloud, self.pricing = offers(), traditional_cloud(), pricing()
+        self.usage: list = []
         self.reviews, self.containers, self.gcp = {}, {}, {}
         self.definitions = {}
         self.images = []
@@ -629,7 +630,11 @@ class ApiV1:
                      "min_launch_balance": 5.0, "add_credits_url": "https://chutes.ai/account/billing/"}
 
     def op_usage(self, args, params, body, headers):
-        return 200, {"month": params.get("month") or "2026-12", "items": [], "total": 0.25}
+        month = params.get("month") or "2026-12"
+        items = [item for item in self.usage if params.get("all") == "true" or item["unit"] is None]
+        return 200, {"currency": "USD", "month": month, "as_of": 1798313335.6,
+                     "hourly_now": sum(item["hourly"] for item in self.usage if item["ended_at"] is None),
+                     "month_to_date": round(sum(item["cost"] for item in self.usage), 4), "items": copy.deepcopy(items)}
 
     def op_pricing(self, args, params, body, headers):
         return 200, copy.deepcopy(self.pricing)

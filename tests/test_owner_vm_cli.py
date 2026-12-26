@@ -8,6 +8,7 @@ import copy
 import hashlib
 import json
 import time
+import uuid
 
 import pytest
 from typer.testing import CliRunner
@@ -15,9 +16,10 @@ from typer.testing import CliRunner
 from chutes.cli import app
 from chutes.entrypoint import owner_trust
 from chutes.entrypoint import owner_vm as ovm
+from chutes.entrypoint import owner_vm_shared
 from chutes.entrypoint import owner_vm_state as st
 from chutes.entrypoint import website_auth as auth
-from owner_vm_support import OWNER, REVIEW, SSH_KEY, TOKEN, VM_ID, FakeSsh, World
+from owner_vm_support import OWNER, REVIEW, SSH_KEY, TOKEN, VM_ID, FakeMaster, FakeSsh, World
 from runtime_statement_support import FakeResponse, fake_session
 from test_owner_vm_gpu import gpus
 
@@ -697,7 +699,15 @@ def wg_dir(monkeypatch, tmp_path):
     monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: home))
     directory = home / ".config" / "chutes" / "wg"
     monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: directory.mkdir(0o700, parents=True, exist_ok=True) or directory)
-    return directory
+    # Each test has a folder of its own for the shared connection's socket.
+    place = ovm.Path("/tmp") / f"vms-test-{uuid.uuid4().hex[:8]}"
+    monkeypatch.setattr(owner_vm_shared, "folder", lambda: owner_vm_shared.vms_tunnel.private_directory(place))
+    monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0.3)
+    yield directory
+    for path in place.glob("*"):
+        path.unlink()
+    if place.exists():
+        place.rmdir()
 
 
 def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_site, monkeypatch, wg_dir):
@@ -707,10 +717,10 @@ def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_
     _unlocked(monkeypatch)
     wgquick, seen = [], {}
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
-    ssh = FakeSsh((3, FakeSsh.IN))
+    ssh = FakeMaster(sessions=[3])
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     outcome = run("vm", "connect", VM_ID, "--", "uname", "-a")
-    seen.update(argv=ssh.argvs[0], command=ssh.argvs[0][-1], env=ssh.environments[0])
+    seen.update(argv=ssh.masters[0], command=ssh.argvs[1][-1], env=ssh.environments[0])
     assert outcome.exit_code == 3, outcome.output
     assert wgquick == [] and not (wg_dir / f"{ovm.WG_IFACE}.conf").exists()
     tunnel, known_hosts = ovm.userspace_tunnel_paths(VM_ID, wg_dir)
@@ -742,7 +752,9 @@ def test_owner_connect_tunnel_only_prints_the_ssh_line_through_vms_tunnel(make_s
     words = shlex.split(result["ssh"])
     assert words[0] == "ssh" and words[-1] == "root@10.66.0.1" and f"UserKnownHostsFile={known_hosts}" in words
     proxy = shlex.split(next(w for w in words if w.startswith("ProxyCommand=")).removeprefix("ProxyCommand="))
-    assert proxy[1:] == ["proxy", "--config", str(tunnel), "--target", "10.66.0.1:22", "--timeout", "20"]
+    assert proxy[-7:] == ["proxy", "--config", str(tunnel), "--target", "10.66.0.1:22", "--timeout", "20"]
+    # It joins this computer's one connection to the VM, or becomes it, and holds the tunnel's lock.
+    assert "ControlMaster=auto" in words and any(w.startswith("ControlPath=/tmp/vms-") for w in words) and "--lock" in proxy
 
 
 def test_owner_connect_wg_quick_keeps_the_interface(make_site, monkeypatch, wg_dir):
@@ -778,7 +790,9 @@ def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_s
     it alone. Another root key leaves ssh's own choice (--identity names one)."""
     make_site(saved=True)
     _unlocked(monkeypatch)
-    ssh = FakeSsh()
+    real = ovm.OwnerVmClient.run
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", lambda self, **given: _saved_boot(real(self, **given)))
+    ssh = FakeMaster()
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     assert run("vm", "connect", VM_ID, "--", "id").exit_code == 0
     # No matching key on this computer: ssh gets the VM's public key to look for in its agent, and offers no other.
@@ -789,11 +803,11 @@ def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_s
         value["ssh"]["authorized_keys"]["root"] = [public]
 
     st.update(VM_ID, root_key)
-    ssh = FakeSsh()
+    ssh = FakeMaster()
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
-    outcome = run("vm", "connect", VM_ID, "--", "id")
+    outcome = run("vm", "connect", VM_ID, "--take-over", "--", "id")
     assert outcome.exit_code == 0, outcome.output
-    argv = ssh.argvs[0]
+    argv = ssh.masters[0]
     assert argv[argv.index("-i") + 1] == private and "IdentitiesOnly=yes" in argv
 
 
@@ -813,7 +827,7 @@ def test_connect_goes_on_with_a_vm_that_restarted(make_site, monkeypatch, wg_dir
         state["ssh"]["host_key"] = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey"
         return ovm.Outcome(outcome, state, {"endpoint": {"host": "203.0.113.7", "wg_port": 40123}})
 
-    class Ssh(FakeSsh):
+    class Ssh(FakeMaster):
         def run(self, argv, **options):
             new = json.loads(ovm.userspace_tunnel_paths(VM_ID, wg_dir)[0].read_text())["peer_public_key"] == st.b64(b"n" * 32)
             self.starts = ["ok" if new else "silent"]
@@ -826,30 +840,94 @@ def test_connect_goes_on_with_a_vm_that_restarted(make_site, monkeypatch, wg_dir
     outcome = run("vm", "connect", VM_ID, "--", "uptime")
     if looks:
         assert outcome.exit_code == 0, outcome.output
-        assert ssh.events[-1] == ("ssh", "uptime") and len(ssh.events) == 2 + (kind != "unlocked") and outcome.stdout == ""
+        assert ssh.events == [("master", "quiet")] * 3 + [("session", "uptime")] and outcome.stdout == ""
         assert outcome.stderr.count("The VM had restarted and waited for its unlock.") == 1
     else:
         # A boot that this very command unlocked is only waited for.
         assert outcome.exit_code != 0 and "ssh_unreachable" in outcome.output
-        assert len(ssh.events) == ovm.SSH_ATTEMPTS
+        assert ssh.events == [("master", "quiet")] * ovm.SSH_ATTEMPTS
 
 
-def test_a_second_command_is_refused_while_one_is_open(make_site, monkeypatch, wg_dir):
-    """Nothing is asked of the site or the VM, and nothing is run; ``--take-over`` ends the other one."""
+def _saved_boot(outcome):
+    """The boot that an unlock keeps in the owner state."""
+    st.update(VM_ID, lambda value: value.update(boot=outcome.state["boot"], ssh=outcome.state["ssh"]))
+    return outcome
+
+
+@pytest.fixture
+def connected(make_site, monkeypatch, wg_dir):
+    """An unlocked VM with the shared connection's ssh faked: ``(ssh, the unlocks)``."""
     make_site(saved=True)
     _unlocked(monkeypatch)
-    ssh = FakeSsh()
+    ssh, unlocks, real = FakeMaster(), [], ovm.OwnerVmClient.run
+    monkeypatch.setattr(ovm.OwnerVmClient, "run", lambda self, **given: unlocks.append(1) or _saved_boot(real(self, **given)))
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
+    return ssh, unlocks
+
+
+def test_a_second_command_uses_the_open_connection_and_asks_nobody(connected, wg_dir):
+    """The site and the VM's boot stage are asked once: afterwards the open connection is enough, unless the command names
+    a choice for an unlock or its backups."""
+    ssh, unlocks = connected
+    for command in ("one", "two", "three"):
+        outcome = run("vm", "connect", VM_ID, "--", command)
+        assert outcome.exit_code == 0 and outcome.stdout == "", outcome.output
+    assert unlocks == [1] and "Through this computer's open connection to the VM." in outcome.stderr
+    assert ssh.events == [("master", "quiet"), ("session", "one"), ("session", "two"), ("session", "three")]
+    outcome = run("vm", "connect", VM_ID, "--identity", "/x/another", "--", "four")
+    assert outcome.exit_code == 0 and "made with its first key: --identity counts for a new connection" in outcome.stderr
+    assert run("vm", "connect", VM_ID, "--without-volumes", "--", "five").exit_code == 0 and unlocks == [1, 1]
+    assert [event for event in ssh.events if event[0] == "master"] == [("master", "quiet")]
+    ovm.forget(st.load(VM_ID))  # its delete ends it
+    assert ssh.events[-1] == "exit" and not list(wg_dir.glob(f"ovm-{VM_ID}*"))
+
+
+def test_a_connection_lost_before_the_command_is_made_again_once_more(connected):
+    ssh, _ = connected
+    ssh.sessions = ["lost", 5]
+    assert run("vm", "connect", VM_ID, "--", "id").exit_code == 5
+    assert ssh.events == [("master", "quiet"), ("session", "id")] * 2
+    ssh.sessions = ["lost"] * 3
+    outcome = run("vm", "connect", VM_ID, "--", "id")
+    assert outcome.exit_code == 1 and "lost three times before the command began; nothing was run" in outcome.output
+
+
+def test_json_and_take_over(connected):
+    ssh, unlocks = connected
+    outcome = run("vm", "connect", VM_ID, "--json", "--", "id")
+    assert outcome.exit_code == 0, outcome.output
+    said = json.loads(outcome.stdout)
+    assert said["exit_code"] == 0 and said["mode"] == "userspace" and said["outcome"] == "unlocked"
+    said = json.loads(run("vm", "connect", VM_ID, "--json", "--", "id").stdout)
+    assert said["outcome"] == "already_unlocked" and unlocks == [1]
+    assert run("vm", "connect", VM_ID, "--take-over", "--", "id").exit_code == 0
+    assert ssh.events[-3:] == ["exit", ("master", "quiet"), ("session", "id")] and unlocks == [1, 1]
+
+
+def test_wg_quick_does_not_cut_off_another_connection(connected, monkeypatch):
+    """A connection of its own is refused beside another one, and the other way round."""
+    ssh, unlocks = connected
+    up = []
+    monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **options: up.append(1))
+    monkeypatch.setattr(ovm, "vm_tunnels", lambda vm_id: [4711])
+    monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0)
+    outcome = run("vm", "connect", VM_ID, "--wg-quick", "--json", "--", "id")
+    error = json.loads(outcome.stderr.splitlines()[-1])["error"]
+    assert outcome.exit_code == 6 and error["code"] == "vm_connection_open" and error["retryable"] is False and error["hint"] is None
+    assert "(process 4711)" in error["message"] and up == unlocks == ssh.events == []
+    monkeypatch.setattr(ovm, "vm_tunnels", lambda vm_id: [])
     with ovm.only_connection(VM_ID):
-        outcome = run("vm", "connect", VM_ID, "--json", "--", "one")
-        error = json.loads(outcome.stderr.splitlines()[-1])["error"]
-        assert outcome.exit_code == 6 and outcome.stdout == "" and ssh.events == []
-        assert error["code"] == "vm_connection_open" and error["retryable"] is False and error["hint"] is None
-        assert run("vm", "connect", VM_ID, "--take-over", "--", "two").exit_code == 0
-        # Looking after the VM goes on beside an open shell.
-        assert run("vm", "unlock", VM_ID).exit_code == 0
-    assert run("vm", "connect", VM_ID, "--", "three").exit_code == 0
-    assert ssh.events == [("ssh", "two"), ("ssh", "three")]
+        assert run("vm", "connect", VM_ID, "--", "id").exit_code == 6 and ssh.events == []
+        assert run("vm", "unlock", VM_ID).exit_code == 0  # looking after the VM goes on
+
+
+def test_without_a_place_for_it_the_connection_is_the_command_s_own(connected, monkeypatch):
+    from chutes.entrypoint import owner_vm_shared
+
+    monkeypatch.setattr(owner_vm_shared, "folder", lambda: (_ for _ in ()).throw(ValueError("another user made it")))
+    ssh = FakeSsh((3, FakeSsh.IN))
+    monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
+    assert run("vm", "connect", VM_ID, "--", "id").exit_code == 3 and ssh.events == [("ssh", "id")]
 
 
 def test_a_command_waits_while_an_unlock_runs(make_site, monkeypatch, wg_dir):

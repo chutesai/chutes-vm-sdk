@@ -10,7 +10,7 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "230fd9cf88aab1e327a1fadd620d9c68f4408ef8e5d9e7cb167a2247518bba50"
+      "sha256": "1be9d1b5fe4b9bdb7b29172b192a1d4b38b0b15d81a3400cf25940ae97cb595e"
     },
     {
       "id": "mcp",
@@ -24,7 +24,7 @@
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "4394895c973eb3fc171f8396eafc3f4b15445f3362db7307e72fd0c62cea0fb4"
+      "sha256": "61daac270eda1308898cbaa082502f7bae084dc17fe62f0b9c61720e432da910"
     },
     {
       "id": "start",
@@ -122,7 +122,7 @@
       "title": "Owner VM commands",
       "file": "vm-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/vm.md",
-      "sha256": "93d1cd0b541f57e6f78c8812bdcd3ad7e8a8871c0b1556856a374660357a0d23"
+      "sha256": "5446f258c26adc6d2aa6e1cc139fb997207d3c8a5c39bc052bb79b318983dcbd"
     },
     {
       "id": "endpoint-commands",

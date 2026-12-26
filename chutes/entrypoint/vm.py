@@ -673,10 +673,10 @@ def connect(vm_id: str, manifest: Optional[Path] = typer.Option(None),
                 help="Owner VM: bring the tunnel up as a network interface with wg-quick (root for the "
                 "tun) instead of the client's tunnel in user space (vms-tunnel), which needs no root."),
             take_over: bool = typer.Option(
-                False, "--take-over", help="Owner VM: end this computer's other connection to the VM first, with what runs in it.")):
+                False, "--take-over", help="Owner VM: end this computer's other connections to the VM first, with what runs in them.")):
     """Owner VM: unlock it if it waits locked, then SSH as root through the client's tunnel in user
-    space (no root), pinned to the host key its boot stage reported; one connection of this computer
-    at a time. --wg-quick (root) brings the tunnel up as an interface instead. Other VMs: verify, then bring the tunnel up (wg-quick)."""
+    space (no root), pinned to the host key its boot stage reported. Every shell and command of this
+    computer shares one connection, so several run at once. --wg-quick (root) brings the tunnel up as an interface instead. Other VMs: verify, then bring the tunnel up (wg-quick)."""
     from chutes.entrypoint import confidential as c
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     tunnel = c._establish_wg_tunnel(target["host"], target["provision_port"], target["token"],
@@ -1083,7 +1083,7 @@ def _run_unless_busy(client, accept_reinitialise, status):
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,
                    profile=None, backup_dir=None, yes=False, passphrase=(None, None), identity=None,
                    wg_quick=False, take_over=False):
-    from chutes.entrypoint import owner_vm, owner_vm_state
+    from chutes.entrypoint import owner_vm, owner_vm_shared, owner_vm_state
 
     if cli_contract.json_mode() and not command and not tunnel_only:
         raise typer.BadParameter("--json runs one command (-- COMMAND) or --tunnel-only, not a shell")
@@ -1098,9 +1098,8 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
     with _owner_errors():
         options = _volume_options(*(volume_flags or (False, None, None, None)), yes=yes)
         state = _owner_state(vm_id, profile)
-    with _owner_errors(), owner_vm.only_connection(state["vm_id"], take_over=take_over):
-        if identity is None:
-            identity = _default_root_identity(state)
+        named = identity is not None
+        identity = str(identity) if named else _default_root_identity(state)
         backups = _guided_backups(backup_dir, passphrase)
         # With -- COMMAND, standard output is the command's: the client's own lines go to stderr.
         status_err = bool(command)
@@ -1108,66 +1107,104 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
         def status(text):
             typer.echo(text, err=status_err)
 
+        def notice(text):
+            typer.echo(text, err=True)
+
+        if take_over:
+            owner_vm.take_over(state)
         if state["volume"]["state"] == "initialised":
             if backups is not None and not owner_vm_state.backup_current(state):
                 state["backup"] = backups.vm(state["vm_id"])["backup"]
             _backup_current_or_refuse(state, after_unlock=False)
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=status, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if _interactive() else None, backups=backups)
-        outcome = _run_unless_busy(client, accept_reinitialise, status)
-        while True:
+        captured: dict = {}
+        remote = " ".join(command) if command else None
+        runner = {"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}
+
+        def unlocked(outcome=None):
+            """The VM unlocked, and everything that has to be current before anybody is let in."""
+            outcome = outcome or _run_unless_busy(client, accept_reinitialise, status)
             _describe_outcome(outcome, err=status_err)
             if backups is not None:
                 _guided_after_unlock(backups, outcome, options)
             _backup_current_or_refuse(outcome.state, after_unlock=True)
             _volumes_current_or_refuse(outcome, options)
-            overlay = outcome.state['boot']['overlay_server_ip']
-            tunnel_file = None
-            if helper is not None:
-                tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
-                status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
-                fields = {"outcome": outcome.kind, "interface": None, "mode": "userspace",
-                          "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
-            else:
-                owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
-                status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay}")
-                fields = {"outcome": outcome.kind, "interface": owner_vm.WG_IFACE, "mode": "interface",
-                          "overlay_server_ip": overlay}
-            if tunnel_only:
-                if tunnel_file is not None:
-                    from chutes.entrypoint import vms_tunnel
+            return outcome
 
-                    _, known_hosts = owner_vm.userspace_tunnel_paths(outcome.state["vm_id"], tunnel_file.parent)
-                    line = shlex.join([
-                        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
-                        "-o", "StrictHostKeyChecking=yes", "-o",
-                        "ProxyCommand=" + vms_tunnel.proxy_command(helper, tunnel_file, overlay, owner_vm.SSH_PORT),
-                        "-o", "ControlPath=none",
-                        *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),
-                        f"root@{overlay}",
-                    ])
-                else:
-                    line = f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}"
-                typer.echo(line)
-                cli_contract.result("vm_session", outcome.state["vm_id"], **fields, ssh=line)
-                return
-            captured: dict = {}
-            try:
-                # The command runs at most once: only the wait for the VM's sshd is retried.
-                code = owner_vm.ssh_run(
-                    outcome.state, " ".join(command) if command else None,
-                    **({"identity": str(identity)} if identity is not None else {}),
-                    notice=lambda text: typer.echo(text, err=True),
-                    **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
-                    **({"tunnel": tunnel_file} if tunnel_file is not None else {}),
-                    # A boot unlocked before may be over: a reboot from inside waits for its unlock.
-                    **({"look_again": client.look_again} if outcome.kind in ("already_unlocked", "rescue_running") else {}),
-                )
-                break
-            except owner_vm.UnlockedAgain as again:
-                outcome = again.outcome
-                status("The VM had restarted and waited for its unlock.")
-        cli_contract.result("vm_session", outcome.state["vm_id"], **fields, exit_code=code, **captured)
+        def look_again(outcome):
+            # A boot unlocked before may be over: a reboot from inside waits for its unlock.
+            return {"look_again": client.look_again} if outcome.kind in ("already_unlocked", "rescue_running") else {}
+
+        def done(kind, state, tunnel_file, **more):
+            mode = {"interface": owner_vm.WG_IFACE, "mode": "interface"} if tunnel_file is None else {
+                "interface": None, "mode": "userspace", "tunnel_file": str(tunnel_file)}
+            cli_contract.result("vm_session", state["vm_id"], outcome=kind, **mode, overlay_server_ip=state["boot"]["overlay_server_ip"], **more)
+
+        if helper is not None and owner_vm_shared.possible():
+            # A choice for the unlock or its backups needs a look at the VM, also while a connection is open.
+            look = backups is not None or accept_reinitialise or any(volume_flags or ())
+
+            def ready():
+                current = owner_vm_state.load(state["vm_id"])
+                at = None if look or tunnel_only else owner_vm_shared.running(current)
+                return None if at is None else ("already_unlocked", current, at)
+
+            code, again, losses = None, None, 0
+            while code is None:
+                with owner_vm_shared.turn(state["vm_id"], status, ready) as made:
+                    if made is None:
+                        outcome = unlocked(again)
+                        tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
+                        status(f"Tunnel: in user space -> {outcome.state['boot']['overlay_server_ip']} (vms-tunnel, no root)")
+                        if tunnel_only:
+                            line = owner_vm_shared.ssh_line(outcome.state, tunnel_file, identity)
+                            typer.echo(line)
+                            return done(outcome.kind, outcome.state, tunnel_file, ssh=line)
+                        look, again = False, None
+                        try:
+                            at = owner_vm_shared.start(outcome.state, tunnel_file, identity, status=notice, **look_again(outcome))
+                        except owner_vm.UnlockedAgain as unlock:
+                            again = unlock.outcome
+                            status("The VM had restarted and waited for its unlock.")
+                            continue
+                        made = (outcome.kind, outcome.state, at)
+                    else:
+                        status("Through this computer's open connection to the VM"
+                               + (" (made with its first key: --identity counts for a new connection)." if named else "."))
+                kind, current, at = made
+                code = owner_vm_shared.session(current, at, remote, notice=notice, **runner)
+                losses += 1
+                if code is None and losses == 3:
+                    raise owner_vm.OwnerVmRefusal("ssh_unreachable", "the connection to the VM was lost three times before the command began; nothing was run")
+            done(kind, current, owner_vm.userspace_tunnel_paths(current["vm_id"])[0], exit_code=code, **captured)
+        else:
+            with owner_vm.only_connection(state["vm_id"]):
+                outcome = unlocked()
+                while True:
+                    tunnel_file, overlay = None, outcome.state["boot"]["overlay_server_ip"]
+                    if helper is not None:
+                        tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
+                        status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
+                    else:
+                        owner_vm.tunnel_up(outcome.state, outcome.connection, use_sudo=sudo)
+                        status(f"Tunnel: {owner_vm.WG_IFACE} -> {overlay}")
+                    if tunnel_only:
+                        line = f"ssh -o HostKeyAlgorithms=ssh-ed25519 root@{overlay}" if tunnel_file is None else \
+                            owner_vm_shared.ssh_line(outcome.state, tunnel_file, identity)
+                        typer.echo(line)
+                        return done(outcome.kind, outcome.state, tunnel_file, ssh=line)
+                    try:
+                        # The command runs at most once: only the wait for the VM's sshd is retried.
+                        code = owner_vm.ssh_run(
+                            outcome.state, remote, identity, notice=notice,
+                            **runner, **({"tunnel": tunnel_file} if tunnel_file is not None else {}), **look_again(outcome),
+                        )
+                        break
+                    except owner_vm.UnlockedAgain as unlock:
+                        status("The VM had restarted and waited for its unlock.")
+                        outcome = unlocked(unlock.outcome)
+                done(outcome.kind, outcome.state, tunnel_file, exit_code=code, **captured)
     raise typer.Exit(code)
 
 

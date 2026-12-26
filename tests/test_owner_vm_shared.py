@@ -1,0 +1,322 @@
+"""One ssh connection to an own VM for every command of this computer: a second tunnel would end what runs in the first."""
+
+import os
+import subprocess
+import sys
+import threading
+import uuid
+from pathlib import Path
+
+import pytest
+
+from chutes.entrypoint import owner_vm as ovm
+from chutes.entrypoint import owner_vm_shared as shared
+from owner_vm_support import FakeMaster
+
+MINE = "ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIPinnedHostKey me@laptop"
+KEY = "/home/me/.ssh/key"
+WAIT = ("sleep", ovm.SSH_RETRY_SECONDS)
+
+
+@pytest.fixture
+def vm(tmp_path, monkeypatch):
+    """An unlocked VM's state, with a socket folder of its own for the test."""
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
+    monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: tmp_path))
+    place = Path(f"/tmp/vms-test-{uuid.uuid4().hex[:8]}")
+    monkeypatch.setattr(shared, "folder", lambda: shared.vms_tunnel.private_directory(place))
+    monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0.6)
+    monkeypatch.setattr(shared, "can_ask", lambda: False)
+    vm_id = str(uuid.uuid4())
+    known_hosts = ovm.userspace_tunnel_paths(vm_id)[1]
+    known_hosts.parent.mkdir(parents=True)
+    known_hosts.write_text("10.66.0.1 ssh-ed25519 AAAAhost\n")
+    yield {
+        "vm_id": vm_id,
+        "boot": {"rescue": False, "overlay_server_ip": "10.66.0.1", "server_public_key": "peer", "result_sha256": "a" * 64},
+        "ssh": {"host_key": "ssh-ed25519 AAAAhost", "rescue_host_key": None, "authorized_keys": {"root": [MINE]}},
+    }
+    for path in place.glob("*"):
+        path.unlink()
+    if place.exists():
+        place.rmdir()
+
+
+@pytest.fixture
+def ssh(monkeypatch):
+    def install(*starts, **more):
+        client = FakeMaster(*starts, **more)
+        monkeypatch.setattr(shared.subprocess, "run", client.run)
+        return client
+
+    return install
+
+
+def connect(vm, client, identity=KEY, **more):
+    said = []
+    at = shared.start(vm, "/t/ovm.tunnel.json", identity, status=said.append, sleep=lambda seconds: client.events.append(("sleep", seconds)), **more)
+    return at, said
+
+
+def refused(call):
+    with pytest.raises(ovm.OwnerVmRefusal) as error:
+        call()
+    return error.value
+
+
+def test_every_shell_and_command_goes_through_one_connection(vm, ssh):
+    client = ssh(sessions=[0, 7, 0])
+    at, said = connect(vm, client)
+    assert [shared.session(vm, at, command) for command in ("id -u", "exit 7", None)] == [0, 7, 0]
+    assert connect(vm, client)[0] == at  # it is there already
+    assert client.events == [("master", "quiet"), ("session", "id -u"), ("session", "exit 7"), ("session", None)] and said == []
+    (master,), sessions = client.masters, client.argvs[1:]
+    assert {"-N", "-f", "BatchMode=yes", "HostKeyAlgorithms=ssh-ed25519", "StrictHostKeyChecking=yes", "ServerAliveInterval=15", "ServerAliveCountMax=4"} <= set(master)
+    assert "tunnel_keeper.py --lock" in client.option(master, "ProxyCommand") and f"{vm['vm_id']}.tunnel.lock" in client.option(master, "ProxyCommand")
+    assert {client.option(argv, "ControlPath") for argv in (master, *sessions)} == {str(at.socket)}
+    assert all("ControlMaster=no" in argv for argv in sessions)
+
+
+def test_the_socket_s_path_is_short_for_everybody(vm):
+    """ssh makes it as PATH, a dot and 16 letters first, and macOS takes 104 bytes: 86 for PATH. No home is part of it."""
+    at = shared.files({**vm, "vm_id": "x" * 200})
+    longest = f"/tmp/vms-{2**32 - 1}/{at.socket.name}"
+    assert len(longest) <= 86 and str(Path.home()) not in str(at.socket)
+
+
+def test_a_new_boot_and_another_vm_have_connections_of_their_own(vm):
+    first = shared.files(vm).socket
+    assert shared.files({**vm, "vm_id": str(uuid.uuid4())}).socket != first
+    assert shared.files({**vm, "boot": {**vm["boot"], "server_public_key": "another"}}).socket != first
+
+
+def test_only_this_user_can_reach_it(vm, ssh, monkeypatch):
+    client = ssh()
+    at, _ = connect(vm, client)
+    assert at.socket.parent.stat().st_mode & 0o777 == 0o700 and at.log.stat().st_mode & 0o777 == 0o600
+    at.socket.parent.chmod(0o755)
+    assert shared.possible() is False
+    with pytest.raises(ValueError):
+        shared.running(vm)
+    at.socket.parent.chmod(0o700)
+    assert shared.running(vm) == at
+
+
+def test_a_busy_vm_keeps_its_connection(vm, ssh):
+    """While its ssh runs, nothing takes its place, however slow the VM is."""
+    client = ssh()
+    connect(vm, client)
+    client.vm = "busy"
+    error = refused(lambda: connect(vm, client))
+    assert error.code == "vm_connection_busy" and f"vms vm connect {vm['vm_id']} --take-over" in str(error)
+    assert client.events == [("master", "quiet")]
+    assert shared.ANSWER_SECONDS > 15 * 5  # longer than ssh itself waits for the VM
+
+
+def test_a_master_that_does_not_even_say_so_is_there(vm, ssh, monkeypatch):
+    client = ssh()
+    at, _ = connect(vm, client)
+    monkeypatch.setattr(shared, "_control", lambda *args: (_ for _ in ()).throw(subprocess.TimeoutExpired("ssh", 15)))
+    assert shared.runs(vm, at) is True
+
+
+@pytest.mark.parametrize("how", ["gone", "crashed"])
+def test_a_connection_that_has_ended_is_made_again(vm, ssh, how):
+    """Its ssh gave up on a VM that didn't answer for a minute, or a crash left only a file behind."""
+    client = ssh()
+    at, _ = connect(vm, client)
+    if how == "gone":
+        client.vm = "gone"
+    else:
+        at.socket.unlink()
+        at.socket.touch()
+    assert connect(vm, client)[0] == at and client.events == [("master", "quiet")] * 2
+
+
+def test_only_ssh_s_own_exit_means_that_nothing_answered(vm, ssh):
+    client = ssh(vm="forced")
+    connect(vm, client)
+    assert shared.running(vm) is not None and connect(vm, client) and client.events == [("master", "quiet")]
+
+
+def test_the_wait_for_sshd_makes_no_second_tunnel(vm, ssh):
+    looks = []
+    client = ssh("silent", "silent", "ok")
+    _, said = connect(vm, client, look_again=lambda: looks.append(1))
+    assert client.events == [("master", "quiet"), WAIT, ("master", "quiet"), WAIT, ("master", "quiet")] and looks == [1, 1]
+    assert said == ["Waiting for the VM's SSH server at 10.66.0.1:22…"]
+    shared.files(vm).socket.unlink()
+    error = refused(lambda: connect(vm, ssh(*["silent"] * 3), attempts=3))
+    assert error.code == "ssh_unreachable" and "after 3 tries; nothing was run" in str(error)
+
+
+@pytest.mark.parametrize("start, code", [
+    ("refused", "ssh_key_refused"), ("not here", "ssh_key_refused"), ("locked out", "ssh_locked_out"), ("other host", "host_key_mismatch"),
+    ("other tunnel", "vm_connection_open"), ("no socket", "vm_connection_open"),
+])
+def test_what_waiting_does_not_change_ends_it_at_once(vm, ssh, start, code):
+    client = ssh(start, "ok")
+    error = refused(lambda: connect(vm, client, identity=None))
+    assert error.code == code and client.events == [("master", "quiet")]
+    if start == "not here":
+        assert "Tried: none, neither ~/.ssh nor your ssh agent has it" in str(error) and "passphrase" not in str(error)
+    if start == "other tunnel":
+        assert "(process 4711)" in str(error)
+
+
+@pytest.mark.parametrize("somebody", [True, False])
+def test_a_passphrase_is_asked_for_only_where_somebody_can_type_it(vm, ssh, monkeypatch, somebody):
+    client = ssh("passphrase", "ok")
+    monkeypatch.setattr(shared, "can_ask", lambda: somebody)
+    if somebody:
+        _, said = connect(vm, client)
+        assert client.events == [("master", "quiet"), ("master", "asks")] and said == [f"ssh asks for the passphrase of {KEY} (for 2 minutes)."]
+        assert "PreferredAuthentications=publickey" in client.masters[1]  # nor for a password that nobody has
+    else:
+        error = refused(lambda: connect(vm, client))
+        assert "it needs its passphrase" in str(error) and f"ssh-add {KEY}" in str(error)
+
+
+def test_nobody_is_asked_for_the_passphrase_of_a_key_that_is_not_here(vm, ssh, monkeypatch):
+    client = ssh("not here")
+    monkeypatch.setattr(shared, "can_ask", lambda: True)
+    assert "passphrase" not in str(refused(lambda: connect(vm, client, identity=None))) and client.events == [("master", "quiet")]
+
+
+def test_who_can_be_asked(monkeypatch):
+    monkeypatch.undo()
+    terminal = type("Terminal", (), {"isatty": lambda self: True})()
+    monkeypatch.setattr(shared.sys, "stdin", terminal)
+    monkeypatch.setattr(shared.sys, "stderr", terminal)
+    assert shared.can_ask() is True
+    monkeypatch.setattr(shared.cli_contract, "json_mode", lambda: True)
+    assert shared.can_ask() is False
+
+
+# --- sessions ------------------------------------------------------------------------------------
+
+
+def test_a_session_that_breaks_says_how_to_go_on(vm, ssh):
+    client, said = ssh(sessions=[(255, "client_loop: send disconnect: Broken pipe"), 255, (0, "Shared connection to 10.66.0.1 closed.")]), []
+    at, _ = connect(vm, client)
+    assert shared.session(vm, at, "one", notice=said.append) == 255
+    assert said == ["client_loop: send disconnect: Broken pipe", ovm.BROKEN.format(vm_id=vm["vm_id"])]
+    at, _ = connect(vm, client)
+    said.clear()
+    assert shared.session(vm, at, "exit 255", notice=said.append) == 255 and said == []  # the command's own
+    assert shared.session(vm, at, None, notice=said.append) == 0 and said == ["Shared connection to 10.66.0.1 closed."]
+
+
+def test_a_session_that_never_began_has_run_nothing(vm, ssh):
+    client = ssh(sessions=["lost"])
+    at, _ = connect(vm, client)
+    assert shared.session(vm, at, "one") is None
+
+
+def test_more_sessions_than_the_vm_takes(vm, ssh):
+    client = ssh(sessions=["full"])
+    at, _ = connect(vm, client)
+    error = refused(lambda: shared.session(vm, at, "one"))
+    assert error.code == "ssh_sessions_full" and "nothing was run" in str(error)
+
+
+# --- one at a time makes it ------------------------------------------------------------------------
+
+
+def test_who_finds_another_command_at_it_waits_for_its_connection(vm, monkeypatch):
+    made, said = iter([None, None, "the connection"]), []
+    monkeypatch.setattr(shared.time, "sleep", lambda seconds: None)
+    with ovm.connection_lock(vm["vm_id"], "making") as holder:
+        assert holder is None
+        with shared.turn(vm["vm_id"], said.append, lambda: next(made)) as found:
+            assert found == "the connection"
+    assert said == [f"Another command is connecting to this VM (process {os.getpid()}): waiting for it."]
+
+
+def test_whose_turn_it_is_looks_once_more(vm):
+    made = iter([None, "made just before"])
+    with shared.turn(vm["vm_id"], None, lambda: next(made)) as found:
+        assert found == "made just before"
+    with shared.turn(vm["vm_id"], None, lambda: None) as found:
+        assert found is None
+
+
+def test_a_command_with_a_connection_of_its_own_is_not_waited_for(vm):
+    with ovm.only_connection(vm["vm_id"]):
+        def wait():
+            with shared.turn(vm["vm_id"], None, lambda: None):
+                pytest.fail("a second connection")
+
+        error = refused(wait)
+    assert error.code == "vm_connection_open" and f"(process {os.getpid()})" in str(error)
+
+
+def _process(words, tmp_path):
+    process = subprocess.Popen([words[0], "-c", "import time; time.sleep(60)", *words[1:]], executable=sys.executable)
+    for _ in range(100):
+        if any(pid == process.pid and words[-1] in text for pid, text in ovm.commands()):
+            return process
+        threading.Event().wait(0.05)
+    raise AssertionError("it isn't in the process list")
+
+
+def test_beside_an_older_version_s_shell_nothing_is_made(vm, ssh, tmp_path):
+    process = _process(["vms-tunnel", "proxy", "--config", f"/home/other/ovm-{vm['vm_id']}.tunnel.json"], tmp_path)
+    client = ssh()
+    try:
+        error = refused(lambda: connect(vm, client))
+        assert error.code == "vm_connection_open" and f"(process {process.pid})" in str(error) and client.events == []
+        assert process.poll() is None
+        threading.Thread(target=process.wait).start()
+        ovm.take_over(vm)
+        assert connect(vm, client)[1] == [] and process.returncode is not None
+    finally:
+        process.kill()
+        process.wait()
+
+
+@pytest.mark.parametrize("signed_in", [False, True])
+def test_what_a_killed_command_left_behind(vm, ssh, tmp_path, signed_in):
+    """Its ssh goes on alone: ended before a new start while it hasn't signed in; one that has is a connection."""
+    at = shared.files(vm)
+    process = _process(["ssh", "-o", "ControlMaster=yes", "-o", f"ControlPath={at.socket}"], tmp_path)
+    at.log.write_text(FakeMaster.IN if signed_in else "debug1: Connecting\n")
+    try:
+        connect(vm, ssh())
+        assert (process.poll() is None) is signed_in
+    finally:
+        process.kill()
+        process.wait()
+
+
+def test_the_end_of_it(vm, ssh):
+    client = ssh()
+    at, _ = connect(vm, client)
+    shared.end(vm)
+    assert client.events[-1] == "exit" and not at.socket.exists() and not at.log.exists()
+
+
+# --- the tunnel's own lock --------------------------------------------------------------------------
+
+
+def test_a_second_tunnel_does_not_start(tmp_path):
+    """Whatever was killed or crashed: the tunnel itself holds the lock, for as long as it lives."""
+    from chutes.entrypoint import tunnel_keeper
+
+    lock = tmp_path / "vm.tunnel.lock"
+    code = f"import runpy, sys; m = runpy.run_path({tunnel_keeper.__file__!r}); m['main'].__globals__.update(LOCK_SECONDS=0.5, LINGER_SECONDS=0.3); sys.exit(m['main'](sys.argv[1:]))"
+
+    def start(script):
+        return subprocess.Popen([sys.executable, "-I", "-c", code, "--lock", str(lock), "/bin/sh", "-c", script],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    first = start("echo up; exec sleep 60")
+    assert first.stdout.readline() == b"up\n"
+    second = start("echo never")
+    out, err = second.communicate(timeout=20)
+    assert second.returncode == 75 and out == b""
+    assert ovm.TUNNEL_RUNS.search(err.decode())["pid"] == str(first.pid)
+    first.stdin.close()
+    first.wait(timeout=20)
+    third = start("echo up")
+    assert third.communicate(timeout=20)[0] == b"up\n"

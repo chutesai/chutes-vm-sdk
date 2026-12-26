@@ -1341,6 +1341,8 @@ class FakeSsh:
             "passphrase": (255, f"{offer}\ndebug1: Server accepts key: {key} ED25519 SHA256:offered explicit\ndebug1: read_passphrase: can't open /dev/tty: No such device or address\n{self.DENIED}"),
             "locked out": (255, "debug1: kex_exchange_identification: banner line 0: Not allowed at this time\nkex_exchange_identification: Connection closed by remote host\nConnection closed by UNKNOWN port 65535"),
             "other host": (255, "Host key verification failed."),
+            "other tunnel": (255, "tunnel_keeper: another tunnel to this VM runs on this computer (process 4711)\nConnection closed by UNKNOWN port 65535"),
+            "no socket": (0, f"ControlSocket /tmp/x.sock already exists, disabling multiplexing\n{self.IN}"),
         }.get(start, start)
 
     def run(self, argv, check=False, **options):
@@ -1357,3 +1359,74 @@ class FakeSsh:
         self.argvs.append(argv)
         self.environments.append(options.get("env"))
         return SimpleNamespace(returncode=code)
+
+
+class FakeMaster(FakeSsh):
+    """ssh with a shared connection: ``starts`` are the logins of its masters (as :class:`FakeSsh`'s, and "no socket": the
+    socket was there already), ``sessions`` the ends of the sessions through one: an exit code, ``(exit, log)``, "full" or
+    "lost" (the master went before the session began). ``vm``: True; "busy", it doesn't answer; "gone", nor does the
+    master's ssh any more; "forced", root's login runs a command of its own."""
+
+    def __init__(self, *starts, sessions=(), vm=True):
+        super().__init__(*starts)
+        self.sessions, self.vm, self.masters = list(sessions), vm, []
+
+    @staticmethod
+    def option(argv, name):
+        return next((value.split("=", 1)[1] for value in argv if value.startswith(name + "=")), None)
+
+    def run(self, argv, check=False, **options):
+        import socket as sockets
+        import subprocess
+        from pathlib import Path
+        from types import SimpleNamespace
+
+        argv = list(argv)
+        path = Path(self.option(argv, "ControlPath"))
+        if "-O" in argv:
+            verb = argv[argv.index("-O") + 1]
+            if verb == "exit":
+                self.events.append("exit")
+                path.unlink(missing_ok=True)
+            return SimpleNamespace(returncode=0 if path.is_socket() else 255)
+        if "ControlMaster=yes" in argv:
+            assert not path.exists()  # beside it, ssh would run without its socket
+            quiet = "BatchMode=yes" in argv
+            assert quiet == options["start_new_session"] and options["timeout"] > 0
+            self.masters.append(argv)
+            login = self.starts[0] if self.starts else "ok"
+            done = super().run(argv, **options)
+            self.events[-1] = ("master", "quiet" if quiet else "asks")
+            if login == "no socket":
+                return SimpleNamespace(returncode=0)
+            if done.returncode == 0:
+                with sockets.socket(sockets.AF_UNIX) as server:
+                    server.bind(str(path))
+            return done
+        assert self.option(argv, "ProxyCommand") == "false"  # a session never has a way of its own
+        if argv[-1] == "true":
+            if self.vm == "busy":
+                raise subprocess.TimeoutExpired(argv, options["timeout"])
+            if self.vm == "gone":
+                path.unlink()
+                self.vm = True
+                return SimpleNamespace(returncode=255, stderr=b"")
+            return SimpleNamespace(returncode=1 if self.vm == "forced" else 0, stderr=b"")
+        end = self.sessions.pop(0) if self.sessions else 0
+        began = "debug1: mux_client_request_session: master session id: 2"
+        if end == "lost":
+            path.unlink(missing_ok=True)
+            end = (255, "Control socket connect: No such file or directory\nkex_exchange_identification: Connection closed by remote host")
+        elif end == "full":
+            end = (255, "mux_client_request_session: session request failed: Session open refused by peer")
+        elif isinstance(end, int):
+            end = (end, began)
+        else:
+            end = (end[0], began + "\n" + end[1])
+            if "Broken" in end[1]:
+                path.unlink()
+        Path(argv[argv.index("-E") + 1]).write_text("OpenSSH_9.6p1 Ubuntu\n" + end[1] + "\n")
+        self.events.append(("session", None if argv[-1].startswith("root@") else argv[-1]))
+        self.argvs.append(argv)
+        self.environments.append(options.get("env"))
+        return SimpleNamespace(returncode=end[0], stdout=b"", stderr=b"")

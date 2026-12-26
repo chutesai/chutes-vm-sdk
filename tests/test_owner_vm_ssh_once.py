@@ -189,7 +189,7 @@ def test_the_fingerprint_is_the_one_that_ssh_prints():
 # --- through the tunnel in user space -------------------------------------------------------------
 
 
-def test_ssh_through_the_user_space_tunnel_runs_vms_tunnel_as_its_proxy(tmp_path):
+def test_ssh_through_the_user_space_tunnel_runs_vms_tunnel_as_its_proxy(tmp_path, quick):
     from chutes.entrypoint import vms_tunnel
 
     tunnel = tmp_path / "ovm-vm.tunnel.json"
@@ -197,7 +197,8 @@ def test_ssh_through_the_user_space_tunnel_runs_vms_tunnel_as_its_proxy(tmp_path
     outcome, ssh, _ = start(command="id -u", tunnel=tunnel)
     (argv,), (environment,) = ssh.argvs, ssh.environments
     proxy = next(value for value in argv if value.startswith("ProxyCommand="))
-    _, isolated, keeper, *words = shlex.split(proxy.removeprefix("ProxyCommand="))
+    _, isolated, keeper, option, lock, *words = shlex.split(proxy.removeprefix("ProxyCommand="))
+    assert option == "--lock" and lock.endswith("/vm.tunnel.lock")
     assert outcome == 0 and isolated == "-I" and Path(keeper).is_file() and Path(keeper).name == "tunnel_keeper.py"
     assert words[0] == os.environ[vms_tunnel.HELPER_ENV] and words[1] == "proxy"
     assert words[words.index("--config") + 1] == str(tunnel) and words[words.index("--target") + 1] == "10.66.0.1:22"
@@ -246,9 +247,9 @@ def quick(monkeypatch, tmp_path):
     monkeypatch.setattr(ovm, "GOODBYE_SECONDS", 0.6)
 
 
-def refused(vm_id="one", **more):
+def refused(vm_id="one"):
     with pytest.raises(ovm.OwnerVmRefusal) as error:
-        with ovm.only_connection(vm_id, **more):
+        with ovm.only_connection(vm_id):
             pytest.fail("a second connection")
     assert error.value.code == "vm_connection_open"
     return str(error.value)
@@ -269,7 +270,7 @@ def test_the_lock_names_its_command_and_ends_with_it(quick, end):
     try:
         assert other.stdout.readline() == b"held\n"
         text = refused()
-        assert f"(process {other.pid})" in text and "exit in its shell, or fg if it is suspended" in text
+        assert f"(process {other.pid})" in text and "exit in its shell, or fg if it is suspended" in text and "can't be shared" in text
         assert "vms vm connect one --take-over" in text and "would end what runs in it" in text
         with ovm.only_connection("two"):  # another VM, though every VM is 10.66.0.1
             pass
@@ -297,17 +298,6 @@ def test_a_tunnel_that_is_just_ending_is_waited_for(quick, tunnel):
         pass
 
 
-def test_take_over_ends_the_other_one_and_always_connects(quick, tunnel, monkeypatch):
-    process = tunnel("one")
-    threading.Thread(target=process.wait).start()
-    with ovm.only_connection("one", take_over=True):
-        assert _wait_for(lambda: process.returncode is not None)
-        # Also beside a command that can't be ended (suspended, or another user's).
-        with ovm.only_connection("one", take_over=True):
-            pass
-        refused()
-
-
 def test_a_look_that_cannot_be_made_refuses_nobody(quick, monkeypatch):
     def no_locks(*args):
         raise OSError(37, "No locks available")
@@ -318,6 +308,7 @@ def test_a_look_that_cannot_be_made_refuses_nobody(quick, monkeypatch):
     monkeypatch.setattr(ovm.fcntl, "flock", no_locks)
     monkeypatch.setattr(ovm.os, "scandir", no_list)
     monkeypatch.setattr(ovm.subprocess, "run", lambda *args, **options: (_ for _ in ()).throw(FileNotFoundError("ps")))
+    assert ovm.commands() == []
     with ovm.only_connection("one"), ovm.only_connection("one"):
         pass
 

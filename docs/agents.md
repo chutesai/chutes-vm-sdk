@@ -418,11 +418,11 @@ They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client shi
   mode 0600) and the pinned known_hosts, and prints an `ssh` line that runs `vms-tunnel` as its
   `ProxyCommand`; `vms connect --iface IFACE --down` removes them. A job's application ports are
   at the overlay address, which only a tunnel interface routes.
-- One connection to a VM at a time: while the user has a shell open on it, or another command runs, `vms vm
-  connect` does nothing and says `vm_connection_open` (exit 6), with the process that has it. Wait for that one,
-  or ask the user; put what belongs together into one command. `--take-over` ends the other one with everything
-  that runs in it: only when the user says so. From a second computer with the same VM's keys, a connection ends
-  the first one unasked. A connection that has died ends within about a minute (exit 255).
+- Several `vms vm connect` run at once, also beside the user's open shell: all of one computer share one connection
+  to the VM. It stays for 10 minutes after the last one; one that has died ends within about a minute (exit 255).
+  A shell that can't be shared (of a version before 0.7.1-vms.16, or with `--wg-quick`) is `vm_connection_open`
+  (exit 6): ask the user to close it. `--take-over` ends it with everything that runs in it: only when the user says
+  so. A connection from a second computer with the same VM's keys ends the first computer's.
 - Root's SSH key is found by itself: the one that `vms vm create` gave the VM, or the one in `~/.ssh` or the ssh
   agent whose public key the VM has. `--identity FILE` names another. A refused key is `ssh_key_refused`; the
   error names the key that the VM takes. The same command again gives the same answer.

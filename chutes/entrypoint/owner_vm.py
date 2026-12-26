@@ -3155,7 +3155,7 @@ _ACCEPTED = re.compile(r"debug1: Server accepts key: (?P<path>.*) \S+ SHA256:\S+
 _SSH_LOG_ONLY = ("debug1:", "OpenSSH_", "Transferred: ", "Bytes per second: ")
 
 
-def _accepted(log: str, expected) -> Optional[str]:
+def accepted_key(log: str, expected) -> Optional[str]:
     """The private key of this computer that the VM took but ssh could not use; not one of ``expected``, the VM's own
     public keys, whose private halves are simply not here."""
     return next((found["path"] for found in _ACCEPTED.finditer(log) if found["path"] not in expected), None)
@@ -3214,45 +3214,44 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, l
     return argv
 
 
-# --- one connection at a time ---------------------------------------------------------------------
+# --- one tunnel at a time -------------------------------------------------------------------------
 #
 # The VM knows one WireGuard key of this computer, and answers whoever used it last: a second tunnel takes the
-# way back from the first, and the VM ends the first one's session with what runs in it. So a second connection
-# is refused while one is open or being made. Two looks: a lock that ends with its command, however that ends;
-# and the process list, for a tunnel whose command is gone, and for the programs before 0.7.1-vms.16, which
-# keep no lock.
+# way back from the first, and the VM ends the first one's session with what runs in it. So the commands of this
+# computer share one connection (owner_vm_shared), and where they can't, a second one is refused.
 
-# A tunnel whose ssh has just ended still says goodbye (``tunnel_keeper``).
+# A tunnel whose ssh has just ended still says goodbye (tunnel_keeper).
 GOODBYE_SECONDS = 7
 
 
-def vm_tunnels(vm_id: str) -> list:
-    """The process ids of the ``vms-tunnel`` programs on this computer that run to this very VM, by the name of
-    their tunnel file. Empty too when the process list can't be read."""
-    name = f"ovm-{vm_id}.tunnel.json"
+def commands() -> list:
+    """``(process id, command line)`` of what runs on this computer; empty when the list can't be read."""
     found = []
-    try:
-        entries = [entry for entry in os.scandir("/proc") if entry.name.isdigit()]
-    except OSError:
-        entries = []
-    for entry in entries:
-        with contextlib.suppress(OSError):
-            words = Path(entry.path, "cmdline").read_bytes().decode(errors="replace").split("\0")
-            if os.path.basename(words[0]) == "vms-tunnel" and any(os.path.basename(word) == name for word in words):
-                found.append(int(entry.name))
-    if not entries:  # no /proc: macOS
+    with contextlib.suppress(OSError):
+        for entry in os.scandir("/proc"):
+            if entry.name.isdigit():
+                with contextlib.suppress(OSError):
+                    found.append((int(entry.name), Path(entry.path, "cmdline").read_bytes().decode(errors="replace").replace("\0", " ").strip()))
+    if not found:  # no /proc: macOS
         with contextlib.suppress(OSError, subprocess.SubprocessError):
             said = subprocess.run(  # nosec B603 B607 - fixed argv
                 ["ps", "-ww", "-axo", "pid=,args="], capture_output=True, text=True, timeout=15, check=False
             ).stdout
             for line in said.splitlines():
                 pid, _, command = line.strip().partition(" ")
-                if pid.isdigit() and re.search(rf"^\s*(\S.*/)?vms-tunnel proxy .*{re.escape(name)}", command) and "tunnel_keeper.py" not in command:
-                    found.append(int(pid))
-    return sorted(found)
+                if pid.isdigit():
+                    found.append((int(pid), command.strip()))
+    return found
 
 
-def _tunnels_after(vm_id: str, seconds: float) -> list:
+def vm_tunnels(vm_id: str) -> list:
+    """The process ids of the ``vms-tunnel`` programs on this computer that run to this very VM, by the name of
+    their tunnel file (every VM has the same address)."""
+    pattern = re.compile(rf"(\S.*/)?vms-tunnel (.* )?proxy .*/ovm-{re.escape(vm_id)}\.tunnel\.json( |$)")
+    return sorted(pid for pid, text in commands() if pattern.match(text) and "tunnel_keeper.py" not in text)
+
+
+def tunnels_after(vm_id: str, seconds: float) -> list:
     """The VM's tunnels that are still there after at most ``seconds``."""
     deadline = time.monotonic() + seconds
     while (found := vm_tunnels(vm_id)) and time.monotonic() < deadline:
@@ -3261,46 +3260,88 @@ def _tunnels_after(vm_id: str, seconds: float) -> list:
 
 
 @contextlib.contextmanager
-def only_connection(vm_id: str, *, take_over: bool = False):
-    """Hold the VM's one connection of this computer; ``vm_connection_open`` while another command has it.
-    ``take_over``: end the other's tunnel first, and connect in any case. A look that can't be made (no lock on
-    this file system, no process list) never refuses."""
+def connection_lock(vm_id: str, what: str):
+    """The VM's lock on this computer, for ``what`` this command does: ``making`` the connection, or holding it
+    ``open`` itself. Yields None when it is ours, else ``<process id> <what>`` of the command that has it. It ends
+    with its command, however that ends. A file system without locks holds nobody up."""
     descriptor, holder = None, None
     try:
         with contextlib.suppress(OSError):
             path = st.ensure_dir() / f"{vm_id}.connect.lock"
             descriptor = os.open(path, os.O_RDWR | os.O_CREAT | os.O_NOFOLLOW | os.O_CLOEXEC, 0o600)
-        if take_over:
-            import signal
-
-            for pid in vm_tunnels(vm_id):
-                with contextlib.suppress(OSError):
-                    os.kill(pid, signal.SIGTERM)
-            _tunnels_after(vm_id, GOODBYE_SECONDS)
-        if descriptor is not None:
             try:
                 fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
                 os.truncate(descriptor, 0)
-                os.write(descriptor, str(os.getpid()).encode())
+                os.pwrite(descriptor, f"{os.getpid()} {what}".encode(), 0)
             except BlockingIOError:
-                holder = os.pread(descriptor, 20, 0).decode(errors="replace").strip() or "unknown"
-            except OSError:
-                pass  # a file system without locks
-        if not take_over:
-            if holder is None:
-                holder = next(iter(_tunnels_after(vm_id, GOODBYE_SECONDS)), None)
-            if holder is not None:
-                raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=holder))
-        yield
+                holder = os.pread(descriptor, 40, 0).decode(errors="replace").strip() or "unknown"
+        yield holder
     finally:
         if descriptor is not None:
             os.close(descriptor)
 
 
+@contextlib.contextmanager
+def only_connection(vm_id: str):
+    """Hold a connection of this command's own (``--wg-quick``, or no place for a shared one);
+    ``vm_connection_open`` while another command has the VM, or another tunnel to it runs."""
+    with connection_lock(vm_id, "open") as holder:
+        pid = holder.partition(" ")[0] if holder else next(iter(tunnels_after(vm_id, GOODBYE_SECONDS)), None)
+        if pid is not None:
+            raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=pid))
+        yield
+
+
+def take_over(state) -> None:
+    """End this computer's other connections to the VM, on its owner's word (``--take-over``)."""
+    import signal
+
+    from chutes.entrypoint import owner_vm_shared
+
+    owner_vm_shared.end(state)
+    for pid in tunnels_after(state["vm_id"], GOODBYE_SECONDS):
+        with contextlib.suppress(OSError):
+            os.kill(pid, signal.SIGTERM)
+    tunnels_after(state["vm_id"], GOODBYE_SECONDS)
+
+
+def tunnel_proxy(state, tunnel) -> str:
+    """The ProxyCommand of a way to the VM: its tunnel, which holds the VM's tunnel lock on this computer and says
+    goodbye when ssh ends it (tunnel_keeper)."""
+    from chutes.entrypoint import vms_tunnel
+
+    lock = st.ensure_dir() / f"{state['vm_id']}.tunnel.lock"
+    keeper = [sys.executable, "-I", str(Path(__file__).with_name("tunnel_keeper.py")), "--lock", str(lock)]
+    return shlex.join(keeper).replace("%", "%%") + " " + vms_tunnel.proxy_command(
+        vms_tunnel.helper_path(), Path(tunnel), state["boot"]["overlay_server_ip"], SSH_PORT
+    )
+
+
+def explain_refused_login(state, said: str, expected) -> None:
+    """Raise what ssh's log of a start without a login says for certain: a lockout, a refused key, another host key, or
+    another tunnel. Return when nothing answered, which a later try may change."""
+    vm_id = state["vm_id"]
+    found = TUNNEL_RUNS.search(said)
+    if found:
+        raise OwnerVmRefusal("vm_connection_open", CONNECTION_OPEN.format(vm_id=vm_id, pid=found["pid"]))
+    if "Not allowed at this time" in said:
+        raise OwnerVmRefusal("ssh_locked_out", LOCKED_OUT.format(vm_id=vm_id))
+    lines, offered, _ = login_log(said)
+    if any("Permission denied" in line for line in lines):
+        # The VM's own public keys, given to ssh to look for in its agent, are no keys of this computer.
+        here = [(path, sha256) for path, sha256, agent in offered if agent or path not in expected]
+        raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, here, accepted=accepted_key(said, expected)))
+    if any("Host key verification failed" in line for line in lines):
+        raise OwnerVmRefusal("host_key_mismatch", "the SSH server is not the one that the boot stage reported")
+
+
+TUNNEL_RUNS = re.compile(r"another tunnel to this VM runs on this computer \(process (?P<pid>\w+)\)")
+UNREACHABLE = "no SSH server answered at {host}:{port} after {attempts} tries; nothing was run on the VM"
 CONNECTION_OPEN = (
-    "this computer already has a connection to this VM, or is making one (process {pid}). A second one would end what runs in "
-    "it, so nothing was done. Run your command there, or close it first: exit in its shell, or fg if it is suspended. To end "
-    "it from here and connect: vms vm connect {vm_id} --take-over"
+    "this computer already has a connection to this VM that can't be shared (process {pid}): a shell of a version before "
+    "0.7.1-vms.16, one with --wg-quick, or one that is suspended. A second one would end what runs in it, so nothing was "
+    "done. Close it first: exit in its shell, or fg if it is suspended. To end it from here and connect: "
+    "vms vm connect {vm_id} --take-over"
 )
 
 
@@ -3308,7 +3349,8 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, notice=
             tunnel=None, look_again=None) -> int:
     """SSH as root to 10.66.0.1 with the pinned host key (the rescue host key in rescue); with
     ``tunnel`` (the VM's ``vms-tunnel`` file, :func:`userspace_tunnel`) through the tunnel in
-    user space, else over the tunnel interface.
+    user space, else over the tunnel interface. This is a connection of the command's own
+    (:func:`only_connection`); the shared one is ``owner_vm_shared``.
 
     Only the wait for the VM's sshd is retried, up to ``attempts`` tries ``SSH_RETRY_SECONDS`` apart (``notice`` is
     told once): a try whose login never happened has run nothing. From the login on, ssh's exit status is returned
@@ -3328,11 +3370,7 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, notice=
     host = boot["overlay_server_ip"]
     proxy, options = None, {}
     if tunnel is not None:
-        from chutes.entrypoint import vms_tunnel
-
-        # Its keeper lets the tunnel say goodbye to the VM when ssh ends it (tunnel_keeper).
-        keeper = [sys.executable, "-I", str(Path(__file__).with_name("tunnel_keeper.py"))]
-        proxy = shlex.join(keeper).replace("%", "%%") + " " + vms_tunnel.proxy_command(vms_tunnel.helper_path(), Path(tunnel), host, SSH_PORT)
+        proxy = tunnel_proxy(state, tunnel)
         # ssh runs the ProxyCommand with $SHELL; a POSIX shell reads its quoting.
         options = {"env": {**os.environ, "SHELL": "/bin/sh"}}
     with tempfile.TemporaryDirectory(prefix="chutes_owner_vm_") as folder:  # mode 0700
@@ -3343,22 +3381,12 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, notice=
             log.write_text("")
             code = run(ssh_argv(state, str(known_hosts), command, identity or expected, proxy=proxy, log=log), check=False, **options).returncode
             said = log.read_text(errors="replace")
-            lines, offered, authenticated = login_log(said)
+            lines, _, authenticated = login_log(said)
             if code != 255 or authenticated:
                 break
-            if "Not allowed at this time" in said:
-                raise OwnerVmRefusal("ssh_locked_out", LOCKED_OUT.format(vm_id=state["vm_id"]))
-            if any("Permission denied" in line for line in lines):
-                # The VM's own public keys, given to ssh to look for in its agent, are no keys of this computer.
-                here = [(path, sha256) for path, sha256, agent in offered if agent or path not in expected]
-                raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, here, accepted=_accepted(said, expected)))
-            if any("Host key verification failed" in line for line in lines):
-                raise OwnerVmRefusal("host_key_mismatch", "the SSH server is not the one that the boot stage reported")
+            explain_refused_login(state, said, expected)
             if attempt + 1 == attempts:
-                raise OwnerVmRefusal(
-                    "ssh_unreachable",
-                    f"no SSH server answered at {host}:{SSH_PORT} after {attempts} tries; nothing was run on the VM",
-                )
+                raise OwnerVmRefusal("ssh_unreachable", UNREACHABLE.format(host=host, port=SSH_PORT, attempts=attempts))
             if attempt == 0 and notice is not None:
                 notice(f"Waiting for the VM's SSH server at {host}:{SSH_PORT}…")
             if look_again is not None:
@@ -3407,6 +3435,9 @@ def forget(state: dict) -> list:
         st.shred(config)
         removed.append(config)
     vm_id = state["vm_id"]
+    from chutes.entrypoint import owner_vm_shared
+
+    owner_vm_shared.end(state)
     # The tunnel in user space: this VM's own files.
     for path in userspace_tunnel_paths(vm_id):
         if os.path.lexists(path):
@@ -3416,7 +3447,7 @@ def forget(state: dict) -> list:
     st.delete(vm_id)
     removed.append(path)
     directory = st.state_dir()
-    for name in (f"{vm_id}.session.lock", f"{vm_id}.connect.lock", identity_note(vm_id).name):
+    for name in (f"{vm_id}.session.lock", f"{vm_id}.connect.lock", f"{vm_id}.tunnel.lock", identity_note(vm_id).name):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(directory / name)
             removed.append(directory / name)

@@ -388,6 +388,8 @@ def after_order(order, *, costs: Optional[str] = None):
             # Not the order failed but what came after it. Their own hints say to run the command again, and that
             # would order another one.
             error.retryable, error.hint = False, f"It still exists: {by_hand(kind, identifier)}."
+        elif error.code == "gamma_stale":
+            error.retryable, error.hint = False, f"Check this computer's clock. It still exists: {by_hand(kind, identifier)}."
         ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopped", "failed", "deleted")
         # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
         if costs and not ended and error.code != "wait_timeout":

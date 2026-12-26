@@ -604,6 +604,13 @@ def _owner_vm_dispatch(function):
                 identity=arguments.get("identity") if isinstance(arguments.get("identity"), (str, Path)) else None,
                 wg_quick=arguments.get("wg_quick") is True,
             )
+        with _owner_errors():
+            from chutes.entrypoint import website_auth
+
+            native = any(arguments.get(name) for name in ("manifest", "manifest_signature", "manifest_key", "intent", "trust_file"))
+            if not native and website_auth.resolve_profile(arguments.get("profile")) == "vms":
+                # Every VM there is its owner's: without its keys on this computer, say so.
+                _owner_state(arguments.get("vm_id"), arguments.get("profile"))
         if (arguments.get("command") or arguments.get("tunnel_only") is True
                 or arguments.get("accept_reinitialise") is True or volume_flags[0] is True
                 or any(volume_flags[1:]) or isinstance(backup_dir, (str, Path))
@@ -913,8 +920,9 @@ def _owner_state(vm_id, profile=None):
     if canonical is None or not owner_vm_state.exists(canonical):
         raise owner_vm_state.StateError(
             "state_missing",
-            "This computer holds no owner state for that VM: save its trust file at review "
-            "(chutes trust save) or restore its key backup (vms vm key-restore).",
+            "This computer doesn't have that VM's keys. Use the computer that made the VM, or restore its key backup "
+            "here (vms vm key-restore). For a VM reviewed on the website, save its trust file first (vms trust save). "
+            "A VM with Easy connect is reached with plain ssh, as its page on the website shows.",
         )
     state = owner_vm_state.load(canonical)
     _check_owner_profile(state["profile"], profile, canonical)

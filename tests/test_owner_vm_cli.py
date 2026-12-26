@@ -432,6 +432,16 @@ def test_a_vm_without_state_on_this_computer_is_named(monkeypatch, tmp_path):
     assert outcome.exit_code == 5 and "state_missing" in outcome.output
 
 
+@pytest.mark.parametrize("command", [(), ("--", "uptime")])
+def test_connect_from_a_computer_without_the_vms_keys_says_so(monkeypatch, tmp_path, command):
+    """Not "sign in again": the site isn't even asked."""
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "owner-vm"))
+    monkeypatch.setenv("CHUTES_VMS_API_KEY", "")
+    outcome = run("vm", "connect", VM_ID, "--profile", "vms", *command)
+    assert outcome.exit_code == 5 and "This computer doesn't have that VM's keys." in " ".join(outcome.output.split())
+    assert "vms vm key-restore" in " ".join(outcome.output.split())
+
+
 def test_the_websites_connection_answer_is_validated(make_site):
     site = make_site(saved=True)
     original = site.world.connection_answer

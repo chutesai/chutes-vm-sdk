@@ -18,6 +18,7 @@ standard input and without that input, the command stops with exit 2 and says wh
 
 from __future__ import annotations
 
+import contextlib
 import io
 import json
 import os
@@ -407,9 +408,15 @@ def _document(session: _Session, code: int) -> tuple:
 
 
 def _write(stream, document) -> None:
-    stream.write(json.dumps(document, ensure_ascii=False, default=_jsonable, separators=(",", ":")))
-    stream.write("\n")
-    stream.flush()
+    try:
+        stream.write(json.dumps(document, ensure_ascii=False, default=_jsonable, separators=(",", ":")))
+        stream.write("\n")
+        stream.flush()
+    except BrokenPipeError:
+        # The reader closed its end (`vms ps --json | head -c 100`). What is still buffered goes nowhere, or
+        # Python would complain about it at its exit.
+        with contextlib.suppress(OSError, ValueError):
+            os.dup2(os.open(os.devnull, os.O_WRONLY), stream.fileno())
 
 
 def _jsonable(value):

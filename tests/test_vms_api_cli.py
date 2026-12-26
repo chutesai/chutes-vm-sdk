@@ -437,6 +437,7 @@ def test_root_and_internet_access_are_the_places_own_unless_they_are_named(
 @pytest.mark.parametrize("failure, exit_code", [
     ("lost", 12), (cli_contract.CliError("rate_limited", "Too many requests.", exit_code=11, http_status=429, retryable=True, hint=cli_contract._HINTS[11]), 11),
     (cli_contract.CliError("insufficient_balance", "Your balance is too low.", exit_code=7, http_status=402, hint=cli_contract._HINTS[7]), 7),
+    (cli_contract.CliError("gamma_stale", "The signature is too old.", exit_code=3, http_status=401, hint=cli_contract._CODE_HINTS["gamma_stale"]), 3),
 ])
 def test_a_check_that_fails_advises_no_second_order(api, monkeypatch, tmp_path, failure, exit_code):
     """The container runs by then: the same command again would order another one."""
@@ -451,7 +452,8 @@ def test_a_check_that_fails_advises_no_second_order(api, monkeypatch, tmp_path, 
     outcome = run("container", "create", "ubuntu-24.04", "--profile", "vms")
     (made,) = api.containers
     assert outcome.exit_code == exit_code and "the command again" not in outcome.stderr
-    assert outcome.stderr.splitlines()[-1].startswith("It still exists: ") and f"vms wait {made}" in outcome.stderr.splitlines()[-1]
+    clock_first = "Check this computer's clock. " if exit_code == 3 else ""
+    assert outcome.stderr.splitlines()[-1].startswith(f"{clock_first}It still exists: ") and f"vms wait {made}" in outcome.stderr.splitlines()[-1]
 
 
 def test_offers_say_what_a_container_starts_with(api):

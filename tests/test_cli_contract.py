@@ -418,3 +418,16 @@ def test_the_serial_number_warning_of_a_gcp_snp_check_is_not_shown():
             warnings.warn(text, CryptographyDeprecationWarning)
         warnings.warn("another deprecation", CryptographyDeprecationWarning)
     assert [str(item.message) for item in seen] == ["another deprecation"]
+
+
+def test_a_reader_that_closes_the_pipe_early_gets_no_traceback():
+    """``vms ps --json | head -c 100``: the document is longer than the pipe holds."""
+    import os
+    import subprocess
+    import sys
+
+    script = "from chutes import cli_contract as c; import sys; c._write(sys.stdout, {'items': ['x' * 100] * 20000})"
+    process = subprocess.Popen([sys.executable, "-c", script], stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=dict(os.environ))
+    assert process.stdout.read(10) == b'{"items":['
+    process.stdout.close()
+    assert process.wait(timeout=60) == 0 and process.stderr.read() == b""

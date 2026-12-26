@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import re
+import shlex
 import time
 import uuid
 from pathlib import Path
@@ -246,15 +247,20 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
 
 
 def _ssh_line(path: Optional[Path], profile: str) -> tuple:
-    """``(public key line, private key path or None)``: the file given, else this computer's
-    profile key (made at first use)."""
+    """``(public key line, private key path or None)``: the file given and the private key beside it
+    (None when it isn't there), else this computer's profile key (made at first use)."""
+    from chutes.entrypoint import owner_vm
     from chutes.entrypoint.website_auth import profile_ssh_identity
 
     if path is not None:
         text = Path(path).read_text().strip()
         if not text.startswith(("ssh-ed25519 ", "ecdsa-sha2-", "ssh-rsa ")) or "\n" in text:
             raise cli_contract.InputError("--ssh-public-key takes a public key file (one ssh-ed25519, ecdsa or rsa line).")
-        return text, None
+        private = owner_vm.private_key_of(path)
+        if private is None:
+            _echo(f"The private key of {_inert(path)} isn't beside it on this computer. This VM takes only that key: "
+                  "to connect, name the private key with --identity.")
+        return text, None if private is None else str(private)
     public, private = profile_ssh_identity(profile)
     return public, private
 
@@ -357,7 +363,7 @@ def _order_vm(
 ) -> float:
     """Review the VM, save its trust file (its keys are made here), back its keys up and launch it. Returns
     when the command stops waiting."""
-    from chutes.entrypoint import owner_trust, owner_vm_state
+    from chutes.entrypoint import owner_trust, owner_vm, owner_vm_state, vms_tunnel
     from chutes.entrypoint import owner_vm_release as rel
 
     key = order.key
@@ -440,6 +446,10 @@ def _order_vm(
     if ordered is not None:
         vms_gpus.check_review(ordered, review, saved)
     state = owner_vm_state.load(vm_id)
+    if ssh_public_key is not None and identity is not None:
+        # `vms vm connect` finds it again, wherever it is and whatever its name.
+        with contextlib.suppress(OSError):
+            vms_tunnel.write_private(owner_vm.identity_note(vm_id), identity + "\n")
     if not owner_vm_state.backup_current(state):
         state = backups.vm(vm_id)
     result = {
@@ -572,11 +582,15 @@ def create(
     typer.echo(f"VM {result['id']} ({result['name']}): {result['state']}")
     for item in result["backups"]:
         typer.echo(f"Key backup: {item['path']}")
-    if result["ssh_identity"]:
-        typer.echo(f"Root's SSH key: {result['ssh_identity']} (vms vm connect {result['id']} --identity {result['ssh_identity']})")
+    typer.echo(f"Connect: {connect_line(result)}")
     for line in vms_gpus.vm_lines(result):
         typer.echo(line)
     cli_contract.result(**result)
+
+
+def connect_line(result: dict) -> str:
+    """The command that opens a shell on a new VM, with root's key."""
+    return f"vms vm connect {result['id']} --identity " + shlex.quote(result.get("ssh_identity") or "PRIVATE_KEY_FILE")
 
 
 def list_vms(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP), labels=None):

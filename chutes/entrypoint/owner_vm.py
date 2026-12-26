@@ -14,6 +14,7 @@ Messages are canonical JSON (``owner_vm_state.canonical``) signed with the owner
 from __future__ import annotations
 
 import asyncio
+import base64
 import contextlib
 import copy
 import fcntl
@@ -3029,13 +3030,107 @@ def tunnel_up(state, connection, *, use_sudo=True) -> Path:
 
 
 SSH_PORT = 22
+# ssh ended an established session itself (its exit 255), e.g. a restart, or no answer for a minute.
+BROKEN = (
+    "The connection to the VM ended. What it ran may go on or not: look before you run it again. "
+    "Connect again: vms vm connect {vm_id}"
+)
 SSH_ATTEMPTS = 12
 SSH_RETRY_SECONDS = 10
 SSH_PROBE_TIMEOUT_SECONDS = 15
 SSH_PROBE_MAX_BYTES = 8192
 
 
-def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None) -> list:
+def key_words(line) -> tuple:
+    """``(type, base64)`` of a public key line; empty strings where it has none."""
+    words = str(line).split()
+    return (words[0], words[1]) if len(words) > 1 else ("", "")
+
+
+def fingerprint(line) -> str:
+    """``SHA256:...`` of a public key line, as ssh and ``ssh-keygen -l`` print it."""
+    try:
+        raw = base64.b64decode(key_words(line)[1], validate=True)
+    except ValueError:
+        return "unknown"
+    return "SHA256:" + base64.b64encode(hashlib.sha256(raw).digest()).decode("ascii").rstrip("=")
+
+
+def identity_note(vm_id: str) -> Path:
+    """Where this computer keeps the path of the private key that was named at the order."""
+    return st.state_dir() / f"{vm_id}.ssh-identity"
+
+
+def private_key_of(public) -> Optional[Path]:
+    """The private key beside a public key file (``NAME`` beside ``NAME.pub``), or None."""
+    path = Path(public).expanduser()
+    if path.suffix != ".pub":
+        return None
+    private = path.with_suffix("")
+    return private.absolute() if private.is_file() else None
+
+
+def find_identity(state) -> Optional[Path]:
+    """The private key of root's login on this computer: the one named at the order, else the one beside a
+    public key in ``~/.ssh`` that the VM has. Only public keys are read. None: ssh's own choice."""
+    note = identity_note(state["vm_id"])
+    with contextlib.suppress(OSError, ValueError):
+        noted = Path(note.read_text().strip())
+        if noted.is_absolute() and noted.is_file():
+            return noted
+    wanted = {key_words(line) for line in state["ssh"]["authorized_keys"]["root"]}
+    with contextlib.suppress(OSError):
+        for path in sorted((Path.home() / ".ssh").glob("*.pub")):
+            with contextlib.suppress(OSError, ValueError):
+                if path.stat().st_size <= 16384 and key_words(path.read_text()) in wanted:
+                    found = private_key_of(path)
+                    if found is not None:
+                        return found
+    return None
+
+
+def login_log(text: str) -> tuple:
+    """What ssh's log (``-v -E``) says: ``(lines for people, keys it offered, whether the login worked)``."""
+    lines, offered, authenticated = [], [], False
+    for line in text.splitlines():
+        found = _OFFERED.match(line)
+        if found:
+            offered.append((found["path"], found["sha256"]))
+        elif line.startswith("Authenticated to "):
+            authenticated = True
+        elif line.strip() and not line.startswith(_SSH_LOG_ONLY):
+            lines.append(line)
+    return lines, list(dict.fromkeys(offered)), authenticated
+
+
+_OFFERED = re.compile(r"debug1: Offering public key: (?P<path>.*) \S+ (?P<sha256>SHA256:\S+)( |$)")
+_SSH_LOG_ONLY = ("debug1:", "OpenSSH_", "Transferred: ", "Bytes per second: ")
+
+
+def key_refused_text(state, offered) -> str:
+    """The VM refused every key ssh offered: which one it expects, which were tried, and what to do."""
+    from chutes.entrypoint.website_auth import _inert
+
+    def shown(path):
+        home = str(Path.home())
+        return _inert("~" + path[len(home):] if path.startswith(home + "/") else path)
+
+    expected = []
+    for line in state["ssh"]["authorized_keys"]["root"]:
+        comment = " ".join(str(line).split()[2:])
+        expected.append(fingerprint(line) + (f" ({_inert(comment)})" if comment else ""))
+    tried = [f"{shown(path)} ({sha256})" for path, sha256 in offered]
+    one = len(expected) == 1
+    return (
+        f"the VM runs, but it refused your SSH key. It takes the key{'' if one else 's'} {', '.join(expected)}, "
+        f"which {'was' if one else 'were'} chosen when the VM was ordered. Tried: "
+        f"{', '.join(tried) if tried else 'none, ssh found no key under its usual names'}. Name the private key that "
+        f"belongs to it: vms vm connect {state['vm_id']} --identity KEY_FILE (ssh-keygen -lf KEY_FILE prints a "
+        "file's fingerprint)"
+    )
+
+
+def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, log=None) -> list:
     """ssh as root to the VM, pinned to ``known_hosts``; with ``proxy`` (the ``vms-tunnel``
     ProxyCommand) through the tunnel in user space, never through a shared connection of the
     user's ssh configuration (every VM's overlay address is the same)."""
@@ -3043,7 +3138,11 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None) -
         "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
         "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=15", "-p", str(SSH_PORT),
+        # A connection that has died ends after a minute instead of hanging without a word.
+        "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
     ]
+    if log:
+        argv += ["-v", "-E", str(log)]
     if proxy:
         argv += ["-o", f"ProxyCommand={proxy}", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if identity:
@@ -3169,12 +3268,24 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
             look_again()
         sleep(SSH_RETRY_SECONDS)
     descriptor, path = tempfile.mkstemp(prefix="chutes_owner_vm_known_hosts_")
+    log_descriptor, log = tempfile.mkstemp(prefix="chutes_owner_vm_ssh_")
+    os.close(log_descriptor)
     try:
         with os.fdopen(descriptor, "w") as stream:
             stream.write(f"{host} {key}\n")
-        return run(ssh_argv(state, path, command, identity, proxy=proxy), check=False, **options).returncode
+        code = run(ssh_argv(state, path, command, identity, proxy=proxy, log=log), check=False, **options).returncode
+        lines, offered, authenticated = login_log(Path(log).read_text(errors="replace"))
+        if code == 255 and not authenticated and any("Permission denied" in line for line in lines):
+            raise OwnerVmRefusal("ssh_key_refused", key_refused_text(state, offered))
+        for line in lines:
+            if notice is not None:
+                notice(line)
+        if code == 255 and authenticated and notice is not None:
+            notice(BROKEN.format(vm_id=state["vm_id"]))
+        return code
     finally:
         os.unlink(path)
+        os.unlink(log)
 
 
 # --- delete: forget the VM on this computer -------------------------------------------------------
@@ -3221,7 +3332,7 @@ def forget(state: dict) -> list:
     st.delete(vm_id)
     removed.append(path)
     directory = st.state_dir()
-    for name in (f"{vm_id}.session.lock",):
+    for name in (f"{vm_id}.session.lock", identity_note(vm_id).name):
         with contextlib.suppress(FileNotFoundError):
             os.unlink(directory / name)
             removed.append(directory / name)

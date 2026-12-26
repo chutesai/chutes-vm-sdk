@@ -552,9 +552,27 @@ def read(profile: str, identifier: str, runtime: Optional[str] = None) -> dict:
         except vms_api.ApiError as exc:
             if exc.http_status != 404 or runtime == "gcp":
                 raise
-    return view(
-        vms_api.request(profile, "GET", f"/containers/{identifier}", params={"runtime": "job"}), "job"
+    try:
+        return view(
+            vms_api.request(profile, "GET", f"/containers/{identifier}", params={"runtime": "job"}), "job"
+        )
+    except vms_api.ApiError as exc:
+        if exc.http_status != 404 or runtime is not None or not is_vm(profile, identifier):
+            raise
+    raise cli_contract.CliError(
+        "is_a_vm", f"{identifier} is a VM, not a container. Open a shell on it: vms vm connect {identifier}, or run one "
+        f"command: vms vm connect {identifier} -- COMMAND. The other commands for VMs: vms vm --help.",
+        exit_code=cli_contract.EXIT_USAGE,
     )
+
+
+def is_vm(profile: str, identifier: str) -> bool:
+    """Whether the id is one of the account's own VMs (False too when the site doesn't say)."""
+    try:
+        vms_api.request(profile, "GET", f"/vms/{identifier}")
+    except ERRORS:
+        return False
+    return True
 
 
 def canonical(value) -> Optional[str]:

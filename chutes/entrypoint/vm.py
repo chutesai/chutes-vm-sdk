@@ -1040,21 +1040,20 @@ def _guided_after_unlock(backups, outcome, options):
 
 def _default_root_identity(state) -> Optional[str]:
     """This computer's profile key when the VM's owner state names it as root's key (vms vm create
-    gives a VM that key unless told another): ssh then offers it alone. None when root's key is
-    another, or the profile has no key (none is made here)."""
-    from chutes.entrypoint import website_auth
+    gives a VM that key unless told another): ssh then offers it alone. When root's key is another:
+    the one named at the order, or the one in ``~/.ssh`` that the VM has (``owner_vm.find_identity``).
+    None when this computer has none of them (no key is made here)."""
+    from chutes.entrypoint import owner_vm, website_auth
 
     profile = state.get("profile")
-    if not isinstance(profile, str):
-        return None
-    try:
-        if not website_auth._profile_path(profile).with_suffix(".ssh-ed25519").exists():
-            return None
-        public, private = website_auth.profile_ssh_identity(profile)
-    except (OSError, ValueError):
-        return None
-    keys = {" ".join(str(line).split()[:2]) for line in state["ssh"]["authorized_keys"]["root"]}
-    return private if " ".join(public.split()[:2]) in keys else None
+    if isinstance(profile, str):
+        with contextlib.suppress(OSError, ValueError):
+            if website_auth._profile_path(profile).with_suffix(".ssh-ed25519").exists():
+                public, private = website_auth.profile_ssh_identity(profile)
+                if owner_vm.key_words(public) in {owner_vm.key_words(line) for line in state["ssh"]["authorized_keys"]["root"]}:
+                    return private
+    found = owner_vm.find_identity(state)
+    return None if found is None else str(found)
 
 
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,

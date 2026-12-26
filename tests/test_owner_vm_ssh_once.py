@@ -241,8 +241,8 @@ def tunnel(tmp_path):
     started = []
 
     def start(vm_id):
-        words = ["vms-tunnel", "-c", "import time; time.sleep(60)", "proxy", "--config", f"/other/wg/ovm-{vm_id}.tunnel.json", "--target", "10.66.0.1:22"]
-        process = subprocess.Popen(words, executable=sys.executable)
+        words = ["vms-tunnel", "-c", "while :; do sleep 1; done", "proxy", "--config", f"/other/wg/ovm-{vm_id}.tunnel.json", "--target", "10.66.0.1:22"]
+        process = subprocess.Popen(words, executable="/bin/sh")
         started.append(process)
         assert _wait_for(lambda: process.pid in ovm.vm_tunnels(vm_id))
         return process

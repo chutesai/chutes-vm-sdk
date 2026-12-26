@@ -281,7 +281,7 @@ def test_a_command_with_a_connection_of_its_own_is_not_waited_for(vm):
 
 
 def _process(words, tmp_path):
-    process = subprocess.Popen([words[0], "-c", "import time; time.sleep(60)", *words[1:]], executable=sys.executable)
+    process = subprocess.Popen([words[0], "-c", "while :; do sleep 1; done", *words[1:]], executable="/bin/sh")
     for _ in range(100):
         if any(pid == process.pid and words[-1] in text for pid, text in ovm.commands()):
             return process

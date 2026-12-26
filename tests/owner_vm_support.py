@@ -17,6 +17,7 @@ import os
 import secrets
 import ssl
 import struct
+import subprocess
 import threading
 import time
 import uuid
@@ -1321,6 +1322,9 @@ def gcp_tdx_template_rtmr0(cfv: bytes = TDX_CFV, template=None) -> str:
     return fw.evaluate_rtmr0_template(template or RTMR0_TEMPLATE, hashlib.sha384(cfv).hexdigest())
 
 
+_RUN = subprocess.run
+
+
 class FakeSsh:
     """The user's ssh client, as ``vms vm connect`` runs it: its log (``-v -E``) and exit for each start. ``starts``: ok,
     silent, refused, not here, passphrase, other host, locked out, or ``(exit, log)``. The log lines are OpenSSH 9.6's."""
@@ -1349,6 +1353,8 @@ class FakeSsh:
         from pathlib import Path
         from types import SimpleNamespace
 
+        if argv[0] != "ssh":  # the process list where there is no /proc
+            return _RUN(argv, check=check, **options)
         assert check is False
         argv = list(argv)
         code, said = self.log(self.starts.pop(0) if self.starts else "ok", argv[argv.index("-i") + 1] if "-i" in argv else None)
@@ -1381,6 +1387,8 @@ class FakeMaster(FakeSsh):
         from pathlib import Path
         from types import SimpleNamespace
 
+        if argv[0] != "ssh":
+            return super().run(argv, check, **options)
         argv = list(argv)
         path = Path(self.option(argv, "ControlPath"))
         if "-O" in argv:

@@ -1,0 +1,42 @@
+"""Runs ``vms-tunnel`` as the ProxyCommand of ssh to an own VM: ``tunnel_keeper.py VMS_TUNNEL ARGS...``.
+
+ssh ends its ProxyCommand with a signal the moment it gives up. Killed like that, the tunnel leaves the VM
+without a goodbye: its sshd keeps a login open that nobody finishes, counts it as a failed one two minutes
+later, and after a few of them refuses this computer for up to ten minutes. So the tunnel runs out of reach of
+that signal, and of the terminal's (Ctrl+C, a closed window). When ssh is gone, its input ends, the tunnel
+closes the connection, and the VM does the same. At most ``LINGER_SECONDS`` later it is ended in any case: a
+tunnel that stayed would take the VM's answers away from the next one.
+"""
+
+import os
+import select
+import signal
+import subprocess  # nosec B404 - runs the program it is given as its arguments, no shell
+import sys
+
+LINGER_SECONDS = 5
+
+
+def main(argv) -> int:
+    try:
+        os.setsid()
+    except OSError:  # it leads a session already
+        pass
+    for name in (signal.SIGHUP, signal.SIGINT):
+        signal.signal(name, signal.SIG_IGN)  # the tunnel inherits this
+    ended, tunnels_end = os.pipe()  # closed by the kernel when the tunnel ends
+    tunnel = subprocess.Popen(argv, pass_fds=(tunnels_end,))  # nosec B603
+    os.close(tunnels_end)
+    os.close(1)  # or ssh would not see the tunnel's end
+    watch = select.poll()
+    watch.register(0, 0)  # no reading here: only that ssh has closed its side
+    watch.register(ended, 0)
+    if not any(fd == ended for fd, _ in watch.poll()):
+        watch.unregister(0)
+        if not watch.poll(LINGER_SECONDS * 1000):
+            tunnel.kill()
+    return tunnel.wait()
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

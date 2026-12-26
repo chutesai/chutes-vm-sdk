@@ -93,8 +93,10 @@ vms vm rm ID --yes --json
 
 The VM's keys are made on this computer and backed up into the backup directory (the passphrase is
 read from the file). Run the VM commands on the computer that created it.
-`vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here). Several run at once,
-also beside the user's open shell, since 0.7.1-vms.16. If the VM refuses the SSH key (`ssh_key_refused`), the error
+`vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
+One at a time, and never beside the user's open shell: with one open, the command does nothing and answers
+`vm_connection_open` (exit 6). Programs before 0.7.1-vms.16 end the open one instead. `--take-over` ends it on
+purpose: only when the user says so. If the VM refuses the SSH key (`ssh_key_refused`), the error
 names the key it takes: ask the user for that private key's file and add `--identity FILE`. Don't try it again without.
 
 ## GPUs by the hour

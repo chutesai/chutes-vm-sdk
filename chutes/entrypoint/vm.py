@@ -619,6 +619,7 @@ def _owner_vm_dispatch(function):
                 passphrase=(passphrase_file, passphrase_fd),
                 identity=arguments.get("identity") if isinstance(arguments.get("identity"), (str, Path)) else None,
                 wg_quick=arguments.get("wg_quick") is True,
+                take_over=arguments.get("take_over") is True,
             )
         if not any(arguments.get(name) for name in ("manifest", "manifest_signature", "manifest_key", "intent", "trust_file")):
             with _owner_errors():
@@ -670,10 +671,12 @@ def connect(vm_id: str, manifest: Optional[Path] = typer.Option(None),
             wg_quick: bool = typer.Option(
                 False, "--wg-quick",
                 help="Owner VM: bring the tunnel up as a network interface with wg-quick (root for the "
-                "tun) instead of the client's tunnel in user space (vms-tunnel), which needs no root.")):
+                "tun) instead of the client's tunnel in user space (vms-tunnel), which needs no root."),
+            take_over: bool = typer.Option(
+                False, "--take-over", help="Owner VM: end this computer's other connection to the VM first, with what runs in it.")):
     """Owner VM: unlock it if it waits locked, then SSH as root through the client's tunnel in user
-    space (no root), pinned to the host key its boot stage reported; --wg-quick (root) brings the
-    tunnel up as an interface instead. Other VMs: verify, then bring the tunnel up (wg-quick)."""
+    space (no root), pinned to the host key its boot stage reported; one connection of this computer
+    at a time. --wg-quick (root) brings the tunnel up as an interface instead. Other VMs: verify, then bring the tunnel up (wg-quick)."""
     from chutes.entrypoint import confidential as c
     target, context = _verified(vm_id, manifest, manifest_signature, manifest_key, timeout, intent)
     tunnel = c._establish_wg_tunnel(target["host"], target["provision_port"], target["token"],
@@ -1059,30 +1062,27 @@ def _default_root_identity(state) -> Optional[str]:
 CONNECT_WAIT_SECONDS = 600
 
 
-def _connect_outcome(client, accept_reinitialise, status, shares):
-    """The unlock (or its check) that a connection starts with; ``open`` when this computer already has one. A
-    command that finds another one connecting or unlocking here waits for it."""
-    from chutes.entrypoint import owner_vm, owner_vm_state
+def _run_unless_busy(client, accept_reinitialise, status):
+    """The unlock (or its check) that a connection starts with. While ``vms vm unlock --watch`` looks at the VM or
+    unlocks it on this computer, wait for it."""
+    from chutes.entrypoint import owner_vm
 
     deadline, said = time.monotonic() + CONNECT_WAIT_SECONDS, False
     while True:
-        state = owner_vm_state.load(client.vm_id) if shares else None
-        if state is not None and owner_vm.open_connection(state) is not None:
-            return owner_vm.Outcome("open", state, {})
         try:
             return client.run(accept_reinitialise=accept_reinitialise)
         except owner_vm.OwnerVmRefusal as exc:
             if exc.code != "unlock_in_progress" or time.monotonic() > deadline:
                 raise
         if not said:
-            status("Another command of this computer is connecting to this VM: waiting for it.")
+            status("An unlock of this VM is running on this computer: waiting for it.")
             said = True
         time.sleep(2)
 
 
 def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitialise=False, volume_flags=None,
                    profile=None, backup_dir=None, yes=False, passphrase=(None, None), identity=None,
-                   wg_quick=False):
+                   wg_quick=False, take_over=False):
     from chutes.entrypoint import owner_vm, owner_vm_state
 
     if cli_contract.json_mode() and not command and not tunnel_only:
@@ -1098,6 +1098,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
     with _owner_errors():
         options = _volume_options(*(volume_flags or (False, None, None, None)), yes=yes)
         state = _owner_state(vm_id, profile)
+    with _owner_errors(), owner_vm.only_connection(state["vm_id"], take_over=take_over):
         if identity is None:
             identity = _default_root_identity(state)
         backups = _guided_backups(backup_dir, passphrase)
@@ -1113,27 +1114,18 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
             _backup_current_or_refuse(state, after_unlock=False)
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=status, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if _interactive() else None, backups=backups)
-        # A choice for the unlock or its backups needs a look at the VM; nothing else does while this computer
-        # has an open connection to it.
-        shares = helper is not None and backups is None and not accept_reinitialise and not any(volume_flags or ())
-        outcome = _connect_outcome(client, accept_reinitialise, status, shares)
+        outcome = _run_unless_busy(client, accept_reinitialise, status)
         while True:
-            tunnel_file = None
-            if outcome.kind == "open":
-                tunnel_file = owner_vm.userspace_tunnel_paths(outcome.state["vm_id"])[0]
-            else:
-                _describe_outcome(outcome, err=status_err)
-                if backups is not None:
-                    _guided_after_unlock(backups, outcome, options)
-                _backup_current_or_refuse(outcome.state, after_unlock=True)
-                _volumes_current_or_refuse(outcome, options)
+            _describe_outcome(outcome, err=status_err)
+            if backups is not None:
+                _guided_after_unlock(backups, outcome, options)
+            _backup_current_or_refuse(outcome.state, after_unlock=True)
+            _volumes_current_or_refuse(outcome, options)
             overlay = outcome.state['boot']['overlay_server_ip']
+            tunnel_file = None
             if helper is not None:
-                if tunnel_file is None:
-                    tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
-                    status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
-                else:
-                    status("Through this computer's open connection to the VM.")
+                tunnel_file = owner_vm.userspace_tunnel(outcome.state, outcome.connection)
+                status(f"Tunnel: in user space -> {overlay} (vms-tunnel, no root)")
                 fields = {"outcome": outcome.kind, "interface": None, "mode": "userspace",
                           "tunnel_file": str(tunnel_file), "overlay_server_ip": overlay}
             else:
@@ -1150,9 +1142,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
                         "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
                         "-o", "StrictHostKeyChecking=yes", "-o",
                         "ProxyCommand=" + vms_tunnel.proxy_command(helper, tunnel_file, overlay, owner_vm.SSH_PORT),
-                        # The one connection that every `vms vm connect` of this computer shares.
-                        "-o", "ControlMaster=auto", "-o", f"ControlPath={owner_vm.shared_paths(outcome.state, tunnel_file).socket}",
-                        "-o", f"ControlPersist={owner_vm.MASTER_PERSIST_SECONDS}",
+                        "-o", "ControlPath=none",
                         *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),
                         f"root@{overlay}",
                     ])
@@ -1171,7 +1161,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
                     **({"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}),
                     **({"tunnel": tunnel_file} if tunnel_file is not None else {}),
                     # A boot unlocked before may be over: a reboot from inside waits for its unlock.
-                    **({"look_again": client.look_again} if outcome.kind in ("already_unlocked", "rescue_running", "open") else {}),
+                    **({"look_again": client.look_again} if outcome.kind in ("already_unlocked", "rescue_running") else {}),
                 )
                 break
             except owner_vm.UnlockedAgain as again:

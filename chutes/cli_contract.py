@@ -108,6 +108,7 @@ _CODE_EXITS = {
     "state_missing": EXIT_NOT_FOUND,
     "volume_unknown": EXIT_NOT_FOUND,
     "wait_timeout": EXIT_TIMEOUT,
+    "vm_connection_open": EXIT_CONFLICT,
     "input_required": EXIT_USAGE,
     "confirmation_required": EXIT_USAGE,
     "usage_error": EXIT_USAGE,

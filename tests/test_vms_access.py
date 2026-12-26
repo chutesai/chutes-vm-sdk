@@ -384,14 +384,32 @@ def test_a_saved_trust_file_is_always_used(world):
     assert len(world.bound) == 1
 
 
-def test_every_other_container_needs_its_trust_file(world):
+def test_every_other_container_needs_its_trust_file(world, monkeypatch, tmp_path):
     world.extra = {"trust_file": None}
+    monkeypatch.setenv("CHUTES_TRUST_DIR", str(tmp_path / "chutes" / "trust"))
     outcome = _invoke("exec", "--json", CONTAINER, "--", "true")
     assert outcome.exit_code == 125 and world.established == [] and world.ran == []
     assert _error(outcome)["code"] == "trust_file_required"
     # What its owner can do on this computer.
-    for words in (f"~/.chutes/trust/{JOB}.json", "vms.ssh-ed25519", "--identity", f"vms ssh {CONTAINER} --via gateway"):
+    for words in (f"~/.chutes/trust/{JOB}.json", "vms.ssh-ed25519", "--identity", f"vms container ssh {CONTAINER} --via gateway"):
         assert words in _error(outcome)["hint"]
+    # The folder that the file is copied into.
+    assert stat.S_IMODE((tmp_path / "chutes" / "trust").stat().st_mode) == 0o700
+
+
+def test_vms_ssh_with_a_containers_id_names_the_command_that_takes_it(monkeypatch):
+    from chutes.entrypoint import confidential, website_auth
+    from chutes.exception import NotConfigured
+
+    def lookup(*args, **kwargs):
+        raise NotConfigured("Please set either populate config.ini")
+
+    monkeypatch.setattr(confidential, "_resolve_target", lookup)
+    monkeypatch.setattr(website_auth, "default_profile", lambda: "vms")
+    outcome = _invoke("ssh", CONTAINER)
+    assert outcome.exit_code == 2 and "--job JOB_ID" in outcome.output and "vms container ssh ID" in outcome.output
+    monkeypatch.setattr(website_auth, "default_profile", lambda: None)
+    assert isinstance(_invoke("ssh", CONTAINER).exception, NotConfigured)
 
 
 def test_a_copy_of_the_profiles_key_is_enough_on_another_computer(monkeypatch, tmp_path):

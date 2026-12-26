@@ -33,6 +33,7 @@ from rich.table import Table
 from rich.text import Text
 
 from chutes.entrypoint import amd_kds
+from chutes.exception import NotConfigured
 from chutes.util.api import api_session
 from chutes.util.placement_identity import identity_mismatches
 from chutes.entrypoint.website_auth import (
@@ -391,6 +392,16 @@ def _lookup_or_exit(lookup, *args, **kwargs):
     API chose the answer it carries) and exit 2 before any connection."""
     try:
         return lookup(*args, **kwargs)
+    except NotConfigured:
+        from chutes.entrypoint import website_auth
+
+        # An instance id is looked up with the Chutes API's own configuration. A website's client has none, and
+        # its containers are named by their job.
+        if website_auth.default_profile() is None:
+            raise
+        cli_contract.fail(cli_contract.InputError(
+            "Name the container's job: --job JOB_ID (vms get ID says it). For a shell with the container's id: vms container ssh ID."
+        ))
     except ApiLookupError as exc:
         err_console.print(f"[red]{_console_text(exc)}[/red]")
         raise _refused() from None

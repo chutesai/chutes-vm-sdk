@@ -465,12 +465,18 @@ def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
 class Quotes:
     """The prices one MCP server has told its agent. Each counts for one order, of the same size and length
     at the same price and with the same notice, and for an hour; the same call with its idempotency key goes
-    out again."""
+    out again while both are still the same."""
 
     TOLD_SECONDS, SENT_SECONDS = HOUR, 23 * HOUR
 
     def __init__(self):
         self.told, self.sent, self.lock = {}, {}, threading.Lock()
+
+    @staticmethod
+    def _same(told: Optional[dict], quote: dict) -> bool:
+        return told is not None and all(
+            told["quote"].get(name) == quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now", "notice")
+        )
 
     def agreed(self, order: tuple, quote: dict, confirm: bool, key: Optional[str]) -> Optional[dict]:
         """The price that was told for ``order`` (its tool, its size or its container or VM, its length),
@@ -480,16 +486,15 @@ class Quotes:
             if not confirm:
                 self.told[order] = (now, quote)
                 return None
-            if key is not None and now - self.sent.get((order, key), -math.inf) < self.SENT_SECONDS:
+            at, sent = self.sent.get((order, key), (0, None)) if key is not None else (0, None)
+            if now - at < self.SENT_SECONDS and self._same(sent, quote):
                 return quote
             at, told = self.told.get(order, (0, None))
-            if told is None or now - at >= self.TOLD_SECONDS or any(
-                told["quote"].get(name) != quote["quote"].get(name) for name in ("hourly_usd", "ends_at_now", "notice")
-            ):
+            if now - at >= self.TOLD_SECONDS or not self._same(told, quote):
                 return None
             del self.told[order]
             if key is not None:
-                self.sent[order, key] = now
+                self.sent[order, key] = (now, told)
             return told
 
     def used(self, order: tuple) -> None:
@@ -714,10 +719,12 @@ def unlock_line(resource: dict) -> str:
 
 def kept_line(resource: dict) -> Optional[str]:
     """What becomes of a VM with GPUs that was just stopped."""
-    disk = (resource.get("rental") or {}).get("disk") or {}
+    disk, run = ((resource.get("rental") or {}).get(name) or {} for name in ("disk", "run"))
     keep, day = _whole(disk.get("keep_hours")), _number(disk.get("day"))
     if not keep:
         return None
+    if run.get("new_disk"):
+        return f"Nothing is on its disk yet, and it costs nothing. The VM is deleted {keep} hours after the stop if it isn't started before."
     return f"{gone(f'{keep} hours after the stop')}{until(day)} {NEEDS_GPU} vms vm get {resource.get('id')} says when."
 
 
@@ -748,5 +755,7 @@ def vm_lines(resource: dict) -> list:
         ends = f" The VM is deleted at {_inert(disk['erased_at'])} if it isn't started before." if disk.get("erased_at") else ""
         lines.append(f"Nothing is on its disk yet, and it costs nothing.{ends}")
     elif disk.get("erased_at"):
-        lines.append(f"{gone(_inert('At ' + disk['erased_at']))}{until(_number(disk.get('day')))} {NEEDS_GPU}")
+        # The site offers no Start of a VM whose machine was lost.
+        start = "start" in (resource.get("actions") or ()) or (run or {}).get("phase") == "platform_update_required"
+        lines.append(gone(_inert("At " + disk["erased_at"])) + until(_number(disk.get("day"))) + (f" {NEEDS_GPU}" if start else ""))
     return lines

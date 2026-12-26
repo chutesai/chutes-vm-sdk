@@ -368,7 +368,7 @@ def rented_vm(site, count=1, state="stopped", **rental):
     vm_id = str(uuid.uuid4())
     site.vms[vm_id] = {
         "vm_id": vm_id, "name": "trainer", "backend": "bare-metal", "tee_type": "tdx", "state": state, "os_volume_gb": 100,
-        "actions": [], "gpu": {"identifier": "h200", "count": count}, "rental": vm_rental(count, 100, **{"phase": state, **rental}),
+        "actions": ["start", "delete"] if state == "stopped" else ["stop"], "gpu": {"identifier": "h200", "count": count}, "rental": vm_rental(count, 100, **{"phase": state, **rental}),
     }
     return vm_id
 
@@ -596,6 +596,31 @@ def test_an_agents_user_confirms_the_notice_with_the_price(site, saved, monkeypa
     assert failed and NOTICE in told["error"]["message"]
 
 
+@pytest.mark.parametrize("change", ["notice", "price", None])
+def test_the_same_key_orders_again_only_what_was_told(site, saved, monkeypatch, change):
+    """An agent tries a refused order again with its key: what is new since then is told first."""
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count, block = 1, site.offers["gpu_rental"]
+    one, yes = {"image": "pytorch", "gpu": "h200", "ttl": "2h", "idempotency_key": "agent-run-1"}, {"confirm": True}
+    site.answers.append(("POST", REVIEWS, Refusal(409, "gpu_machine_taken", "All GPUs are in use.")))
+
+    def changes():
+        if change == "notice":
+            block.update(notice=NOTICE)
+        elif change == "price":
+            block["sizes"][0]["price"]["hourly"] = 4.95
+
+    answers = [document for _failed, document in calls(
+        ("container_create", one), ("container_create", {**one, **yes}), changes, ("container_create", {**one, **yes}),
+        ("container_create", one), ("container_create", {**one, **yes}),
+    )]
+    codes = [answer.get("error", {}).get("code") for answer in answers]
+    assert codes[:3] == ["confirmation_required", "gpu_machine_taken", "confirmation_required" if change else None]
+    if change:
+        assert codes[3:] == ["confirmation_required", None] and (NOTICE in answers[3]["error"]["message"]) is (change == "notice")
+    assert len(site.containers) == 1
+
+
 def test_start_of_a_vm_without_gpus_goes_through_the_broker_and_takes_no_length(site, monkeypatch):
     from chutes.entrypoint import owner_vm
 
@@ -611,8 +636,10 @@ def test_start_of_a_vm_without_gpus_goes_through_the_broker_and_takes_no_length(
 def test_stop_says_when_the_vm_is_deleted(site, monkeypatch):
     from chutes.entrypoint import owner_vm
 
-    vm_id = rented_vm(site, state="running")
+    vm_id = rented_vm(site, state="running", new_disk=False)
     monkeypatch.setattr(owner_vm.BrokerPlatform, "act", lambda self, state, op, **body: {"state": "stopping"})
+    text = run("vm", "stop", rented_vm(site, state="starting"), "--profile", "vms").stdout
+    assert "Nothing is on its disk yet, and it costs nothing. The VM is deleted 24 hours after the stop if" in text
     text = run("vm", "stop", vm_id, "--profile", "vms").stdout
     assert "24 hours after the stop, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day." in text
     assert f"vms vm get {vm_id} says when." in text
@@ -851,6 +878,9 @@ def test_the_lines_say_nothing_the_site_did_not():
     assert vms_gpus.container_lines({"rental": None}) == vms_gpus.vm_lines({}) == []
     assert vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {"run": None}})}) == []
     assert vms_gpus.kept_line({"rental": {"disk": {"keep_hours": 0}}}) is None
+    # No Start is offered once its machine was lost.
+    lost = {"rental": {"run": {**dict.fromkeys(vms_gpus.RUN_KEYS), "ended_at": "x"}, "disk": {"erased_at": "2026-12-26T15:00:00Z", "day": 0.1}}}
+    assert vms_gpus.vm_lines(lost)[-1].endswith("Until then the disk costs $0.10 a day.")
     assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after the charge started. A while after it stops, the VM and")
     assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-2]
     assert vms_vms.vm_view({"gpu": {"identifier": "h200", "count": 1}})["rental"] is None

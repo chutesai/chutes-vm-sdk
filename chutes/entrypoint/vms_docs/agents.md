@@ -314,7 +314,7 @@ exits 9 and orders nothing.
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
-- **A container** is charged from when it runs. Starting takes about 8 minutes with `pytorch`. When it ends, everything on it is erased: copy the results
+- **A container** is charged from when it runs. Starting takes about 8 minutes with `pytorch`, and about 3 with an operating system. When it ends, everything on it is erased: copy the results
   out before (`vms cp`). If you end it before it runs, you can't rent GPUs again for an hour.
 - **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
@@ -368,10 +368,11 @@ did not before:
 - The client verifies the machine against the trust file saved when the container was made (as
   `vms verify`), adds its own SSH key over the machine's attested channel when the machine holds
   none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
-- On another computer, copy the trust file there first (`~/.chutes/trust/JOB_ID.json`); without it the commands
-  exit with `trust_file_required`. A container keeps the first SSH key it is given: if you connected before, copy
-  `~/.chutes/profiles/vms.ssh-ed25519` too (mode 0600), and name the copy with `--identity`. With Easy connect,
-  `--via gateway --identity KEY` with the SSH key you gave the container needs no trust file.
+- On another computer the commands exit with `trust_file_required`, and make the folder `~/.chutes/trust` there: copy
+  `~/.chutes/trust/JOB_ID.json` into it from the computer where the container was made. A container keeps the first
+  SSH key it is given: if you connected before, copy `~/.chutes/profiles/vms.ssh-ed25519` too (mode 0600), and name
+  the copy with `--identity`. With Easy connect, `--via gateway --identity KEY` with the SSH key you gave the
+  container needs no trust file.
 - A container with a public image on a GPU machine has no trust file. The client verifies its machine against the
   reference Chutes signs and publishes for the machine's image, with fresh evidence from the
   processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command. The

@@ -3079,9 +3079,31 @@ def private_key_of(public) -> Optional[Path]:
     return private.absolute() if private.is_file() else None
 
 
+def public_of(private) -> tuple:
+    """``(type, base64)`` of a private key file in OpenSSH's format, whose public half is not encrypted; empty
+    strings for another file. The private half is not read."""
+    lines = Path(private).read_text().strip().splitlines()
+    if len(lines) < 3 or lines[0] != "-----BEGIN OPENSSH PRIVATE KEY-----":
+        return ("", "")
+    raw, at = base64.b64decode("".join(lines[1:-1])), len(b"openssh-key-v1\0")
+    fields = []
+    for index in range(4):  # the cipher, its key derivation and options, then (after a count) the public key
+        at += 4 if index == 3 else 0
+        length = struct.unpack(">I", raw[at:at + 4])[0]
+        fields.append(raw[at + 4:at + 4 + length])
+        at += 4 + length
+    public = fields[3]
+    kind = public[4:4 + struct.unpack(">I", public[:4])[0]].decode("ascii")
+    return kind, base64.b64encode(public).decode("ascii")
+
+
+# ssh's own file names, which may lack their public half beside them.
+USUAL_KEYS = ("id_ed25519", "id_ecdsa", "id_rsa", "id_ed25519_sk", "id_ecdsa_sk")
+
+
 def find_identity(state) -> Optional[Path]:
-    """The private key of root's login on this computer: the one named at the order, else the one beside a
-    public key in ``~/.ssh`` that the VM has. Only public keys are read. None: ssh's own choice."""
+    """The private key of root's login on this computer: the one named at the order, else the one in ``~/.ssh``
+    whose public half the VM has. Only public halves are read and compared, on this computer."""
     note = identity_note(state["vm_id"])
     with contextlib.suppress(OSError, ValueError):
         noted = Path(note.read_text().strip())
@@ -3095,7 +3117,25 @@ def find_identity(state) -> Optional[Path]:
                     found = private_key_of(path)
                     if found is not None:
                         return found
+    for name in USUAL_KEYS:
+        with contextlib.suppress(OSError, ValueError, IndexError, struct.error):
+            path = Path.home() / ".ssh" / name
+            if path.stat().st_size <= 16384 and public_of(path) in wanted:
+                return path
     return None
+
+
+def expected_key_files(state, directory: Path) -> list:
+    """The VM's own public keys as files: with one of them as its identity, ssh uses the matching private key of
+    its agent, and offers the VM no other key of this computer."""
+    from chutes.entrypoint import vms_tunnel
+
+    files = []
+    for index, line in enumerate(state["ssh"]["authorized_keys"]["root"]):
+        path = Path(directory) / f"ovm-{state['vm_id']}.{index}.pub"
+        vms_tunnel.write_private(path, " ".join(key_words(line)) + "\n")
+        files.append(str(path))
+    return files
 
 
 def login_log(text: str) -> tuple:
@@ -3138,7 +3178,7 @@ def key_refused_text(state, offered, *, needs_passphrase: bool = False) -> str:
     return (
         f"the VM runs, but it refused your SSH key. It takes the key{'' if one else 's'} {', '.join(expected)}, "
         f"which {'was' if one else 'were'} chosen when the VM was ordered. Tried: "
-        f"{', '.join(tried) if tried else 'none, ssh found no key under its usual names'}. Name the private key that "
+        f"{', '.join(tried) if tried else 'none, neither ~/.ssh nor your ssh agent has it'}. Name the private key that "
         f"belongs to it: vms vm connect {state['vm_id']} --identity KEY_FILE (ssh-keygen -lf KEY_FILE prints a "
         "file's fingerprint)"
     )
@@ -3160,7 +3200,9 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, l
     if proxy:
         argv += ["-o", f"ProxyCommand={proxy}", "-o", "ControlMaster=no", "-o", "ControlPath=none"]
     if identity:
-        argv += ["-o", "IdentitiesOnly=yes", "-i", identity]
+        argv += ["-o", "IdentitiesOnly=yes"]
+        for path in [identity] if isinstance(identity, str) else identity:
+            argv += ["-i", path]
     argv.append(f"root@{state['boot']['overlay_server_ip']}")
     if command:
         argv.append(command)
@@ -3282,6 +3324,16 @@ def _through(state, paths, command=None) -> list:
     return [value if value != "ControlPath=none" else f"ControlPath={paths.socket}" for value in argv]
 
 
+def _master_runs(state, paths) -> bool:
+    """Whether the shared connection's ssh still runs here."""
+    argv = ["ssh", "-o", f"ControlPath={paths.socket}", "-O", "check", f"root@{state['boot']['overlay_server_ip']}"]
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        return paths.socket.exists() and subprocess.run(  # nosec B603 - fixed argv
+            argv, timeout=15, check=False, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        ).returncode == 0
+    return False
+
+
 def _master_answers(state, paths) -> bool:
     """Whether the shared connection reaches the VM: its socket answers, and so does the VM (``true``). One that
     doesn't is told to take nothing new; it ends by itself."""
@@ -3335,6 +3387,12 @@ def _shared_connection(state, paths, identity, *, sleep, notice, attempts, look_
     from chutes.entrypoint import vms_tunnel
 
     host = state["boot"]["overlay_server_ip"]
+    # The files and the socket lie in a folder that only this user can enter; ssh answers no other user on it either.
+    vms_tunnel.private_directory(paths.tunnel.parent)
+    vms_tunnel.private_directory(paths.socket.parent)
+    named = identity is not None
+    if not named:
+        identity = expected_key_files(state, paths.tunnel.parent)
     with vms_tunnel.locked(paths):
         if _master_answers(state, paths):
             return
@@ -3342,7 +3400,8 @@ def _shared_connection(state, paths, identity, *, sleep, notice, attempts, look_
         proxy = vms_tunnel.proxy_command(vms_tunnel.helper_path(), paths.tunnel, host, SSH_PORT)
         for attempt in range(attempts):
             code, log = _start_master(state, paths, identity, proxy, ask=False)
-            if code != 0 and "Permission denied" in log and _can_ask():
+            # Only the passphrase of a key that the VM takes, or that its owner named, is ever asked for.
+            if code != 0 and "Permission denied" in log and (named or "Server accepts key:" in log) and _can_ask():
                 code, log = _start_master(state, paths, identity, proxy, ask=True)
             if code == 0:
                 return
@@ -3403,7 +3462,7 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
         paths = shared_paths(state, tunnel)
         _shared_connection(state, paths, identity, sleep=sleep, notice=notice, attempts=attempts, look_again=look_again)
         return _logged(state, lambda log: _through(state, paths, command)[:1] + ["-v", "-E", log] + _through(state, paths, command)[1:],
-                       run, notice, env=_ssh_environment())
+                       run, notice, ended=lambda: not _master_runs(state, paths), env=_ssh_environment())
     answers = answers or ssh_server_answers
     for attempt in range(attempts):
         if answers(host, SSH_PORT):
@@ -3424,9 +3483,10 @@ def ssh_run(state, command=None, identity=None, *, run=None, sleep=None, answers
         os.unlink(path)
 
 
-def _logged(state, argv, run, notice, **options) -> int:
+def _logged(state, argv, run, notice, *, ended=lambda: False, **options) -> int:
     """Run ssh once, its own messages in a log (``argv(log)``) that is read afterwards: what it says is passed on,
-    and a refused key, a full connection and one that broke are explained."""
+    and a refused key, a full connection and one that broke are explained. ``ended``: whether the connection is
+    gone after an exit 255, which may also be the command's own."""
     descriptor, log = tempfile.mkstemp(prefix="chutes_owner_vm_ssh_")
     os.close(descriptor)
     try:
@@ -3442,7 +3502,7 @@ def _logged(state, argv, run, notice, **options) -> int:
     if notice is not None:
         for line in lines:
             notice(line)
-        if code == 255 and _BROKEN_LOG.search(said):
+        if code == 255 and (_BROKEN_LOG.search(said) or ended()):
             notice(BROKEN.format(vm_id=state["vm_id"]))
     return code
 
@@ -3484,7 +3544,7 @@ def forget(state: dict) -> list:
     vm_id = state["vm_id"]
     # The tunnel in user space: this VM's own files, and its shared connection.
     removed += end_shared(vm_id, userspace_tunnel_paths(vm_id)[0].parent)
-    for path in userspace_tunnel_paths(vm_id):
+    for path in (*userspace_tunnel_paths(vm_id), *userspace_tunnel_paths(vm_id)[0].parent.glob(f"ovm-{vm_id}.*.pub")):
         if os.path.lexists(path):
             st.shred(path)
             removed.append(path)

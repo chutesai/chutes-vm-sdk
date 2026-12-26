@@ -702,7 +702,7 @@ def wg_dir(monkeypatch, tmp_path):
     home = tmp_path / "home"
     monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: home))
     directory = home / ".config" / "chutes" / "wg"
-    monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: directory.mkdir(parents=True, exist_ok=True) or directory)
+    monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: directory.mkdir(0o700, parents=True, exist_ok=True) or directory)
     return directory
 
 
@@ -787,7 +787,9 @@ def test_owner_connect_offers_this_computers_profile_key_when_it_is_roots(make_s
     ssh = FakeSsh()
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     assert run("vm", "connect", VM_ID, "--", "id").exit_code == 0
-    assert "-i" not in ssh.argvs[0]
+    # No matching key on this computer: ssh gets the VM's public key to look for in its agent, and offers no other.
+    offered = ssh.argvs[0][ssh.argvs[0].index("-i") + 1]
+    assert offered.endswith(".0.pub") and ovm.Path(offered).read_text().split()[:2] == SSH_KEY.split()[:2]
     public, private = auth.profile_ssh_identity("vms")
 
     def root_key(value):

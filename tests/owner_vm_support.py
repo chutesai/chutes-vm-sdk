@@ -1341,6 +1341,8 @@ class FakeSsh:
 
         argv = list(argv)
         socket = Path(self.option(argv, "ControlPath"))
+        if "check" in argv:
+            return subprocess.CompletedProcess(argv, 0 if socket.exists() else 255)
         if "-O" in argv:
             self.events.append(argv[argv.index("-O") + 1])
             socket.unlink(missing_ok=True)
@@ -1367,6 +1369,8 @@ class FakeSsh:
         self.environments.append(options.get("env"))
         code = self.codes.pop(0) if self.codes else 0
         if isinstance(code, tuple):
-            code, said = code
+            code, said, *gone = code
+            if gone:
+                socket.unlink()  # the shared connection itself has ended
             Path(argv[argv.index("-E") + 1]).write_text(said + "\n")
         return subprocess.CompletedProcess(argv, code)

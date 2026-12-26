@@ -351,6 +351,30 @@ def test_a_refused_key_ends_it_at_once_and_says_what_to_do(shared):
     assert "vms vm connect vm --identity KEY_FILE" in text
 
 
+def test_without_a_key_here_the_vm_is_offered_its_own_only(shared, monkeypatch, tmp_path):
+    """No sweep through ~/.ssh or the agent: ssh may use the agent's key for the VM's public key, and nothing else;
+    and it never asks for the passphrase of a key that the VM doesn't take."""
+    ssh, run, _ = shared("refused", "ok")
+    monkeypatch.setattr(ovm, "_can_ask", lambda: True)
+    with pytest.raises(ovm.OwnerVmRefusal):
+        ovm.ssh_run({**_state(), "vm_id": "vm", "ssh": {**_state()["ssh"], "authorized_keys": {"root": ["ssh-ed25519 AAAAmine me", "ssh-rsa AAAAtwo"]}}},
+                    "id", tunnel=tmp_path / "ovm-vm.tunnel.json", sleep=lambda seconds: None)
+    assert ssh.events == [("master", "quiet")]
+    (argv,) = ssh.argvs
+    files = [argv[index + 1] for index, value in enumerate(argv) if value == "-i"]
+    assert "IdentitiesOnly=yes" in argv and [ovm.Path(path).read_text() for path in files] == ["ssh-ed25519 AAAAmine\n", "ssh-rsa AAAAtwo\n"]
+
+
+def test_another_user_of_this_computer_cannot_reach_the_connection(shared, tmp_path):
+    ssh, run, _ = shared()
+    assert run() == 0
+    tmp_path.chmod(0o755)
+    with pytest.raises(ValueError):
+        run()
+    assert ssh.events == [("master", "quiet"), ("ssh", "id -u")]
+    tmp_path.chmod(0o700)
+
+
 @pytest.mark.parametrize("terminal", [True, False])
 def test_a_key_with_a_passphrase_is_asked_for_on_a_terminal_only(shared, monkeypatch, terminal):
     ssh, run, _ = shared("passphrase", "ok")
@@ -374,9 +398,11 @@ def test_another_host_key_ends_it(shared):
 
 
 def test_a_session_that_breaks_says_how_to_go_on(shared):
-    _, run, said = shared(codes=[(255, "Timeout, server 10.66.0.1 not responding."), (255, "debug1: Exit status 255"), (0, "Shared connection to 10.66.0.1 closed.")])
-    assert run() == 255
-    assert said == ["Timeout, server 10.66.0.1 not responding.", ovm.BROKEN.format(vm_id="vm")]
+    closed = "Shared connection to 10.66.0.1 closed."
+    _, run, said = shared(codes=[(255, "Timeout, server 10.66.0.1 not responding."), (255, closed, "gone"), (255, "debug1: Exit status 255"), (0, closed)])
+    for text in ("Timeout, server 10.66.0.1 not responding.", closed):
+        said.clear()
+        assert run() == 255 and said == [text, ovm.BROKEN.format(vm_id="vm")]
     said.clear()
     assert run("exit 255") == 255 and said == []  # the command's own
     assert run() == 0 and said == ["Shared connection to 10.66.0.1 closed."]
@@ -409,6 +435,26 @@ def test_root_s_key_is_found_by_the_vm_s_public_key(tmp_path, monkeypatch):
     assert ovm.find_identity(state) == keys / "work-laptop-2026"  # it is gone from there
     (tmp_path / "elsewhere").write_text("private")
     assert ovm.find_identity(state) == tmp_path / "elsewhere"
+
+
+@pytest.mark.parametrize("passphrase", ["", "secret"])
+def test_a_usual_key_without_its_public_half_beside_it_is_found(tmp_path, monkeypatch, passphrase):
+    import shutil
+    import subprocess
+
+    if shutil.which("ssh-keygen") is None:
+        pytest.fail("ssh-keygen is needed")
+    monkeypatch.setattr(ovm.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setenv("CHUTES_OWNER_VM_DIR", str(tmp_path / "state"))
+    (tmp_path / ".ssh").mkdir()
+    key = tmp_path / ".ssh" / "id_ed25519"
+    subprocess.run(["ssh-keygen", "-q", "-t", "ed25519", "-N", passphrase, "-f", str(key)], check=True)
+    public = key.with_suffix(".pub")
+    state = {"vm_id": "vm", "ssh": {"authorized_keys": {"root": [public.read_text()]}}}
+    public.unlink()
+    assert ovm.find_identity(state) == key
+    key.write_text("-----BEGIN RSA PRIVATE KEY-----\nabc\n-----END RSA PRIVATE KEY-----\n")
+    assert ovm.find_identity(state) is None
 
 
 def test_the_fingerprint_is_the_one_that_ssh_prints():

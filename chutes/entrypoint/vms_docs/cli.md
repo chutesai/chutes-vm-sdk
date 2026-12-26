@@ -100,6 +100,16 @@ vms trust show ~/.chutes/trust/JOB_ID.json
 
 ## Containers
 
+Run a container:
+
+```
+vms run ubuntu-24.04 --root --egress --ttl 8h
+```
+
+`vms run` reviews the configuration, saves the trust file, launches, waits until the container runs and checks its machine, in one command. Without `--root` you have no root in the container and can’t install system packages; without `--egress` it has no outbound internet access. Neither can be changed later.
+
+`--ttl 8h` stops it after 8 hours and erases everything on it that isn’t on a volume. `vms container ttl CONTAINER_ID 2h` sets a new end, 2 hours from then. Without `--ttl` it runs, and is charged, until you stop it.
+
 Run commands, copy files and read the output:
 
 ```
@@ -274,7 +284,7 @@ Install the vms skill for Claude Code and Codex:
 vms skill install
 ```
 
-It writes `SKILL.md`, the command line’s rules and recipes for agents, into `~/.claude/skills/vms` and `~/.agents/skills/vms`; this site serves the same file at `https://vms.chutes.ai/SKILL.md`. `--project DIR` installs it into a repository instead, and `vms skill uninstall` removes it.
+It writes `SKILL.md`, the command line’s rules and recipes for agents, into `~/.claude/skills/vms` and `~/.agents/skills/vms`; this site serves it too, at `https://vms.chutes.ai/SKILL.md`. `--project DIR` installs it into a repository instead, and `vms skill uninstall` removes it.
 
 Read these docs offline:
 

@@ -158,6 +158,8 @@ Approve a boot update:
 vms vm boot-update VM_ID
 ```
 
+For a VM you unlock over SSH, only Chutes’ gateway has the file that this needs. Press Start on the VM’s page: the gateway checks the new boot stage’s signature and that it replaces the one your VM has, and approves it, in about a minute. The page then starts the VM, or you do later. It lists every approval with the time and both measurements.
+
 `--cancel` drops a pending boot update until the platform starts applying it. On Traditional Cloud, a new firmware build Google endorses needs no approval.
 
 ## Delete

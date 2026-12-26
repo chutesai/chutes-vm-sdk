@@ -44,16 +44,18 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.8.4-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.12-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
 
 Install:
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
-python -m pip install ./chutes_sandboxes-0.8.4-py3-none-any.whl
+python -m pip install ./chutes_sandboxes-0.8.12-py3-none-any.whl
 ```
 
-Client 0.8.4 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+Client 0.8.12 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+
+Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/0b4cc5bec8c337806278ce484000abc69b68a298), commit `0b4cc5bec8c337806278ce484000abc69b68a298`.
 
 ## Check a model first
 
@@ -168,7 +170,7 @@ python -m chutes_sandboxes.images upload my-tools.tar  # prints the reference: s
 
 Your images are private to your account. linux/amd64 only; at most 4 GiB compressed and 8 GiB uncompressed per image; 2 imports or uploads at a time and 20 images per account. No Dockerfile builds, private registries or sharing; your images are never added to hosted scored sets.
 
-In an Isolated VM, a sandbox whose image unpacks to more than 4 GiB keeps its image, writable layer and pull staging on the VM’s scratch disk, a partition of the host-provided boot disk; a smaller one keeps them in the VM’s memory. The signed session says which, and names the VM’s image version. Each boot formats the scratch disk under a new key held only in the VM’s memory, so the host can neither read it nor write content of its own, and nothing on it outlives a reboot. A replayed, moved or unwritten block is refused: the VM keeps a SHA-256 tag for every 4 KiB block in its own memory, and such a block reads as an error, never as data. Availability is not claimed on any image: the host can still make reads fail or lose writes. A failed read of filesystem data makes the VM's scratch filesystem read-only and fails every sandbox on that VM; a failed read of file content returns `EIO` to that process, and a program that takes it for a missing file can produce a different result. No record, transcript or export notes such an error.
+In an Isolated VM, a sandbox whose image unpacks to more than 4 GiB keeps its image, writable layer and pull staging on the VM’s scratch disk, a partition of the host-provided boot disk; a smaller one keeps them in the VM’s memory; in a hosted run a task can name the disk instead (`storage_class` in the signed task list), and then the size doesn’t matter. The signed session says which, and names the VM’s image version. Each boot formats the scratch disk under a new key held only in the VM’s memory, so the host can neither read it nor write content of its own, and nothing on it outlives a reboot. A replayed, moved or unwritten block is refused: the VM keeps a SHA-256 tag for every 4 KiB block in its own memory, and such a block reads as an error, never as data. Availability is not claimed on any image: the host can still make reads fail or lose writes. A failed read of filesystem data makes the VM's scratch filesystem read-only and fails every sandbox on that VM; a failed read of file content returns `EIO` to that process, and a program that takes it for a missing file can produce a different result. No record, transcript or export notes such an error.
 
 ## Egress
 

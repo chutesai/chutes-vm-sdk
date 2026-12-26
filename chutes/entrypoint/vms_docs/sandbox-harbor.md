@@ -11,10 +11,10 @@ Harbor and the client:
 ```
 python3.12 -m venv harbor-venv && . harbor-venv/bin/activate
 python -m pip install harbor==0.25.0
-python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.4-py3-none-any.whl[e2ee]'
+python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.12-py3-none-any.whl[e2ee]'
 ```
 
-The `e2ee` extra, with the chutes-attest wheel served beside the client, is what a Chutes TEE model needs; a run with the reference solution (`-a oracle`) needs only `python -m pip install ./chutes_sandboxes-0.8.4-py3-none-any.whl`. Check the model before a model run: `python -m chutes_sandboxes.models check <model> --e2ee --key-file <file>` ([Start](https://vms.chutes.ai/sandboxes/docs.md)).
+The `e2ee` extra, with the chutes-attest wheel served beside the client, is what a Chutes TEE model needs; a run with the reference solution (`-a oracle`) needs only `python -m pip install ./chutes_sandboxes-0.8.12-py3-none-any.whl`. Check the model before a model run: `python -m chutes_sandboxes.models check <model> --e2ee --key-file <file>` ([Start](https://vms.chutes.ai/sandboxes/docs.md)).
 
 ## Run with the Chutes environment
 
@@ -106,3 +106,5 @@ A reward is returned only after the sandbox is deleted and its transcript is com
 ## Hosted runs
 
 A hosted run runs the agent loop in an attested runner VM instead of on your machine. Start one from [Hosted runs](https://vms.chutes.ai/sandboxes/runs/) or with `POST /v1/runs`, then download its evidence and check it offline ([Evidence](https://vms.chutes.ai/sandboxes/docs/evidence.md)). Send a `client_nonce` and keep it; the run’s signed specification binds it. While all runners are busy, a new run is refused with `409 runner_busy`.
+
+A call to a Chutes TEE model whose answer was lost is sent again; it can be processed and billed more than once.

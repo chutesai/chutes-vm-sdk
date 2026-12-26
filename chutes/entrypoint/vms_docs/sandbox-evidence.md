@@ -52,6 +52,8 @@ A hosted run of a Chutes TEE model (its id ends in `-TEE`, or Chutes’ model li
 - NVIDIA’s verdict on each of its GPUs, under the rule for their architecture; any other architecture, or a mix, is refused (the rules follow);
 - and after each call, that the reply decrypted inside the runner VM and was a chat completion naming the run’s model.
 
+A streamed reply arrives in chunks that the instance sealed one by one. The runner VM refuses a changed, added or repeated chunk and a reply that ends early; which chunks arrive, and in what order, rests on the route that relays them.
+
 The GPU rules, each with the sentence a run’s page gives:
 
 - Hopper GPUs (rule `ppcie-per-gpu`): “NVIDIA's verdict on each of its GPUs. The GPUs run in NVIDIA's Protected-PCIe multi-GPU mode; the NVSwitches and the Protected-PCIe setup between the GPUs were not checked.”
@@ -93,7 +95,7 @@ python -m chutes_sandboxes.verify EXPORT [--environment vms]
 - Pass `--runner-digest sha256:<hex>` (repeatable) with the runner image manifest digests you accept; a run’s export on any other runner image is not verified.
 - Pass `--min-release-sequence <n>` to fail a TD whose release statement has a sequence below `<n>`.
 - For each VM it checks the session’s signature, that the TEE evidence binds the session, the hardware signature, the TEE policy, Google’s endorsement of the firmware, the image against the pinned values, and that the pins are the ones the release provenance signs and the release statement names. For a run, also the runner chain, the one-for-one match, the signed catalog, and that the run ran on the TEE it asked for.
-- For a Chutes TEE model run, client 0.8.4 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
+- For a Chutes TEE model run, client 0.8.12 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
 - A trial cut by Harbor’s agent timeout during a model call is decided by its verifier’s reward, which the check re-derives from the runner’s signed records.
 - `--online-measurements` reports whether each matched measurement is still in Chutes’ list today, and `--online-gpu` asks NVIDIA again. Both report today’s state, not proof for the run’s time, and never change the verdict or the exit status.
 - Exit status: 0 verified, 1 not verified, 2 a usage or input error.
@@ -103,16 +105,16 @@ python -m chutes_sandboxes.verify EXPORT [--environment vms]
 
 The values for this site’s stack, `--environment vms`:
 
-- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:5a64c29727472f51c52659ca350730fc998e27ce56812868259c4316ef3c564d` from 2026-12-15 (11:15 UTC).
-- The release sequence for `--min-release-sequence`: 14 from 2026-12-13 (23:54 UTC). The sequence 14 releases are `4ba02ac9-bdd4-476b-9f07-a5dc198259a1` (Intel TDX), `02f7ec85-4a9e-4400-8b1c-a7800dd76be3` (AMD SEV-SNP) and `5f34a1b5-db1d-4c6b-84c3-b00e729a1b5f` (Intel TDX, the OpenShell variant).
-- The signed task list in force is catalog sequence 13 from 2026-12-15 (11:15 UTC), valid until 2027-03-15 (01:13 UTC): statement sha256 `c9d9d3ba01409ba8503e9f230a777c2b86bf0b0adc710731c8bebf2907442749`, task list sha256 `e9b28617840e06e4f68c8c2d5e42ae13ad82c081822d795fb3fc95b99d3ed7a4`. It lists 2,334 of 2,424 tasks: swebench-verified 485, terminal-bench-2 82, swebench-pro-v2 638, terminal-bench-2-1 80, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600 and cwe-bench-2 78, and the QA set gpqa (gpqa-diamond).
+- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:0701c73034e0277429c87131ac05890ab04616e2cd8ad221ec886f8a400458e6` from 2026-12-25 (23:21 UTC).
+- The release sequence for `--min-release-sequence`: 15 from 2026-12-21 (00:20 UTC). The sequence 15 releases are `4a7bc6c8-0507-471f-9b54-02e06d4b122a` (Intel TDX), `02f7ec85-4a9e-4400-8b1c-a7800dd76be3` (AMD SEV-SNP) and `5f34a1b5-db1d-4c6b-84c3-b00e729a1b5f` (Intel TDX, the OpenShell variant).
+- The signed task list in force is catalog sequence 16 from 2026-12-26 (00:47 UTC), valid until 2027-03-26 (00:33 UTC): statement sha256 `6cd3e4535f0a7b423cd2809ddfc0c92eb9324f33943496fd533923da2f5e5764`, task list sha256 `9eb8d09ffb2de2ec4c86fd99ddac059d2ac138dd5a3cdd6cc36f9dd9681f5ef5`. It lists 2,343 of 2,424 tasks: swebench-verified 492, terminal-bench-2 82, swebench-pro-v2 638, terminal-bench-2-1 82, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600 and cwe-bench-2 78, and the QA set gpqa (gpqa-diamond).
 
 The TEE checks need the client’s `verify` extra with chutes-attest 0.8.5. chutes-attest is not on PyPI: download `chutes_attest-0.8.5-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install both wheels with one command in Python 3.12 (not 3.13):
 
 Install with the verify extra:
 
 ```
-python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.4-py3-none-any.whl[verify]'
+python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.12-py3-none-any.whl[verify]'
 ```
 
 Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-attest/tree/68b8c85979fdb11b3ae6ed6123fee9a864116ed2), the commit tagged v0.8.5.

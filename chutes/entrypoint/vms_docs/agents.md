@@ -295,13 +295,18 @@ and whether they are free:
 
 ```sh
 vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, available, reason}'
-vms run pytorch --gpu h200 --ttl 3h --egress --json          # one GPU in a container
+vms run pytorch --gpu h200 --ttl 3h --root --egress --json   # one GPU in a container
 vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
+
+A VM can have GPUs only while the list has a size with `"workload": "vm"`. Without one, `vms vm create --gpu`
+exits 9 and orders nothing.
 
 - **The size:** `--gpu h200` is one GPU, `h200:1` in the list. Without `--gpu` no order takes a machine
   with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
+- **A notice:** `notice` on a size is what the site wants you to know before you order it, else null. The
+  commands print it before the order, and the result has it too. An agent tells its user.
 - **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
   the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
   command exits 7. Before it orders, the command says the most the chosen time can cost, on standard
@@ -309,19 +314,21 @@ vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphr
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
-- **A container** is charged from when it runs. Starting takes a few minutes. When it ends, everything on it is erased: copy the results
+- **A container** is charged from when it runs. Starting takes about 8 minutes with `pytorch`. When it ends, everything on it is erased: copy the results
   out before (`vms cp`). If you end it before it runs, you can't rent GPUs again for an hour.
 - **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
   the size's disk unless you name less.
+- **Root and the internet** are off unless you ask: `--root` for root in the container, which installing
+  system packages needs, and `--egress` for downloads. Neither can be changed later.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
   disk (about a second per GiB) cost nothing. Only after five starts in 24 hours that ended before their
   disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again
   (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
   If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the
-  charge begins, you can't rent GPUs again for an hour. After a stop its disk is kept
-  for `disk_keep_hours` at `disk_day_usd` a day, then erased; `vms vm get ID` names the time
-  (`rental.disk.erased_at`).
+  charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
+  on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
+  costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
 - **When no GPU is free** the command exits 9, and the message says until about when they are taken.
 - **The wait:** without `--timeout` the commands wait 30 minutes (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
@@ -361,6 +368,10 @@ did not before:
 - The client verifies the machine against the trust file saved when the container was made (as
   `vms verify`), adds its own SSH key over the machine's attested channel when the machine holds
   none, and asks the machine, over that channel, for a WireGuard peer and its SSH host keys.
+- On another computer, copy the trust file there first (`~/.chutes/trust/JOB_ID.json`); without it the commands
+  exit with `trust_file_required`. A container keeps the first SSH key it is given: if you connected before, copy
+  `~/.chutes/profiles/vms.ssh-ed25519` and its `.pub` file too, and name the copy with `--identity`. With Easy
+  connect, `--via gateway --identity KEY` with the SSH key you gave the container needs no trust file.
 - A container with a public image on a GPU machine has no trust file. The client verifies its machine against the
   reference Chutes signs and publishes for the machine's image, with fresh evidence from the
   processor and from NVIDIA for the GPUs, before it adds its SSH key or runs a command. The
@@ -374,8 +385,8 @@ did not before:
 - The verified session serves the commands that follow for up to 10 minutes and never past the
   machine's peer (`CHUTES_VMS_SESSION_TTL` lowers it; 0 turns it off). Any change (the client
   version, the key, the trust file, the SSH identity, the server the site names) verifies again,
-  and so does `--fresh`. Sessions are kept in `~/.chutes/sessions` (`CHUTES_SESSION_DIR`), files
-  mode 0600 in directories mode 0700.
+  and so does `--fresh`. A command that still runs when its session ends goes on to its own end. Sessions
+  are kept in `~/.chutes/sessions` (`CHUTES_SESSION_DIR`), files mode 0600 in directories mode 0700.
 - `exec` runs the arguments as given (no shell; use `sh -c '...'`), with standard input closed
   unless `-i`, and `-t` for a terminal. `--workdir DIR` and `--env NAME=VALUE` (repeated) run it
   through `sh` in the container. `--timeout` (seconds, or `90s`, `10m`, `1h`) stops ssh once the

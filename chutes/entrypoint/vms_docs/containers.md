@@ -15,7 +15,7 @@ Find an image’s digest:
 docker buildx imagetools inspect python:3.12-slim-bookworm
 ```
 
-The site does not build images: import a public image or upload an encrypted one.
+The site does not build images: import a public image or upload an encrypted one. An import needs at least $5 available in your Chutes balance.
 
 ## Encrypted images
 
@@ -68,6 +68,21 @@ Container destinations:
 
 - Root inside the container: you log in as root and can install packages with apt, apk or dnf. Root holds only inside the container, not on the machine.
 - Locked down: you log in without root, as UID 1000 (login name `chutes`). Nothing can be installed after the container starts, so put system packages in the image.
+
+From the command line, `vms run` starts a container locked down and without outbound internet access. Add `--root` for root and `--egress` for the internet. Neither can be changed later.
+
+Run Ubuntu with root and internet access:
+
+```
+vms run ubuntu-24.04 --root --egress --ttl 8h
+```
+
+`--ttl 8h` stops it after 8 hours and erases everything on it that isn’t on a volume. `vms container ttl CONTAINER_ID 2h` sets a new end, 2 hours from then. Without `--ttl` it runs, and is charged, until you stop it.
+
+To restart a service in a root container, use the program’s own commands. `service NAME restart` and `service NAME stop` can fail there, and a restart that fails leaves the program stopped. `service NAME start` starts it again.
+
+- nginx: `nginx -s reload` reads a changed configuration. To restart it, run `nginx -s quit`, then `nginx`.
+- Redis: `redis-cli shutdown`, then `service redis-server start`.
 
 ## Deploy
 

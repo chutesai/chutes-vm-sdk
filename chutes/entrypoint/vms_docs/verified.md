@@ -27,7 +27,7 @@ Any failure refuses before a key is sent. The client does not check the event lo
 
 A bare-metal job’s trust file also holds the release receipt of this site’s bare-metal pool. Your client checks it when you save the file, against this site’s keys built into the client: the validator’s receipt key, its provenance key and its L0 publisher key.
 
-- The receipt must meet this site’s policy: recorded in the receipt log, measurements captured on the hardware rather than predicted, the image independently reproduced, and no development build.
+- The receipt must meet this site’s policy: recorded in the receipt log, measurements captured on the hardware rather than predicted, the image built twice by Chutes, on two machines, with the same result, and no development build.
 - The receipt log is one hash chain over every receipt the site’s validator issues. The site serves the chain from its first entry to your receipt’s; your client checks it against the receipt’s signed checkpoint and keeps the checkpoint in the trust file. The log is kept by Chutes’ validator, not by a third party.
 - At Connect your client checks the machine, its release receipt and its runtime statement against the trust file. The host is chosen at launch and is not pinned.
 
@@ -118,5 +118,5 @@ Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-a
 
 The sources of other parts these checks rest on:
 
-- The firmware and kernel of bare-metal machines: OVMF for Intel TDX and AMD SEV-SNP, and Ubuntu’s kernel with Chutes’ patches, with the scripts that rebuild them byte for byte. Source: [github.com/chutesai/chutes-guest-boot](https://github.com/chutesai/chutes-guest-boot).
+- The firmware of bare-metal machines, OVMF for Intel TDX and AMD SEV-SNP, and the kernel of containers there, Ubuntu’s with Chutes’ patches, with the scripts that rebuild both byte for byte. Source: [github.com/chutesai/chutes-guest-boot](https://github.com/chutesai/chutes-guest-boot). The newest kernel isn’t there yet; it will be added. VMs on bare metal run Ubuntu’s own kernel, without Chutes’ patches.
 - The key service that holds Chutes-managed volume keys. Source: [github.com/chutesai/chutes-key-vault](https://github.com/chutesai/chutes-key-vault). [Volumes](https://vms.chutes.ai/docs/volumes.md) names the commit it runs and how to rebuild it.

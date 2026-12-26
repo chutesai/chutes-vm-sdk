@@ -1,6 +1,6 @@
 ---
 name: vms
-description: Run, verify and clean up confidential containers and VMs, with or without GPUs, on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container, a VM or a GPU (NVIDIA H200) on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
+description: Run, verify and clean up confidential containers, with or without GPUs, and VMs on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container, a VM or a GPU (NVIDIA H200) on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
 ---
 
 # vms.chutes.ai with the `vms` command
@@ -67,9 +67,12 @@ vms rm ID --yes --json                  # stop it and delete its definition
 - What: an OS (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a public
   image by digest, or an image id. Where: the cheapest offer now; `--where cloud|bare-metal`,
   `--tee tdx|snp`, `--region`, `--offer ID`, `--vcpus`, `--memory`.
+- `--root`: root inside the container. Without it you are a user without root or sudo (UID 1000) and can't
+  install system packages. `--egress`: outbound internet access, for downloads. Both are off unless you pass
+  them, and can't be turned on later.
 - `--no-wait` returns after the launch; then `vms wait ID --for verified --json`.
 - `vms ps --label run=$RUN_ID --json` lists what one run made.
-- `--volume ID` on a volume whose key the user holds: `vms run` sends the key itself once the
+- `--volume ID` also needs `--egress`. On a volume whose key the user holds, `vms run` sends the key itself once the
   machine verifies (the phrase kept on this computer, or `--volume-phrase-file FILE`). A container
   that waits for a key shows `waiting` in `vms get --json` and `vms ps --json`.
 - `--easy-connect SSH_KEY` (a saved key's name, `vms ssh-key list`): plain `ssh` through Chutes' SSH
@@ -92,11 +95,12 @@ read from the file). Run the VM commands on the computer that created it.
 ## GPUs by the hour
 
 GPUs cost dollars per GPU and hour. Take them only when the user asked for GPUs, and name the price
-and the length first (`hourly_usd` times the hours).
+and the length first (`hourly_usd` times the hours). When the size in `vms offers --kind gpu --json` has a
+`notice`, tell the user that too, in full, before you order.
 
 ```sh
-vms offers --kind gpu --json            # sizes for containers and VMs: hourly_usd, available, reason
-vms run pytorch --gpu h200 --ttl 3h --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
+vms offers --kind gpu --json            # sizes: workload (container or vm), hourly_usd, available, reason
+vms run pytorch --gpu h200 --ttl 3h --root --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
 vms exec ID --json -- nvidia-smi
 vms cp ID:/tmp/results ./results        # before it ends: everything on it is erased then
 vms rm ID --yes --json                  # done: this ends the charge
@@ -107,7 +111,8 @@ vms rm ID --yes --json                  # done: this ends the charge
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
-  `--command "sleep infinity"` keeps it up. Add `--egress` to download models or packages.
+  `--command "sleep infinity"` keeps it up. Without `--egress` it can't download models or packages, and
+  without `--root` it can't install system packages.
 - Starting takes a few minutes and costs nothing. Give the command 30 minutes, or use `--no-wait` and then
   `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
   it before it runs means an hour's wait before the next rental.
@@ -121,9 +126,11 @@ vms rm ID --yes --json                  # done: this ends the charge
   6 (`order_unfinished`) and names it.
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
-- A VM: `vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file
-  pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
-  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). Its disk is erased a day after the stop (`rental.disk.erased_at` in `vms vm get`).
+- A VM can have GPUs only while `vms offers --kind gpu --json` lists a size with `"workload": "vm"`. Without one, the
+  order ends with exit 9 and nothing is made. With one: `vms vm create --gpu h200 --os-volume 300 --ttl 8h
+  --backup-dir vm-keys --passphrase-file pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
+  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). A day after the stop the
+  VM and everything on its disk are deleted for good (`rental.disk.erased_at` in `vms vm get`); starting it before that needs a free GPU.
   After `vms vm start ID --ttl 4h`, unlock it at once (`vms vm wait ID --for locked`, then
   `vms vm unlock ID`): the wait for an unlock is charged.
 
@@ -162,7 +169,8 @@ When the `vms` MCP server is connected (`claude mcp add vms -- vms mcp`, or
 `container_verify`, `container_delete`, ...) answer the same JSON as `--json`. Tools that stop or
 delete take `confirm: true`: set it only for what you made in this task, or once the user agrees. With
 `gpu`, the first call answers the price and the end and orders nothing; tell the user, and call again with the
-same values and `confirm: true` once they agree.
+same values and `confirm: true` once they agree. `container_create` takes `root: true` and `egress: true` for
+`--root` and `--egress`; both are off unless you set them.
 In a running container, `container_exec` runs a command (`argv`, no shell; it answers `exit_code`,
 `stdout`, `stderr`), `container_logs` reads its output and `container_cp` copies files to or from
 it (absolute paths), as `vms exec`, `vms logs` and `vms cp` do.

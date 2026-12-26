@@ -187,16 +187,34 @@ def test_not_signed_in_is_exit_3_with_a_hint(monkeypatch, tmp_path):
     assert "vms auth login" in error["message"] and error["hint"]
 
 
-def test_a_terminal_shows_the_hint_too(monkeypatch, capsys):
-    for hint, shown in (("Do this.", "It failed.\nDo this.\n"), (None, "It failed.\n"), ("It failed.", "It failed.\n")):
+@pytest.mark.parametrize("message, hint, later, shown", [
+    ("It failed.", "Do this.", None, "It failed.\nDo this.\n"),
+    ("It failed.", None, None, "It failed.\n"),
+    # Said once.
+    ("Not signed in: run vms auth login.", "run vms auth login, or set a key.", None, "Not signed in: run vms auth login.\n"),
+    # As the error stands when the command ends.
+    ("It failed.", "Run it again.", "It is there: look at it.", "It failed.\nIt is there: look at it.\n"),
+])
+def test_a_terminal_shows_the_hint_once_at_the_commands_end(capsys, message, hint, later, shown):
+    def command(arguments):
+        try:
+            cli_contract.fail(cli_contract.CliError("refused", message, hint=hint))
+        except cli_contract.CliExit as exc:
+            exc.error.hint = later or exc.error.hint
+            return exc.exit_code
+
+    assert cli_contract.run(command, [], False) == 1
+    assert capsys.readouterr().err == shown
+
+
+def test_a_failure_that_the_command_got_over_leaves_no_hint(capsys):
+    def command(arguments):
         with pytest.raises(cli_contract.CliExit):
-            cli_contract.fail(cli_contract.CliError("refused", "It failed.", hint=hint))
-        assert capsys.readouterr().err == shown
-    # With --json the error object has it.
-    monkeypatch.setattr(cli_contract, "json_mode", lambda: True)
-    with pytest.raises(cli_contract.CliExit):
-        cli_contract.fail(cli_contract.CliError("refused", "It failed.", hint="Do this."))
-    assert capsys.readouterr().err == "It failed.\n"
+            cli_contract.fail(cli_contract.CliError("refused", "It failed.", hint="Do this."))
+        return 0
+
+    assert cli_contract.run(command, [], False) == 0
+    assert "Do this." not in capsys.readouterr().err
 
 
 def test_a_conflict_is_exit_6(website):

@@ -5,7 +5,8 @@ Usage is charged to your Chutes balance every 5 minutes, at the prices in Billin
 ## Prices
 
 - Traditional Cloud is priced at our list prices in each machine’s region: its vCPUs and memory, its disks, and an external IP while it runs. [Billing](https://vms.chutes.ai/billing/) shows the rate card by region.
-- Bare metal costs half the Traditional Cloud rate for the same TEE, per vCPU and per GiB of memory, and its disks a quarter of the disk rate. It has no external IP charge and no charge for outbound traffic.
+- Bare metal costs half the Traditional Cloud rate for the same TEE, per vCPU and per GiB of memory, and its disks a quarter of the disk rate. It has no external IP charge.
+- Outbound traffic has no charge at the moment, from Traditional Cloud and from bare metal.
 - Volumes and machine disks are charged at the pd-balanced disk rate, and stored images at $0.02 per GiB-month.
 - Endpoint traffic costs $0.12 per GiB, requests and answers together.
 - Deploy shows each size’s price per hour and per month before you choose.
@@ -21,7 +22,7 @@ Usage is charged to your Chutes balance every 5 minutes, at the prices in Billin
 ## What is charged
 
 - A container on Traditional Cloud: its machine, from when the machine is created until it is deleted. A deployment refused or stopped before it has a machine costs nothing.
-- A container on bare metal: its vCPUs, memory and scratch volume, from its start until it ends. Its outbound traffic has no charge.
+- A container on bare metal: its vCPUs, memory and scratch volume, from its start until it ends.
 - A VM: its machine, its external IP on Traditional Cloud and its disks while it runs or waits for your unlock, and only its disks while it is stopped.
 - A container volume or a VM data volume: its size, from creation until deletion, attached or not.
 - An endpoint’s traffic: the bytes of each request and answer, at $0.12 per GiB, besides the container it runs on.

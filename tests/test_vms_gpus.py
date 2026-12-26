@@ -598,6 +598,38 @@ def test_an_order_is_named_as_older_clients_named_it(site, saved, monkeypatch, n
     assert (told[0]["root"], told[0]["egress"]) == (root, egress)
 
 
+@pytest.mark.parametrize("older, named, root, egress", [
+    (False, [], True, True), (False, ["--no-root"], False, True),
+    # A client before 0.7.1-vms.15 kept neither, and what wasn't named was off.
+    (True, [], False, False), (True, ["--egress"], False, True),
+])
+def test_an_order_that_goes_on_says_its_root_and_internet_access(site, saved, monkeypatch, tmp_path, older, named, root, egress):
+    saved.count, site.offers["gpu_rental"]["defaults"] = 1, {"root": True, "egress": True}
+    key = ["--idempotency-key", "agent-run-1"]
+    failing = [True]
+    wait_for = vms_containers.wait_for
+
+    def lost(*args, **kwargs):
+        if failing:
+            raise requests.ConnectionError("lost")
+        return wait_for(*args, **kwargs)
+
+    monkeypatch.setattr(vms_containers, "wait_for", lost)
+    assert order("pytorch", "--gpu", "h200", *named, *key).exit_code == 12
+    if older:
+        (kept,) = tmp_path.rglob("orders/*.json")
+        record = json.loads(kept.read_text())
+        del record["result"]["container_root"], record["result"]["egress"]
+        kept.write_text(json.dumps(record))
+    failing.clear()
+    outcome = order("pytorch", "--gpu", "h200", *named, *key)
+    assert outcome.exit_code == 0, outcome.output
+    result = document(outcome)
+    assert (result["container_root"], result["egress"]) == (root, egress) and len(site.containers) == 1
+    on = {True: "on", False: "off"}
+    assert f"Root in the container: {on[root]}. Internet access: {on[egress]}. Neither can be changed later." in outcome.stderr
+
+
 def test_an_agents_user_confirms_root_and_internet_access_with_the_price(site, saved, monkeypatch):
     monkeypatch.setattr(cli_contract, "interactive", lambda: False)
     saved.count, site.offers["gpu_rental"]["defaults"] = 1, {"root": True, "egress": True}

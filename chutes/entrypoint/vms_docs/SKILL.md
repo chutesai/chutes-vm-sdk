@@ -67,9 +67,9 @@ vms rm ID --yes --json                  # stop it and delete its definition
 - What: an OS (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a public
   image by digest, or an image id. Where: the cheapest offer now; `--where cloud|bare-metal`,
   `--tee tdx|snp`, `--region`, `--offer ID`, `--vcpus`, `--memory`.
-- `--root`: root inside the container. Without it you are a user without root or sudo (UID 1000) and can't
-  install system packages. `defaults` in `vms offers --json` says whether a place starts with root; `--no-root`
-  turns it off.
+- `--root`: root inside the container, for installing system packages. A container without root has a user
+  without sudo (UID 1000). `defaults` in `vms offers --json` says whether a place starts with root;
+  `--no-root` turns it off.
 - Internet access is on, since 0.7.1-vms.15. **A script that relies on a container without it has to pass
   `--no-egress`.** An isolated endpoint has neither root nor internet access. The command prints both before it
   orders, the result has them (`container_root`, `egress`), and neither can be changed later.
@@ -115,7 +115,7 @@ vms rm ID --yes --json                  # done: this ends the charge
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
   `--command "sleep infinity"` keeps it up. With `--no-egress` it can't download models or packages, and
-  without `--root` it can't install system packages.
+  a container without root can't install system packages.
 - Starting takes a few minutes and costs nothing. Give the command 30 minutes, or use `--no-wait` and then
   `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
   it before it runs means an hour's wait before the next rental.

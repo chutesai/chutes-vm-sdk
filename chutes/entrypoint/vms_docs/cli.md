@@ -106,7 +106,7 @@ Run a container:
 vms run ubuntu-24.04 --root --egress --ttl 8h
 ```
 
-`vms run` reviews the configuration, saves the trust file, launches, waits until the container runs and checks its machine, in one command. Without `--root` you have no root in the container and can’t install system packages; without `--egress` it has no outbound internet access. Neither can be changed later.
+`vms run` reviews the configuration, saves the trust file, launches, waits until the container runs and checks its machine, in one command. With `--root` you have root in the container and can install system packages. It has outbound internet access unless you add `--no-egress`. Neither can be changed later.
 
 `--ttl 8h` stops it after 8 hours and erases everything on it that isn’t on a volume. `vms container ttl CONTAINER_ID 2h` sets a new end, 2 hours from then. Without `--ttl` it runs, and is charged, until you stop it.
 

@@ -391,7 +391,9 @@ def after_order(order, *, costs: Optional[str] = None):
         # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
         if costs and not ended and error.code != "wait_timeout":
             error.hint = f"{costs} {error.hint}" if error.hint else costs
-            _echo(costs)
+            if cli_contract.json_mode():
+                # A terminal shows the hint.
+                _echo(costs)
         if isinstance(exc, cli_contract.CliExit) or error is exc:
             raise
         raise error from exc
@@ -1233,6 +1235,10 @@ def create_container(
             )
         else:
             deadline = began + (timeout or order.record["wait_seconds"])
+            # A client before 0.7.1-vms.15 kept neither: what wasn't named was off.
+            result = order.record["result"]
+            has = {"root": result.setdefault("container_root", given.get("root") is True), "egress": result.setdefault("egress", given.get("egress") is True)}
+            _echo(access_line(has, *has.values(), given.get("endpoint")))
             opening = _opening(profile, _volume(volume), volume_phrase, may_wait)
         return _finish_container(profile, order, wait=wait, deadline=deadline, opening=opening, fresh=fresh)
 

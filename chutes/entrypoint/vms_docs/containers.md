@@ -69,7 +69,7 @@ Container destinations:
 - Root inside the container: you log in as root and can install packages with apt, apk or dnf. Root holds only inside the container, not on the machine.
 - Locked down: you log in without root, as UID 1000 (login name `chutes`). Nothing can be installed after the container starts, so put system packages in the image.
 
-From the command line, `vms run` starts a container locked down and without outbound internet access. Add `--root` for root and `--egress` for the internet. Neither can be changed later.
+From the command line, `vms run` starts a container with outbound internet access, too: `--no-egress` turns it off. `--root` gives you root, and `--no-root` locks the container down. The command prints both before it orders. Neither can be changed later.
 
 Run Ubuntu with root and internet access:
 
@@ -88,7 +88,7 @@ To restart a service in a root container, use the program’s own commands. `ser
 
 1. What: Container, then an operating system card or one of your images.
 2. Where and Size: a destination and a size, with its price. On Traditional Cloud, tick the base image policy.
-3. Options: a name, Root or Locked down, a volume on Traditional Cloud (see [Volumes](https://vms.chutes.ai/docs/volumes.md)), outbound internet access (off unless you turn it on, and on with a volume), application ports and, under Advanced, the temporary storage (erased when it stops) and a startup command for one of your images.
+3. Options: a name, Root (chosen at first) or Locked down, a volume on Traditional Cloud (see [Volumes](https://vms.chutes.ai/docs/volumes.md)), outbound internet access (on unless you turn it off, and always on with a volume), application ports and, under Advanced, the temporary storage (erased when it stops) and a startup command for one of your images. Root and internet access can’t be changed after the start.
 4. Access: you connect with the program client, or with Easy connect (below) and one of your saved SSH keys.
 5. Review: run the `vms trust save` command it shows on the computer you will connect from, then Deploy. With Easy connect, Chutes saves the trust file for you. A review expires at the time it shows.
 

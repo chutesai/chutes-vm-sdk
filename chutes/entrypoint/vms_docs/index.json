@@ -24,7 +24,7 @@
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "e9ce7386a55d1be7e8b77341fe941ec3da473634fbef65e2f9a0caff021487c0"
+      "sha256": "71db3043ab20affdc8adffe20d76cdb51d3cc9ce0d547338ea6ed30a0d617a4a"
     },
     {
       "id": "start",
@@ -38,7 +38,7 @@
       "title": "Containers",
       "file": "containers.md",
       "source": "https://vms.chutes.ai/docs/containers.md",
-      "sha256": "0ca3fa36486653ada02107c00139203423e39d7b72b555e376f73b2ae177278a"
+      "sha256": "2287eecc9a6eeef3a83e5bf6b5bd1a25446c67acb511edc3ef34a08467e52e90"
     },
     {
       "id": "endpoints",
@@ -66,7 +66,7 @@
       "title": "The command-line client",
       "file": "cli.md",
       "source": "https://vms.chutes.ai/docs/cli.md",
-      "sha256": "6bc542b7b19c48d39ad58d6e87a9418e41d723396cfcbbc3e7fef610636bd342"
+      "sha256": "f0ff14d2f4f1e0b854074ddb8f35a822ebf3d35a3a59d4b4f3c8e89f35ca4485"
     },
     {
       "id": "verified",
@@ -80,7 +80,7 @@
       "title": "Limits and billing",
       "file": "limits.md",
       "source": "https://vms.chutes.ai/docs/limits.md",
-      "sha256": "ced77a4d167be1814f88832337bc5a172c3d258c37f93784a3d35c9047cee7d6"
+      "sha256": "bedf27238372f9bf1349ed1a75401feebfbc47cc464e4402992f225169451485"
     },
     {
       "id": "sandboxes",

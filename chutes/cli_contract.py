@@ -191,7 +191,7 @@ _HINTS = {
     EXIT_VERIFICATION: "Do not retry blindly: check the machine and your trust file first.",
 }
 _CODE_HINTS = {
-    "endpoint_key_invalid": "Use a live key of this endpoint (chutes endpoint keys create).",
+    "endpoint_key_invalid": "Use a live key of this endpoint (vms endpoint keys create).",
     "confirmation_required": "Add --yes, or run the command in a terminal.",
     "key_scope_missing": "Use a vms API key with the scope this command needs (vms auth login --scope).",
     "operator_cloud_owner_vm_not_stopped": "Stop the VM first: vms vm stop ID, then vms vm wait ID --for stopped.",
@@ -350,8 +350,20 @@ def _begin(session: _Session) -> None:
     sys.stdout = sys.stderr
 
 
+def _terminal_hint(session: _Session, code: int) -> Optional[str]:
+    """What to do about the failure that ended the command, for its last line at a terminal: the hint as the error
+    finally has it, since what was ordered meanwhile changes it. None when the message says it already."""
+    error = session.error
+    if error is None or not error.hint or code == EXIT_OK or error.exit_code != code:
+        return None
+    return None if re.split(r"[,.;:]", error.hint)[0] in error.message else error.hint
+
+
 def _finish(session: _Session, code: int) -> None:
     if not session.json:
+        hint = _terminal_hint(session, code)
+        if hint:
+            typer.echo(hint, err=True)
         return
     try:
         sys.stderr.flush()
@@ -719,9 +731,6 @@ def fail(exc, *, printed: bool = False, exit_code: Optional[int] = None,
         error.code = code
     if not printed:
         typer.echo(error.message, err=True)
-        # With --json the error object has it.
-        if error.hint and not json_mode() and error.hint not in error.message:
-            typer.echo(error.hint, err=True)
     session = _session.get()
     if session is not None:
         session.error = error

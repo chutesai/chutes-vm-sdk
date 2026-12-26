@@ -1211,6 +1211,9 @@ def create_container(
         "tee": vms_account.tee_choice(given.get("tee")), "labels": parse_labels(given.get("labels")),
         "ports": list(given.get("ports") or ()), "vcpus": given.get("vcpus") or 2,
         "memory_gib": float(given.get("memory_gib") or 2), "offer_id": None if wanted else offer_id,
+        # Not named is False here, as clients before 0.7.1-vms.15 kept it: after an update the same command still
+        # finds an order of GPUs that they left unfinished.
+        **{name: "no" if given.get(name) is False else bool(given.get(name)) for name in ("root", "egress")},
     }
 
     def goes_on(order) -> bool:

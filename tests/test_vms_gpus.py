@@ -576,6 +576,28 @@ def test_the_sites_notice_comes_before_an_order(site, saved, monkeypatch):
     assert vms_gpus.notice({"notice": "New."}, {"notice": NOTICE}) == "New." and vms_gpus.notice({"notice": ""}, None, {"notice": 5}) is None
 
 
+@pytest.mark.parametrize("named, root, egress", [
+    ({}, False, False), ({"root": True, "egress": True}, True, True), ({"root": False, "egress": False}, "no", "no"),
+])
+def test_an_order_is_named_as_older_clients_named_it(site, saved, monkeypatch, named, root, egress):
+    """Else a command would order GPUs again whose first order an older client had left unfinished."""
+    from chutes.entrypoint import vms_containers
+
+    told = []
+
+    class Stop(Exception):
+        pass
+
+    def ordering(profile, kind, values, key, goes_on, *, gpus):
+        told.append(values)
+        raise Stop
+
+    monkeypatch.setattr(vms_containers, "ordering", ordering)
+    with pytest.raises(Stop):
+        vms_containers.create_container("vms", "pytorch", gpu="h200", ttl="2h", **named)
+    assert (told[0]["root"], told[0]["egress"]) == (root, egress)
+
+
 def test_an_agents_user_confirms_root_and_internet_access_with_the_price(site, saved, monkeypatch):
     monkeypatch.setattr(cli_contract, "interactive", lambda: False)
     saved.count, site.offers["gpu_rental"]["defaults"] = 1, {"root": True, "egress": True}

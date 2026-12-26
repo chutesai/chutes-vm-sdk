@@ -509,6 +509,23 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
     assert "can't rent GPUs again for an hour" in run("vm", "get", early, "--profile", "vms").stdout
 
 
+def test_the_wait_for_a_deletion_goes_on_while_it_is_deleted(site, monkeypatch):
+    vm_id = rented_vm(site, state="deleting")
+    states = iter(["deleting", "delete_waiting_host", "deleted"])
+
+    def read(args, params, body, headers):
+        site.vms[vm_id]["state"] = next(states)
+        return 200, copy.deepcopy(site.vms[vm_id])
+
+    site.op_vm = read
+    monkeypatch.setattr(vms_vms, "_sleep", lambda seconds: None)
+    outcome = run("vm", "wait", vm_id, "--for", "deleted", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0 and document(outcome)["state"] == "deleted"
+    # Waiting for it to run, a deletion is the end.
+    states = iter(["deleting"])
+    assert run("vm", "wait", vm_id, "--profile", "vms", "--json").exit_code == 1
+
+
 def test_the_wait_for_a_vm_outlives_a_lost_connection(site, monkeypatch):
     """A VM that waits for its unlock is stopped after an hour, and that hour is charged."""
     monkeypatch.setattr(vms_vms, "_sleep", lambda seconds: None)

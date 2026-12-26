@@ -122,7 +122,9 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gp
             if current["state"] in want:
                 return current
             ended = current["state"] == "stopped" and current.get("failure_code") in GPU_FAILURES
-            if current["state"] in VM_FAILED or ended:
+            # On its way to what is waited for.
+            deleting = "deleted" in want and current["state"] in ("deleting", "delete_waiting_host")
+            if (current["state"] in VM_FAILED and not deleting) or ended:
                 why = ended_line(current)
                 raise cli_contract.CliError(
                     current.get("failure_code") or "vm_failed",

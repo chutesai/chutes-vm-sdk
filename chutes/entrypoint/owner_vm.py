@@ -3193,8 +3193,10 @@ def ssh_argv(state, known_hosts: str, command=None, identity=None, proxy=None, l
     """ssh as root to the VM, pinned to ``known_hosts``; with ``proxy`` (the ``vms-tunnel``
     ProxyCommand) through the tunnel in user space, never through a shared connection of the
     user's ssh configuration (every VM's overlay address is the same)."""
+    from chutes.entrypoint.vms_tunnel import path_option
+
     argv = [
-        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={known_hosts}",
+        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", path_option("UserKnownHostsFile", known_hosts),
         "-o", "StrictHostKeyChecking=yes", "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "ConnectTimeout=15", "-p", str(SSH_PORT),
         # A connection that has died ends after a minute instead of hanging without a word.

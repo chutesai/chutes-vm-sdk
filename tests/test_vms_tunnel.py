@@ -391,3 +391,15 @@ class CliRunnerApp:
         app.callback()(lambda: None)
         app.command(name="connect")(confidential.instance_connect)
         return CliRunner().invoke(app, list(args))
+
+
+def test_a_path_with_a_space_is_one_path_for_ssh(tmp_path):
+    """A home may have one. ssh splits an option's value at its spaces; quoted, it reads the path as it is."""
+    import shutil
+    import subprocess
+
+    assert vms_tunnel.path_option("ControlPath", "/x/y") == "ControlPath=/x/y"
+    path = tmp_path / "my home" / "known hosts"
+    for name in ("UserKnownHostsFile", "ControlPath"):
+        done = subprocess.run([shutil.which("ssh"), "-F", "/dev/null", "-G", "-o", vms_tunnel.path_option(name, path), "x"], capture_output=True, text=True)
+        assert done.returncode == 0 and f"{name.lower()} {path}\n" in done.stdout, done.stderr

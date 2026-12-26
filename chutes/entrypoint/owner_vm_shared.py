@@ -292,7 +292,7 @@ def ssh_line(state, tunnel, identity) -> str:
         "-o", "ControlMaster=auto", "-o", f"ControlPath={files(state).socket}", "-o", f"ControlPersist={PERSIST_SECONDS}",
     ]
     return shlex.join([
-        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", f"UserKnownHostsFile={owner_vm.userspace_tunnel_paths(state['vm_id'], Path(tunnel).parent)[1]}",
+        "ssh", "-o", "HostKeyAlgorithms=ssh-ed25519", "-o", vms_tunnel.path_option("UserKnownHostsFile", owner_vm.userspace_tunnel_paths(state["vm_id"], Path(tunnel).parent)[1]),
         "-o", "StrictHostKeyChecking=yes", "-o", "ProxyCommand=" + owner_vm.tunnel_proxy(state, tunnel),
         *(shared or ["-o", "ControlPath=none"]),
         *(["-o", "IdentitiesOnly=yes", "-i", str(identity)] if identity is not None else []),

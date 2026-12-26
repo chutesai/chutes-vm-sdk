@@ -183,6 +183,12 @@ def host_key_lines(host: str, port: int, keys) -> list:
     return lines
 
 
+def path_option(name: str, path) -> str:
+    """``NAME=PATH`` for ssh's ``-o``, which splits a value at its spaces unless it is quoted."""
+    text = str(path)
+    return f'{name}="{text}"' if any(char.isspace() for char in text) else f"{name}={text}"
+
+
 def proxy_command(helper: str, config: Path, address: str, port: int) -> str:
     """The ``ProxyCommand`` running ``vms-tunnel proxy`` (shell-quoted; ``%`` doubled, since ssh
     expands ``%`` tokens in it; ssh itself runs it as ``exec COMMAND`` with ``$SHELL``)."""
@@ -249,7 +255,7 @@ def ssh_options(session: dict, paths: Paths, helper: str, *, batch: bool = True)
     ssh, wg = session["ssh"], session["wg"]
     options = [
         "-F", "/dev/null",
-        "-o", f"UserKnownHostsFile={paths.known_hosts}",
+        "-o", path_option("UserKnownHostsFile", paths.known_hosts),
         "-o", "GlobalKnownHostsFile=/dev/null",
         "-o", "StrictHostKeyChecking=yes",
         "-o", "UpdateHostKeys=no",
@@ -266,7 +272,7 @@ def ssh_options(session: dict, paths: Paths, helper: str, *, batch: bool = True)
         "-o", "ServerAliveInterval=15",
         "-o", "ServerAliveCountMax=4",
         "-o", "LogLevel=ERROR",
-        "-o", f"ControlPath={paths.socket}",
+        "-o", path_option("ControlPath", paths.socket),
         "-o", f"ProxyCommand={proxy_command(helper, paths.tunnel, wg['overlay_server_ip'], ssh['port'])}",
         "-p", str(ssh["port"]),
     ]
@@ -288,7 +294,7 @@ def master_alive(session: dict, paths: Paths) -> bool:
     """Whether the session's ssh master answers on its socket."""
     if not paths.socket.exists():
         return False
-    argv = [ssh_path(), "-F", "/dev/null", "-o", f"ControlPath={paths.socket}", "-O", "check", "--",
+    argv = [ssh_path(), "-F", "/dev/null", "-o", path_option("ControlPath", paths.socket), "-O", "check", "--",
             destination(session)]
     completed = subprocess.run(  # nosec B603 - fixed argv
         argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -303,7 +309,7 @@ def stop_master(session: dict, paths: Paths) -> None:
     try:
         if paths.socket.exists():
             subprocess.run(  # nosec B603 - fixed argv
-                [ssh_path(), "-F", "/dev/null", "-o", f"ControlPath={paths.socket}", "-O", "stop", "--",
+                [ssh_path(), "-F", "/dev/null", "-o", path_option("ControlPath", paths.socket), "-O", "stop", "--",
                  destination(session)],
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                 env=_environment(), timeout=15, check=False,

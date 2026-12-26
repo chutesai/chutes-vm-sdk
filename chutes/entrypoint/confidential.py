@@ -2964,10 +2964,10 @@ def instance_connect(
         # added (its path only, never key material) so ssh offers no other identity. Through the
         # user-space tunnel ssh runs vms-tunnel itself; every machine's overlay address is the
         # same, so no connection sharing from the user's ssh configuration carries it elsewhere.
+        from chutes.entrypoint import vms_tunnel
+
         proxy = []
         if tunnel_file is not None:
-            from chutes.entrypoint import vms_tunnel
-
             proxy = [
                 "-o",
                 "ProxyCommand="
@@ -2982,7 +2982,7 @@ def instance_connect(
                 "-p",
                 str(overlay_ssh_port),
                 "-o",
-                f"UserKnownHostsFile={kh}",
+                vms_tunnel.path_option("UserKnownHostsFile", kh),
                 "-o",
                 "StrictHostKeyChecking=yes",
                 *proxy,

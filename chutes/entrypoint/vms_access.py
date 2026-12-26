@@ -521,7 +521,7 @@ def gateway_argv(profile: str, container_id: str, remote: Optional[str], *, iden
         vms_tunnel.write_private(known, "\n".join([GATEWAY_KNOWN_HOSTS, *found["known_hosts"]]) + "\n")
         keys = ["-o", "IdentitiesOnly=yes", "-i", str(Path(identity).expanduser())] if identity else []
         common = [
-            "-F", "/dev/null", "-o", f"UserKnownHostsFile={known}", "-o", "GlobalKnownHostsFile=/dev/null",
+            "-F", "/dev/null", "-o", vms_tunnel.path_option("UserKnownHostsFile", known), "-o", "GlobalKnownHostsFile=/dev/null",
             "-o", "StrictHostKeyChecking=yes", "-o", "UpdateHostKeys=no", "-o", "ForwardAgent=no",
             "-o", "ClearAllForwardings=yes", "-o", "LogLevel=ERROR", *keys,
         ]

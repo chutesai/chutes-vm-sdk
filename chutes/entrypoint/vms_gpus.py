@@ -37,12 +37,18 @@ GPU_HELP = (
     "Without it, never a machine with GPUs."
 )
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
-# The refusal of a size that isn't free, by the site's own state of it (else gpu_machine_taken).
+# The refusal of a size that isn't free, by the site's own state of it; its text says why. A state that isn't here, or no
+# state at all, is gpu_size_unavailable.
 STATE_CODES = {
+    "in_use": "gpu_machine_taken",
+    "restarting": "gpu_machine_freeing",
+    "freeing": "gpu_machine_freeing",
     "unknown": "gpu_availability_unknown",
     "yours": "gpu_rental_open",
     "wait": "gpu_rental_wait",
 }
+# The same command makes sense again in a minute or a few; for the others it doesn't, or not before the time in the text.
+SOON = ("restarting", "freeing", "unknown")
 RUN_KEYS = (
     "phase", "launched_at", "charged_from", "charged_now", "ends_at", "ends_at_estimated", "latest_end",
     "ended_at", "wait_until", "free_until", "seconds", "start_seconds", "hourly", "low_balance", "new_disk", "end_reason",
@@ -276,11 +282,13 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
             exit_code=cli_contract.EXIT_CAPACITY, hint=cli_contract._CODE_HINTS["gpu_machine_taken"],
         )
     if not item["available"] and not repeat:
-        code = STATE_CODES.get(_dict(item["availability"]).get("state"), "gpu_machine_taken")
+        state = _dict(item["availability"]).get("state")
+        # A VM's size can be closed for a reason of its own while its GPUs are free; that isn't their state.
+        code = STATE_CODES.get(state if isinstance(state, str) else None, "gpu_size_unavailable")
         exit_code = cli_contract._code_exit(code) or cli_contract.EXIT_CONFLICT
         raise cli_contract.CliError(
             code, f"{gpus_text(item['gpu'])} for a {what}: {_inert(item['reason'])}", exit_code=exit_code,
-            retryable=exit_code == cli_contract.EXIT_PLATFORM, hint=cli_contract._CODE_HINTS.get(code),
+            retryable=state in SOON, hint=cli_contract._CODE_HINTS.get(code),
         )
     return item
 

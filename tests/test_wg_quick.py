@@ -112,8 +112,59 @@ def test_an_own_vm_s_command_names_the_way_on(root, monkeypatch):
     monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
     with pytest.raises(ovm.OwnerVmRefusal) as error:
         ovm.tunnel_up({}, {})
+    assert len(root.ran) == 1  # no interface there: nothing is taken down first
     assert error.value.code == "tunnel_failed" and "connect without --wg-quick, which needs no root" in str(error.value)
     assert "install" not in str(error.value) and "--iface" not in str(error.value) and root.copy.read_text() == "theirs\n"
+
+
+def test_take_over_ends_nothing_beside_somebody_else_s_file(root, monkeypatch):
+    from chutes.entrypoint import owner_vm_shared
+
+    root.rule.write_text("")
+    root.copy.parent.mkdir()
+    root.copy.write_text("theirs\n")
+    ended = []
+    monkeypatch.setattr(ovm, "lock_holder", lambda *args: None)
+    monkeypatch.setattr(ovm, "wireguard_config_path", lambda: root.config)
+    monkeypatch.setattr(owner_vm_shared, "end", ended.append)
+    with pytest.raises(ovm.OwnerVmRefusal, match="was not made by this program"):
+        ovm.take_over({"vm_id": "vm"}, interface=True)
+    assert ended == [] and root.copy.read_text() == "theirs\n"
+
+
+def test_the_copy_does_not_stay_beside_somebody_else_s_interface(root):
+    """An interface of that name was there before, without a copy of ours: the start fails, and nothing of ours is up."""
+    root.rule.write_text("")
+    root.link.touch()
+    assert c._wgquick(root.config, "up", True) == 1 and not root.copy.exists() and root.link.exists()
+
+
+@pytest.mark.parametrize("there", [True, False])
+def test_an_old_interface_is_taken_down_only_if_there_is_one(root, monkeypatch, there):
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
+    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
+    if there:
+        root.link.touch()
+    ovm.tunnel_up({}, {})
+    assert [argv[-2] for argv in root.ran] == (["down", "up"] if there else ["up"])
+    monkeypatch.setattr(c, "INTERFACES", root.config.parent / "no such folder")  # macOS: it can't be seen
+    assert c.interface_there(root.config)
+
+
+@pytest.mark.parametrize("found, sudo, words", [
+    (None, True, "wg-quick is not installed"), ("/usr/bin/wg-quick", False, "needs root: leave out --no-sudo"),
+    ("/usr/bin/wg-quick", True, "the reason is in the lines above"),
+])
+def test_a_failed_start_names_only_what_it_knows(root, monkeypatch, found, sudo, words):
+    """After a wrong password, or a route that is taken, "install wireguard-go" led the wrong way."""
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
+    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
+    monkeypatch.setattr(c.shutil, "which", lambda name, path: found)
+    monkeypatch.setattr(c.os, "geteuid", lambda: 1000)
+    root.fails.add("up")
+    with pytest.raises(ovm.OwnerVmRefusal, match=words) as error:
+        ovm.tunnel_up({}, {}, use_sudo=sudo)
+    assert "wireguard-go" not in str(error.value)
 
 
 @pytest.mark.parametrize("action", ["up", "down"])

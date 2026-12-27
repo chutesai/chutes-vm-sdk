@@ -246,7 +246,7 @@ def test_chutes_ssh_wg_quick_keeps_the_interface(monkeypatch, tmp_path):
     monkeypatch.setattr(confidential.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(returncode=0))
     result = harness.run("ssh", "--wg-quick", "--command", "id")
     assert result.exit_code == 0, result.output
-    assert wgquick == ["down", "up"]
+    assert wgquick == ["up"]
     assert not any(value.startswith("ProxyCommand=") for value in seen[0])
 
 
@@ -260,7 +260,7 @@ def test_chutes_ssh_without_the_tunnel_program_keeps_the_interface(monkeypatch, 
     monkeypatch.setattr(confidential.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(returncode=0))
     result = harness.run("ssh", "--command", "id")
     assert result.exit_code == 0, result.output
-    assert "vms-tunnel is not installed" in result.output and wgquick == ["down", "up"]
+    assert "vms-tunnel is not installed" in result.output and wgquick == ["up"]
     assert not any(value.startswith("ProxyCommand=") for value in seen[0])
 
 
@@ -346,7 +346,7 @@ def test_chutes_connect_down_removes_the_user_space_tunnel(connect_site, tmp_pat
 def test_chutes_connect_wg_quick_keeps_the_interface(connect_site, tmp_path):
     outcome = connect_site.run("connect", "--wg-quick")
     assert outcome.exit_code == 0, outcome.output
-    assert connect_site.wgquick == ["down", "up"] and (tmp_path / "chutes0.conf").exists()
+    assert connect_site.wgquick == ["up"] and (tmp_path / "chutes0.conf").exists()
     assert not (tmp_path / "chutes0.tunnel.json").exists()
     assert not any(word.startswith("ProxyCommand=") for word in _ssh_words(outcome))
 
@@ -368,7 +368,7 @@ def test_the_gateways_connect_keeps_the_interface(connect_site, tmp_path, monkey
     monkeypatch.setattr(auth, "_request", echoing)
     outcome = connect_site.run("connect", "--no-key-push", "--overlay", "ssh")
     assert outcome.exit_code == 0, outcome.output
-    assert connect_site.wgquick == ["down", "up"] and not (tmp_path / "chutes0.tunnel.json").exists()
+    assert connect_site.wgquick == ["up"] and not (tmp_path / "chutes0.tunnel.json").exists()
 
 
 def test_chutes_connect_without_the_tunnel_program_keeps_the_interface(connect_site, monkeypatch, tmp_path):
@@ -377,7 +377,7 @@ def test_chutes_connect_without_the_tunnel_program_keeps_the_interface(connect_s
     monkeypatch.setattr(vms_tunnel.sys, "executable", "/nonexistent/python/bin/python3.12")
     outcome = connect_site.run("connect")
     assert outcome.exit_code == 0, outcome.output
-    assert "vms-tunnel is not installed" in outcome.output and connect_site.wgquick == ["down", "up"]
+    assert "vms-tunnel is not installed" in outcome.output and connect_site.wgquick == ["up"]
 
 
 class CliRunnerApp:

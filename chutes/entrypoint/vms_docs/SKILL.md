@@ -37,7 +37,7 @@ Chutes balance until it is deleted.
   | 6 | conflict: another state, or an idempotency key reused | read the state, then decide |
   | 7 | the balance is below what the action needs | ask the user to add credits |
   | 8 | a wait timed out; the resource still exists | wait again, or delete it |
-  | 9 | no capacity or offer for this choice | choose another `--where`, `--tee` or `--region`; with `--gpu` tell the user until when they are taken |
+  | 9 | no capacity or offer for this choice | choose another `--where`, `--tee` or `--region`; with `--gpu` pass on the message, which is the site's reason, and try again only when `retryable` is true |
   | 10 | verification failed | stop and report; never retry |
   | 11 | rate limited after the client's own retries | wait, then run it again |
   | 12 | platform or network error | run it again with the same idempotency key |

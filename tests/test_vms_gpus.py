@@ -190,19 +190,25 @@ def test_what_the_size_does_not_have_is_refused_before_anything_is_sent(site, sa
     assert not any(method != "GET" for method, _ in site.calls())
 
 
-@pytest.mark.parametrize("state, code, exit_code", [
-    ("in_use", "gpu_machine_taken", 9), ("restarting", "gpu_machine_taken", 9), ("unavailable", "gpu_machine_taken", 9),
-    ("yours", "gpu_rental_open", 6), ("wait", "gpu_rental_wait", 6), ("unknown", "gpu_availability_unknown", 12),
+@pytest.mark.parametrize("state, code, exit_code, soon", [
+    ("in_use", "gpu_machine_taken", 9, False), ("restarting", "gpu_machine_freeing", 9, True), ("freeing", "gpu_machine_freeing", 9, True),
+    ("unavailable", "gpu_size_unavailable", 9, False), ("yours", "gpu_rental_open", 6, False), ("wait", "gpu_rental_wait", 6, False),
+    ("unknown", "gpu_availability_unknown", 12, True),
+    # A state of a later site, or none that can be read: nothing is claimed about it.
+    ("reserved", "gpu_size_unavailable", 9, False), (None, "gpu_size_unavailable", 9, False), (["in_use"], "gpu_size_unavailable", 9, False),
 ])
-def test_a_size_that_is_not_free_is_refused_in_the_sites_words_before_an_import(site, saved, state, code, exit_code):
+def test_a_size_that_is_not_free_is_refused_in_the_sites_words_before_an_import(site, saved, state, code, exit_code, soon):
     site.offers["gpu_rental"]["sizes"][0]["availability"] = {
         "state": state, "available": False, "free": None, "until": None, "text": "The site's own sentence."}
     outcome = order("ghcr.io/acme/train:1", "--gpu", "h200")
     assert outcome.exit_code == exit_code
     found = error(outcome)
     assert found["code"] == code and found["message"].endswith("The site's own sentence.")
-    assert found["retryable"] is (exit_code == 12)
+    assert found["retryable"] is soon and "taken" not in str(found.get("hint")) + found["message"] or code == "gpu_machine_taken"
     assert not any(method != "GET" for method, _ in site.calls())
+    # The list says the same sentence, and nothing of its own beside it.
+    line = next(line for line in run("offers", "--kind", "gpu", "--profile", "vms").stdout.splitlines() if line.startswith("h200:1  container"))
+    assert line.endswith("/hr  The site's own sentence.")
 
 
 def test_the_same_command_with_its_key_answers_the_first_result(site, saved):

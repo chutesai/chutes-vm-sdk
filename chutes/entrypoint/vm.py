@@ -1118,7 +1118,7 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
             typer.echo(text, err=True)
 
         if take_over:
-            owner_vm.take_over(state, interface=helper is None)
+            owner_vm.take_over(state, interface=helper is None, use_sudo=sudo)
         elif helper is not None:
             owner_vm.refuse_beside_interface(state)
         if state["volume"]["state"] == "initialised":

@@ -252,7 +252,7 @@ def test_the_vm_path_writes_the_checked_answer(monkeypatch, tmp_path):
         "AllowedIPs = 10.66.0.0/24\n"
         "PersistentKeepalive = 25\n"
     )
-    assert wgquick == ["down", "up"]
+    assert wgquick == ["up"]
 
 
 @pytest.mark.parametrize("case", sorted(REFUSED))

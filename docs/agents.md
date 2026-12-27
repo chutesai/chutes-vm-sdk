@@ -169,7 +169,9 @@ This client adds:
 | `interrupted` | 130, 143 | The command was stopped after it ordered; the message says what goes on with it |
 | `policy_mismatch` | 6 | The saved trust file names another policy than the one chosen; nothing was launched |
 | `not_restartable` | 6 | `start` of a container whose machine was deleted at Stop |
-| `gpu_machine_taken`, `gpu_size_unavailable` | 9 | No GPUs of this size are free, or the site offers none; the message says until about when |
+| `gpu_machine_taken` | 9 | GPUs of this size are in use; the message says until about when, if the site knows it |
+| `gpu_machine_freeing` | 9 | The last rental has ended, and the GPUs are free again in minutes; `retryable` |
+| `gpu_size_unavailable` | 9 | The site doesn't offer this size now; the message says why |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
 | `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
@@ -338,7 +340,8 @@ exits 9 and orders nothing.
   charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
   on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
   costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
-- **When no GPU is free** the command exits 9, and the message says until about when they are taken.
+- **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. Run the
+  same command again in a few minutes only when `retryable` is true. Otherwise go by the time in the message.
 - **The wait:** without `--timeout` the commands wait 30 minutes (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and

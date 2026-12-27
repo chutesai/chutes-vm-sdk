@@ -191,14 +191,19 @@ def vm_offers(catalog) -> tuple:
             disk_keep_hours=_whole(size.get("disk_keep_hours")),
             disk_day_per_100_gb_usd=_number(block.get("disk_day_per_100_gb")),
             format_seconds_per_gb=_number(block.get("format_seconds_per_gb")),
-            reason=None if item["available"] else _reason(item, size.get("reason")),
+            reason=None if item["available"] else _reason(item, size.get("reason"), own=True),
         )
         items.append(item)
     return items, []
 
 
-def _reason(item: dict, otherwise) -> str:
+def _reason(item: dict, otherwise, *, own: bool = False) -> str:
+    """The site's sentence on a size that can't be ordered now: what it says about its GPUs, else ``otherwise``. ``own``:
+    ``otherwise`` is this size's own reason, which waiting for the GPUs doesn't change; only while the site can't tell
+    whether they are free, it may just not know."""
     free = item["availability"]
+    if own and _text(otherwise) and _dict(free).get("state") != "unknown":
+        return _text(otherwise)
     if free and free.get("state") not in ("free", "after_handover") and _text(free.get("text")):
         return free["text"]
     return _text(otherwise) or "Not available right now."
@@ -282,8 +287,9 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
             exit_code=cli_contract.EXIT_CAPACITY, hint=cli_contract._CODE_HINTS["gpu_machine_taken"],
         )
     if not item["available"] and not repeat:
-        state = _dict(item["availability"]).get("state")
-        # A VM's size can be closed for a reason of its own while its GPUs are free; that isn't their state.
+        free = _dict(item["availability"])
+        # Their state only counts for the sentence that says it: a size can be closed for a reason of its own.
+        state = free.get("state") if free.get("text") == item["reason"] else None
         code = STATE_CODES.get(state if isinstance(state, str) else None, "gpu_size_unavailable")
         exit_code = cli_contract._code_exit(code) or cli_contract.EXIT_CONFLICT
         raise cli_contract.CliError(

@@ -116,6 +116,7 @@ def test_a_guest_that_does_not_grant_it_is_refused_before_the_tunnel(site, tmp_p
     OverlayGuest(site, grants=False)
     calls = []
     monkeypatch.setattr(c, "_wgquick", lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(c, "wgquick_look", lambda *args: False)
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh")
     assert outcome.exit_code == 1, outcome.output
     assert "did not grant an SSH-only" in outcome.output
@@ -151,6 +152,7 @@ def test_refresh_re_presents_the_existing_peer_without_touching_the_tunnel(site,
     guest = OverlayGuest(site, client_ip="10.66.0.7")
     calls, derived = [], []
     monkeypatch.setattr(c, "_wgquick", lambda *args: calls.append(args) or 0)
+    monkeypatch.setattr(c, "wgquick_look", lambda *args: False)
     monkeypatch.setattr(c, "_wg_genkey", lambda: pytest.fail("refresh made a new key"))
     monkeypatch.setattr(c, "_wg_pubkey", lambda private: derived.append(private) or "existing-pub")
     outcome = site.run("connect", "--no-key-push", "--overlay", "ssh", "--refresh")

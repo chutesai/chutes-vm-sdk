@@ -2215,38 +2215,36 @@ def _wg_conf_dir() -> Path:
     return d
 
 
+# --- a tunnel as a network interface (wg-quick, root) ---------------------------------------------
+#
+# The interface has the tunnel file's name, which the user may have chosen (``--iface``), and which may be that of a VPN
+# of their own. Whatever has this name and is not this program's is refused, before anything is ended, written or started.
+
 # Where this file is, AppArmor lets wg-quick read its own folder only (Ubuntu since 25.04), not a file in the home folder.
 WG_QUICK_RULE = Path("/etc/apparmor.d/wg-quick")
-WG_QUICK_FOLDER = Path("/etc/wireguard")
+# wg-quick's own folders (the first one everywhere, the others with Homebrew). Only root may look into them.
+WG_QUICK_FOLDERS = (Path("/etc/wireguard"), Path("/usr/local/etc/wireguard"), Path("/opt/homebrew/etc/wireguard"))
 WG_QUICK_MARK = "# made by the vms program"
 INTERFACES = Path("/sys/class/net")
-# As root in one command, so that a password mistyped in between can't pass for "no such file": exit 9 for a file (or link)
-# FILE without the line MARK, 8 for none when there is nothing to put there; else SOURCE, when it is given, becomes FILE:
-# exit 7 when it replaced a FILE with the line MARK, 0 otherwise.
+MAC_NAMES = Path("/var/run/wireguard")  # macOS: NAME.name for an interface that wg-quick made, also after a crash
+# As root, MARK FILE...: exit 10 for the first FILE (or link) without the line MARK, 11 for the second, and so on.
+WG_QUICK_LOOK = """
+mark=$1 code=10; shift
+for file; do
+  if [ -e "$file" ] || [ -L "$file" ]; then grep -qxF -- "$mark" "$file" || exit $code; fi
+  code=$((code + 1))
+done
+"""
+# As root in one command, so that a password mistyped in between can't pass for "no such file": exit 9 for a FILE (or link)
+# without the line MARK; else SOURCE becomes FILE.
 WG_QUICK_COPY = """
-had=0
-if [ -e "$1" ] || [ -L "$1" ]; then grep -qxF -- "$2" "$1" || exit 9; had=7; elif [ -z "$3" ]; then exit 8; fi
-[ -n "$3" ] || exit 0
-install -D -m 600 -- "$3" "$1" && exit $had
+if [ -e "$1" ] || [ -L "$1" ]; then grep -qxF -- "$2" "$1" || exit 9; fi
+install -D -m 600 -- "$3" "$1"
 """
 
 
-class TunnelFileTaken(RuntimeError):
-    """Where the copy of the tunnel file belongs lies a file that this program did not make."""
-
-
-def interface_there(conf_path) -> bool:
-    """Whether an interface has the tunnel file's name; True where that can't be seen (macOS), so that it is taken down."""
-    return not INTERFACES.is_dir() or (INTERFACES / Path(conf_path).stem).exists()
-
-
-def wgquick_failed(use_sudo: bool) -> str:
-    """Why an interface did not start, as far as this program knows it. wg-quick's own words, and sudo's, are on the screen."""
-    if shutil.which("wg-quick", path=f"{os.environ.get('PATH', '')}:/usr/sbin:/usr/bin") is None:
-        return "wg-quick is not installed (Debian and Ubuntu: apt-get install wireguard-tools)"
-    if not use_sudo and os.geteuid() != 0:
-        return "a tunnel interface needs root: leave out --no-sudo"
-    return "the tunnel interface did not start: the reason is in the lines above"
+class TunnelNameTaken(RuntimeError):
+    """An interface, or a file in wg-quick's folder, has the tunnel's name and is not this program's."""
 
 
 def wgquick_name(conf_path) -> str:
@@ -2257,52 +2255,102 @@ def wgquick_name(conf_path) -> str:
 def wgquick_down(conf_path) -> str:
     """The line that ends the interface of a tunnel file by hand, with the copy of the file where there is one."""
     name = wgquick_name(conf_path)
-    copy = "" if name == str(conf_path) else f"; sudo rm -f {WG_QUICK_FOLDER / f'{name}.conf'}"
+    copy = "" if name == str(conf_path) else f"; sudo rm -f {WG_QUICK_FOLDERS[0] / f'{name}.conf'}"
     return f"sudo wg-quick down {shlex.quote(name)}{copy}"
 
 
 def _as_root(use_sudo: bool, *argv) -> int:
-    return subprocess.run([*(["sudo"] if use_sudo else []), *argv]).returncode  # nosec B603 - fixed argv, a fixed script
+    return subprocess.run([*(["sudo"] if use_sudo else []), *argv]).returncode  # nosec B603 - fixed argv, fixed scripts
 
 
-def _wgquick_copy(copy: str, source: str, use_sudo: bool) -> int:
-    code = _as_root(use_sudo, "sh", "-c", WG_QUICK_COPY, "sh", copy, WG_QUICK_MARK, source)
-    if code == 9:
-        raise TunnelFileTaken(f"{copy} is there already and was not made by this program, so it stays as it is")
-    return code
+def _interface_addresses(name: str) -> Optional[set]:
+    """The IPv4 addresses of the interface ``name``; None when there is none. macOS calls a tunnel utunN: there it is the
+    addresses of all interfaces, when wg-quick has made one of this name and a wireguard-go runs."""
+    import fcntl
+    import socket
+    import struct
+
+    if INTERFACES.is_dir():
+        if not os.path.exists(INTERFACES / name):
+            return None
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+            answer = fcntl.ioctl(asked.fileno(), 0x8915, struct.pack("256s", name.encode()[:15]))  # SIOCGIFADDR
+            return {socket.inet_ntoa(answer[20:24])}
+        return set()
+    from chutes.entrypoint import owner_vm
+
+    if not os.path.exists(MAC_NAMES / f"{name}.name") or not any(owner_vm.program_of(text) == "wireguard-go" for _, text in owner_vm.commands()):
+        return None
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        said = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True, timeout=15, check=False).stdout  # nosec B603 - fixed argv
+        return set(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)", said))
+    return set()
 
 
-def wgquick_look(conf_path, use_sudo: bool) -> None:
-    """:class:`TunnelFileTaken` when the tunnel's place is somebody else's; for a caller that would end something first."""
-    name = wgquick_name(conf_path)
-    if name != str(conf_path):
-        _wgquick_copy(str(WG_QUICK_FOLDER / f"{name}.conf"), "", use_sudo)
+def refuse_foreign_interface(conf_path) -> bool:
+    """Whether the tunnel's interface is up; :class:`TunnelNameTaken` when one of its name is up that is not the tunnel
+    file's: that file alone may be an old one of ours, so its address has to be the interface's too."""
+    name, conf_path = Path(conf_path).stem, Path(conf_path)
+    found = _interface_addresses(name)
+    if found is None:
+        return False
+    with contextlib.suppress(OSError, RuntimeError):
+        if _wg_conf_values(conf_path)["address"] in found:
+            return True
+    raise TunnelNameTaken(f"an interface named {name} is up already and is not this program's, so it stays as it is")
+
+
+def wgquick_look(conf_path, use_sudo: bool) -> bool:
+    """Everything that a start needs, with nothing changed yet; whether an interface of ours is up. RuntimeError with the reason
+    when the start can't succeed: :class:`TunnelNameTaken`, no wg-quick, no root, or a password that sudo refused."""
+    up = refuse_foreign_interface(conf_path)
+    if shutil.which("wg-quick", path=f"{os.environ.get('PATH', '')}:/usr/sbin:/usr/bin") is None:
+        raise RuntimeError("wg-quick is not installed (Debian and Ubuntu: apt-get install wireguard-tools)")
+    if not use_sudo and os.geteuid() != 0:
+        raise RuntimeError("a tunnel interface needs root: leave out --no-sudo")
+    files = [str(folder / f"{Path(conf_path).stem}.conf") for folder in WG_QUICK_FOLDERS]
+    code = _as_root(use_sudo, "sh", "-c", WG_QUICK_LOOK, "sh", WG_QUICK_MARK, *files)
+    if 10 <= code < 10 + len(files):
+        raise TunnelNameTaken(f"{files[code - 10]} is there already and was not made by this program, so it stays as it is")
+    if code != 0:
+        raise RuntimeError("the tunnel interface needs root, and sudo refused: its reason is in the lines above")
+    return up
+
+
+def interface_start(conf_path, text: str, use_sudo: bool) -> None:
+    """Bring the tunnel up as an interface, in place of an earlier one of ours. RuntimeError with the reason otherwise."""
+    if wgquick_look(conf_path, use_sudo):
+        _wgquick(conf_path, "down", use_sudo)  # by the file that it was started with
+    descriptor = os.open(str(conf_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(descriptor, "w") as stream:
+        stream.write(text)
+    if _wgquick(conf_path, "up", use_sudo) != 0:
+        raise RuntimeError("the tunnel interface did not start: the reason is in the lines above")
 
 
 def _wgquick(conf_path: "Path", action: str, use_sudo: bool) -> int:
     """Run wg-quick up/down with the userspace backend (wireguard-go) where the kernel has no WireGuard. Where wg-quick
-    may read its own folder only, a copy of the tunnel file lies there for as long as the interface does; a file of the
-    same name that this program did not make is never touched (:class:`TunnelFileTaken`)."""
-    link = INTERFACES / Path(conf_path).stem
+    may read its own folder only, a copy of the tunnel file lies there for as long as the interface does. For an interface
+    that :func:`refuse_foreign_interface` has let pass."""
     name, backend = wgquick_name(conf_path), ("env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick")
     if name == str(conf_path):
         full = (["sudo", "-E"] if use_sudo else []) + [*backend, action, name]
         return subprocess.run(full).returncode  # nosec B603 - fixed argv, no shell
-    copy, before = str(WG_QUICK_FOLDER / f"{name}.conf"), link.exists()
+    copy = str(WG_QUICK_FOLDERS[0] / f"{name}.conf")
     with tempfile.TemporaryDirectory(prefix="chutes_wg_") as folder:  # mode 0700
         marked = Path(folder, f"{name}.conf")
-        if action == "up":
-            marked.touch(mode=0o600)
-            marked.write_text(f"{WG_QUICK_MARK}\n{Path(conf_path).read_text()}")
-        kept = _wgquick_copy(copy, str(marked) if action == "up" else "", use_sudo)
-    if kept not in (0, 7):
+        marked.touch(mode=0o600)
+        marked.write_text(f"{WG_QUICK_MARK}\n{Path(conf_path).read_text()}")
+        code = _as_root(use_sudo, "sh", "-c", WG_QUICK_COPY, "sh", copy, WG_QUICK_MARK, str(marked))
+    if code == 9:
+        raise TunnelNameTaken(f"{copy} is there already and was not made by this program, so it stays as it is")
+    if code != 0:
         return 1
     code = _as_root(use_sudo, *backend, action, name)
-    # The copy has the tunnel's key, and "down" needs it for as long as the interface is there. One that was there before,
-    # without a copy of ours, is somebody else's.
-    foreign = action == "up" and before and kept == 0
-    if (action == "down" and code == 0) or (code != 0 and (foreign or not link.exists())):
-        _as_root(use_sudo, "rm", "-f", copy)
+    # The copy has the tunnel's key, and "down" needs it for as long as the interface is there.
+    if (action == "down" and code == 0) or (code != 0 and _interface_addresses(name) is None):
+        if _as_root(use_sudo, "rm", "-f", copy) != 0:
+            err_console.print(f"[yellow]A copy of the tunnel's key is still there. Remove it: sudo rm -f {escape(copy)}[/yellow]")
     return code
 
 
@@ -2523,18 +2571,10 @@ def _establish_wg_tunnel(
         "PersistentKeepalive = 25\n"
     )
     if existing is None:
-        fd = os.open(str(conf_path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-        with os.fdopen(fd, "w") as fh:
-            fh.write(conf)
-        # Tear down any stale interface with the same name before bringing up a fresh one.
         try:
-            if interface_there(conf_path):
-                _wgquick(conf_path, "down", use_sudo)
-            rc = _wgquick(conf_path, "up", use_sudo)
-        except TunnelFileTaken as exc:
+            interface_start(conf_path, conf, use_sudo)
+        except TunnelNameTaken as exc:
             raise RuntimeError(f"{exc}. Take another name for the interface with --iface") from None
-        if rc != 0:
-            raise RuntimeError(wgquick_failed(use_sudo))
     return result
 
 
@@ -2795,8 +2835,8 @@ def instance_connect(
             cli_contract.result("tunnel", None, interface=iface, down=True, was_up=removed)
             raise typer.Exit(code=0)
         try:
-            rc = _wgquick(conf_path, "down", use_sudo)
-        except TunnelFileTaken as exc:
+            rc = _wgquick(conf_path, "down", use_sudo) if refuse_foreign_interface(conf_path) else 1
+        except TunnelNameTaken as exc:
             err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise _refused()
         cli_contract.result("tunnel", None, interface=iface, down=rc == 0, was_up=True)

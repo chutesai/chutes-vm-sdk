@@ -3082,26 +3082,19 @@ def userspace_tunnel(state, connection) -> Path:
     return tunnel_file
 
 
-def tunnel_file_taken(exc) -> OwnerVmRefusal:
-    return OwnerVmRefusal("tunnel_failed", f"{exc}. Move that file away, or connect without --wg-quick, which needs no root")
+def interface_refused(exc) -> OwnerVmRefusal:
+    return OwnerVmRefusal("tunnel_failed", f"{exc}. Without --wg-quick, vms vm connect needs neither root nor an interface")
 
 
 def tunnel_up(state, connection, *, use_sudo=True) -> Path:
     """One owner VM connected per client machine (every VM is 10.66.0.1)."""
-    from chutes.entrypoint.confidential import TunnelFileTaken, _wg_conf_dir, _wgquick, interface_there, wgquick_failed
+    from chutes.entrypoint.confidential import _wg_conf_dir, interface_start
 
     path = _wg_conf_dir() / f"{WG_IFACE}.conf"
-    descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
-    with os.fdopen(descriptor, "w") as stream:
-        stream.write(tunnel_config(state, connection))
     try:
-        if interface_there(path):
-            _wgquick(path, "down", use_sudo)
-        up = _wgquick(path, "up", use_sudo) == 0
-    except TunnelFileTaken as exc:
-        raise tunnel_file_taken(exc) from None
-    if not up:
-        raise OwnerVmRefusal("tunnel_failed", wgquick_failed(use_sudo))
+        interface_start(path, tunnel_config(state, connection), use_sudo)
+    except RuntimeError as exc:
+        raise interface_refused(exc) from None
     return path
 
 
@@ -3465,8 +3458,8 @@ def take_over(state, *, interface=False, use_sudo=True) -> None:
     """End this computer's other connections to the VM, on its owner's word (``--take-over``): the shared one, and the
     processes that hold the VM's locks or run a tunnel to it, with their ssh. Each by its number, and only when the
     number is surely that process's. What can't be ended from here is refused before anything is ended: another
-    computer's connection, and the tunnel interface, which takes root (``interface``: the caller replaces it, unless
-    its place is somebody else's)."""
+    computer's connection, and the tunnel interface, which takes root. With ``interface`` the caller replaces it: then
+    everything that its start needs is there first, the password included."""
     import signal
 
     from chutes.entrypoint import owner_vm_shared
@@ -3476,12 +3469,12 @@ def take_over(state, *, interface=False, use_sudo=True) -> None:
         if holder.computer:
             raise connection_open(vm_id, holder)
     if interface:
-        from chutes.entrypoint.confidential import TunnelFileTaken, wgquick_look
+        from chutes.entrypoint.confidential import wgquick_look
 
         try:
             wgquick_look(wireguard_config_path(), use_sudo)
-        except TunnelFileTaken as exc:
-            raise tunnel_file_taken(exc) from None
+        except RuntimeError as exc:
+            raise interface_refused(exc) from None
     else:
         refuse_beside_interface(state)
     owner_vm_shared.end(state)

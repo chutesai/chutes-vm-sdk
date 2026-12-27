@@ -717,6 +717,7 @@ def test_owner_connect_runs_ssh_through_the_user_space_tunnel_without_root(make_
     _unlocked(monkeypatch)
     wgquick, seen = [], {}
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
     ssh = FakeMaster(sessions=[3])
     monkeypatch.setattr(ovm.subprocess, "run", ssh.run)
     outcome = run("vm", "connect", VM_ID, "--", "uname", "-a")
@@ -931,6 +932,7 @@ def test_beside_the_interface_of_wg_quick_nothing_is_made(connected, monkeypatch
     up = []
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **options: up.append(1))
     monkeypatch.setattr(ovm, "ssh_run", lambda *args, **options: 4)
+    monkeypatch.setattr("chutes.entrypoint.confidential.wgquick_look", lambda *args: True)
     for words in ((), ("--take-over",)):  # over the interface, which it makes anew
         assert run("vm", "connect", VM_ID, "--wg-quick", *words, "--", "id").exit_code == 4
     assert up == [1, 1]

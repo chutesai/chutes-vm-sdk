@@ -12,166 +12,248 @@ from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import vms_containers
 
 
+OURS = "[Interface]\nPrivateKey = secret\nAddress = 10.66.0.2/32\n\n[Peer]\nPublicKey = theirs\n"
+VPN = "[Interface]\nPrivateKey = the user's own VPN\n"
+OWN_VPN = "is not this program's, so it stays as it is"
+OWN_FILE = "was not made by this program, so it stays as it is"
+
+
 @pytest.fixture
 def root(monkeypatch, tmp_path):
-    """What runs as root runs as this user, on folders of the test. wg-quick is made up: it makes and removes the interface."""
+    """What runs as root runs as this user, on folders of the test. wg-quick is made up: it makes an interface with the
+    address of its file, and removes it."""
     ran, fails, links = [], set(), tmp_path / "net"
     links.mkdir()
     real = subprocess.run
+    config = tmp_path / "a home" / "wg0.conf"
+    config.parent.mkdir()
+    folders = tuple(tmp_path / name for name in ("etc", "local", "brew"))
+    given = SimpleNamespace(ran=ran, fails=fails, link=links / "wg0", copy=folders[0] / "wg0.conf", folders=folders, config=config,
+                            rule=tmp_path / "apparmor-wg-quick", password=True)
 
     def run(argv, **options):
         ran.append(argv)
         words = argv[1:] if argv[0] == "sudo" else argv
+        if argv[0] == "sudo" and not given.password:
+            return SimpleNamespace(returncode=1)
+        if words[0] in fails:
+            return SimpleNamespace(returncode=1)
         if "wg-quick" not in words:
             return real(words, stderr=subprocess.DEVNULL, check=False)
-        action, interface = words[-2], links / Path(words[-1]).stem
-        if action in fails or (action == "up") == interface.exists():
+        action, named = words[-2], words[-1]
+        file, link = Path(named) if "/" in named else folders[0] / f"{named}.conf", links / Path(named).stem
+        if action in fails or (action == "up") == link.exists() or not file.exists():
             return SimpleNamespace(returncode=1)
-        interface.touch() if action == "up" else interface.unlink()
+        link.write_text("10.66.0.2") if action == "up" else link.unlink()
         return SimpleNamespace(returncode=0)
 
-    config = tmp_path / "a home" / "chutesovm0.conf"
-    config.parent.mkdir()
-    config.write_text("[Interface]\nPrivateKey = secret\n")
-    given = SimpleNamespace(ran=ran, fails=fails, link=links / "chutesovm0", copy=tmp_path / "etc" / "chutesovm0.conf", config=config,
-                            rule=tmp_path / "apparmor-wg-quick")
-    monkeypatch.setattr(c, "subprocess", SimpleNamespace(run=run))
-    monkeypatch.setattr(c, "INTERFACES", links)
-    monkeypatch.setattr(c, "WG_QUICK_FOLDER", given.copy.parent)
+    monkeypatch.setattr(c, "subprocess", SimpleNamespace(run=run, SubprocessError=subprocess.SubprocessError))
+    monkeypatch.setattr(c, "_interface_addresses", lambda name: {(links / name).read_text()} if (links / name).exists() else None)
+    monkeypatch.setattr(c, "WG_QUICK_FOLDERS", folders)
     monkeypatch.setattr(c, "WG_QUICK_RULE", given.rule)
+    monkeypatch.setattr(c.shutil, "which", lambda name, path: "/usr/bin/wg-quick")
     return given
+
+
+@pytest.fixture(params=["any system", "with AppArmor's rule"])
+def both(request, root):
+    if request.param != "any system":
+        root.rule.write_text("")
+    return root
+
+
+def quick(root):
+    """What wg-quick was asked for."""
+    return [argv[-2] for argv in root.ran if "wg-quick" in argv]
+
+
+def up(root):
+    c.interface_start(root.config, OURS, True)
+    root.ran.clear()
 
 
 BACKEND = ["env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick"]
 
 
-@pytest.mark.parametrize("sudo", [True, False])
-def test_elsewhere_the_file_itself_is_used(root, sudo):
-    assert c._wgquick(root.config, "up", sudo) == 0
-    assert root.ran == [(["sudo", "-E"] if sudo else []) + [*BACKEND, "up", str(root.config)]] and not root.copy.parent.exists()
+@pytest.mark.parametrize("sudo", [["sudo", "-E"], []])
+def test_elsewhere_the_file_itself_is_used(root, sudo, monkeypatch):
+    monkeypatch.setattr(c.os, "geteuid", lambda: 0)
+    c.interface_start(root.config, OURS, bool(sudo))
+    assert root.ran[-1] == [*sudo, *BACKEND, "up", str(root.config)] and not root.folders[0].exists()
+    assert root.config.read_text() == OURS and root.config.stat().st_mode & 0o777 == 0o600
     assert c.wgquick_name(root.config) == str(root.config) and c.wgquick_down(root.config) == f"sudo wg-quick down '{root.config}'"
 
 
 @pytest.mark.parametrize("sudo", [["sudo"], []])
-def test_with_the_rule_a_copy_lies_where_it_may_read(root, sudo):
+def test_with_the_rule_a_copy_lies_where_it_may_read(root, sudo, monkeypatch):
+    monkeypatch.setattr(c.os, "geteuid", lambda: 0)
     root.rule.write_text("")
-    assert c._wgquick(root.config, "up", bool(sudo)) == 0
-    assert root.copy.read_text() == f"{c.WG_QUICK_MARK}\n[Interface]\nPrivateKey = secret\n" and root.copy.stat().st_mode & 0o777 == 0o600
-    assert root.ran[-1] == [*sudo, *BACKEND, "up", "chutesovm0"] and all((argv[0] == "sudo") is bool(sudo) for argv in root.ran)
-    assert c._wgquick(root.config, "down", bool(sudo)) == 0
-    assert [*sudo, *BACKEND, "down", "chutesovm0"] in root.ran and not root.copy.exists()
-    count = len(root.ran)
-    assert c._wgquick(root.config, "down", bool(sudo)) == 1 and len(root.ran) == count + 1  # nothing of it is up
-    assert c.wgquick_name(root.config) == "chutesovm0"
-    assert c.wgquick_down(root.config) == f"sudo wg-quick down chutesovm0; sudo rm -f {root.copy}"
+    c.interface_start(root.config, OURS, bool(sudo))
+    assert root.copy.read_text() == f"{c.WG_QUICK_MARK}\n{OURS}" and root.copy.stat().st_mode & 0o777 == 0o600
+    assert root.ran[-1] == [*sudo, *BACKEND, "up", "wg0"] and all((argv[0] == "sudo") is bool(sudo) for argv in root.ran)
+    assert c._wgquick(root.config, "down", bool(sudo)) == 0 and not root.copy.exists() and not root.link.exists()
+    assert c.wgquick_name(root.config) == "wg0" and c.wgquick_down(root.config) == f"sudo wg-quick down wg0; sudo rm -f {root.copy}"
 
 
-def test_its_own_file_is_written_anew(root):
+def test_an_interface_of_ours_is_replaced(both):
+    up(both)
+    c.interface_start(both.config, OURS.replace("secret", "newer"), True)
+    assert quick(both) == ["down", "up"] and "newer" in both.config.read_text() and both.link.exists()
+    if both.rule.exists():
+        assert "newer" in both.copy.read_text()
+        both.copy.unlink()  # somebody has cleaned up there meanwhile
+        c.interface_start(both.config, OURS, True)
+        assert both.link.exists() and both.copy.exists()
+
+
+def test_a_copy_left_from_a_down_by_hand_is_written_anew(root):
     root.rule.write_text("")
-    c._wgquick(root.config, "up", True)
-    root.link.unlink()  # ended by hand, with the copy left there
-    root.config.write_text("[Interface]\nPrivateKey = newer\n")
-    assert c._wgquick(root.config, "up", True) == 0 and "newer" in root.copy.read_text()
+    up(root)
+    root.link.unlink()
+    c.interface_start(root.config, OURS.replace("secret", "newer"), True)
+    assert quick(root) == ["up"] and "newer" in root.copy.read_text()
+
+
+@pytest.mark.parametrize("before", ["nothing", "an old file of ours", "a file that isn't one"])
+def test_the_user_s_own_vpn_is_never_taken_down(both, before):
+    """`vms connect --wg-quick --iface wg0`, and wg0 is the user's VPN. An old tunnel file of ours doesn't make it ours."""
+    if before != "nothing":
+        both.config.write_text(OURS if before == "an old file of ours" else "x")
+    written = both.config.read_text() if both.config.exists() else None
+    both.link.write_text("192.168.7.2")
+    for attempt in (lambda: c.interface_start(both.config, "new", True), lambda: c.wgquick_look(both.config, True), lambda: c.refuse_foreign_interface(both.config)):
+        with pytest.raises(c.TunnelNameTaken, match=f"interface named wg0 is up already and {OWN_VPN}"):
+            attempt()
+    assert both.ran == [] and both.link.read_text() == "192.168.7.2"  # not even sudo was asked
+    assert (both.config.read_text() if both.config.exists() else None) == written and not both.copy.exists()
+
+
+@pytest.mark.parametrize("where", [0, 1, 2])
+@pytest.mark.parametrize("kind", ["file", "link", "dangling link", "folder"])
+def test_the_user_s_own_file_is_never_touched(both, where, kind, tmp_path):
+    """Their VPN isn't up now, but its name is taken: with ours up, their `wg-quick up wg0` would fail."""
+    place, own = both.folders[where] / "wg0.conf", tmp_path / "own.conf"
+    place.parent.mkdir()
+    if kind == "folder":
+        place.mkdir()
+    else:
+        if kind != "dangling link":
+            own.write_text(VPN)
+        place.symlink_to(own) if kind != "file" else own.rename(place)
+    with pytest.raises(c.TunnelNameTaken, match=f"{place} is there already and {OWN_FILE}"):
+        c.interface_start(both.config, OURS, True)
+    assert place.is_symlink() is ("link" in kind) and (kind in ("dangling link", "folder") or place.read_text() == VPN)
+    assert own.exists() is (kind == "link") and quick(both) == [] and not both.config.exists() and not both.link.exists()
+
+
+def test_a_file_that_comes_in_between_is_not_overwritten(root, monkeypatch):
+    root.rule.write_text("")
+    monkeypatch.setattr(c, "wgquick_look", lambda *args: False)
+    root.copy.parent.mkdir()
+    root.copy.write_text(VPN)
+    with pytest.raises(c.TunnelNameTaken, match=OWN_FILE):
+        c.interface_start(root.config, OURS, True)
+    assert root.copy.read_text() == VPN and quick(root) == []
 
 
 def test_the_copy_lives_as_long_as_the_interface(root):
     """It has the tunnel's private key. But `down` reads it, so it stays while the interface does."""
     root.rule.write_text("")
     root.fails.add("up")
-    assert c._wgquick(root.config, "up", True) == 1 and not root.copy.exists()
+    with pytest.raises(RuntimeError, match="did not start: the reason is in the lines above"):
+        c.interface_start(root.config, OURS, True)
+    assert not root.copy.exists()
     root.fails.clear()
-    assert c._wgquick(root.config, "up", True) == 0
+    up(root)
     root.fails.add("down")
     assert c._wgquick(root.config, "down", True) == 1 and root.copy.exists()
     root.fails.clear()
     assert c._wgquick(root.config, "down", True) == 0 and not root.copy.exists()
 
 
-@pytest.mark.parametrize("action", ["up", "down"])
-@pytest.mark.parametrize("kind", ["file", "link", "dangling link"])
-def test_somebody_else_s_file_is_never_touched(root, action, kind, tmp_path):
-    """`vms connect --iface wg0` beside the user's own /etc/wireguard/wg0.conf."""
+def test_a_copy_that_can_t_be_removed_is_named(root, capsys):
     root.rule.write_text("")
-    root.copy.parent.mkdir()
-    own, words = tmp_path / "own.conf", "[Interface]\nPrivateKey = the user's own VPN\n"
-    if kind != "dangling link":
-        own.write_text(words)
-    root.copy.symlink_to(own) if kind != "file" else own.rename(root.copy)
-    with pytest.raises(c.TunnelFileTaken, match="was not made by this program, so it stays as it is"):
-        c._wgquick(root.config, action, True)
-    assert root.copy.is_symlink() is (kind != "file") and (kind == "dangling link" or root.copy.read_text() == words)
-    assert own.exists() is (kind == "link") and not any("wg-quick" in argv or "rm" in argv for argv in root.ran)
+    up(root)
+    root.fails.add("rm")
+    c._wgquick(root.config, "down", True)
+    said = "".join(capsys.readouterr().err.split())
+    assert root.copy.exists() and f"stillthere.Removeit:sudorm-f{''.join(str(root.copy).split())}" in said
 
 
-def test_an_own_vm_s_command_names_the_way_on(root, monkeypatch):
-    """Once, and no hint about sudo or wireguard-go: neither is what is missing."""
-    root.rule.write_text("")
-    root.copy.parent.mkdir()
-    root.copy.write_text("theirs\n")
-    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
-    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
-    with pytest.raises(ovm.OwnerVmRefusal) as error:
-        ovm.tunnel_up({}, {})
-    assert len(root.ran) == 1  # no interface there: nothing is taken down first
-    assert error.value.code == "tunnel_failed" and "connect without --wg-quick, which needs no root" in str(error.value)
-    assert "install" not in str(error.value) and "--iface" not in str(error.value) and root.copy.read_text() == "theirs\n"
-
-
-def test_take_over_ends_nothing_beside_somebody_else_s_file(root, monkeypatch):
+@pytest.mark.parametrize("missing, words", [
+    ("the password", "needs root, and sudo refused"), ("wg-quick", "wg-quick is not installed"), ("sudo", "needs root: leave out --no-sudo"),
+])
+def test_a_start_that_can_t_succeed_changes_nothing(both, monkeypatch, missing, words):
     from chutes.entrypoint import owner_vm_shared
 
-    root.rule.write_text("")
-    root.copy.parent.mkdir()
-    root.copy.write_text("theirs\n")
-    ended = []
-    monkeypatch.setattr(ovm, "lock_holder", lambda *args: None)
-    monkeypatch.setattr(ovm, "wireguard_config_path", lambda: root.config)
-    monkeypatch.setattr(owner_vm_shared, "end", ended.append)
-    with pytest.raises(ovm.OwnerVmRefusal, match="was not made by this program"):
-        ovm.take_over({"vm_id": "vm"}, interface=True)
-    assert ended == [] and root.copy.read_text() == "theirs\n"
-
-
-def test_the_copy_does_not_stay_beside_somebody_else_s_interface(root):
-    """An interface of that name was there before, without a copy of ours: the start fails, and nothing of ours is up."""
-    root.rule.write_text("")
-    root.link.touch()
-    assert c._wgquick(root.config, "up", True) == 1 and not root.copy.exists() and root.link.exists()
-
-
-@pytest.mark.parametrize("there", [True, False])
-def test_an_old_interface_is_taken_down_only_if_there_is_one(root, monkeypatch, there):
-    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
-    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
-    if there:
-        root.link.touch()
-    ovm.tunnel_up({}, {})
-    assert [argv[-2] for argv in root.ran] == (["down", "up"] if there else ["up"])
-    monkeypatch.setattr(c, "INTERFACES", root.config.parent / "no such folder")  # macOS: it can't be seen
-    assert c.interface_there(root.config)
-
-
-@pytest.mark.parametrize("found, sudo, words", [
-    (None, True, "wg-quick is not installed"), ("/usr/bin/wg-quick", False, "needs root: leave out --no-sudo"),
-    ("/usr/bin/wg-quick", True, "the reason is in the lines above"),
-])
-def test_a_failed_start_names_only_what_it_knows(root, monkeypatch, found, sudo, words):
-    """After a wrong password, or a route that is taken, "install wireguard-go" led the wrong way."""
-    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
-    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
-    monkeypatch.setattr(c.shutil, "which", lambda name, path: found)
+    both.password = missing != "the password"
+    if missing == "wg-quick":
+        monkeypatch.setattr(c.shutil, "which", lambda name, path: None)
     monkeypatch.setattr(c.os, "geteuid", lambda: 1000)
-    root.fails.add("up")
+    sudo, ended = missing != "sudo", []
+    with pytest.raises(RuntimeError, match=words) as error:
+        c.interface_start(both.config, OURS, sudo)
+    assert "wireguard-go" not in str(error.value) and not both.config.exists() and len(both.ran) == (missing == "the password")
+    # --take-over: the open connection only ends when the new one can start.
+    monkeypatch.setattr(ovm, "lock_holder", lambda *args: None)
+    monkeypatch.setattr(ovm, "wireguard_config_path", lambda: both.config)
+    monkeypatch.setattr(owner_vm_shared, "end", ended.append)
+    monkeypatch.setattr(ovm, "other_tunnel", lambda *args: None)
+    monkeypatch.setattr(ovm, "processes", lambda: [])
+    monkeypatch.setattr(ovm, "vm_tunnels", lambda vm_id: [])
     with pytest.raises(ovm.OwnerVmRefusal, match=words) as error:
-        ovm.tunnel_up({}, {}, use_sudo=sudo)
-    assert "wireguard-go" not in str(error.value)
+        ovm.take_over({"vm_id": "vm"}, interface=True, use_sudo=sudo)
+    assert error.value.code == "tunnel_failed" and "Without --wg-quick, vms vm connect needs neither root" in str(error.value) and ended == []
+    if missing == "the password":
+        both.password = True
+        both.link.write_text("192.168.7.2")
+        with pytest.raises(ovm.OwnerVmRefusal, match=OWN_VPN):
+            ovm.take_over({"vm_id": "vm"}, interface=True)
+        assert ended == []
+        both.link.unlink()
+        ovm.take_over({"vm_id": "vm"}, interface=True)
+        assert len(ended) == 1
 
 
-@pytest.mark.parametrize("action", ["up", "down"])
-def test_without_root_nothing_is_tried(root, action, monkeypatch):
-    root.rule.write_text("")
-    monkeypatch.setattr(c, "subprocess", SimpleNamespace(run=lambda argv, **options: root.ran.append(argv) or SimpleNamespace(returncode=1)))
-    assert c._wgquick(root.config, action, True) == 1 and len(root.ran) == 1  # a wrong password: asked once, not three times
+def test_an_own_vm_s_command_says_it_once(root, monkeypatch):
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
+    monkeypatch.setattr(ovm, "WG_IFACE", "wg0")
+    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: OURS)
+    assert ovm.tunnel_up({}, {}) == root.config and root.link.exists()
+    root.link.write_text("192.168.7.2")
+    with pytest.raises(ovm.OwnerVmRefusal, match=OWN_VPN) as error:
+        ovm.tunnel_up({}, {})
+    assert error.value.code == "tunnel_failed" and "--iface" not in str(error.value) and root.link.read_text() == "192.168.7.2"
+
+
+def test_down_leaves_the_user_s_own_vpn(both, monkeypatch):
+    """`vms connect --iface wg0 --down` with an old tunnel file of ours."""
+    from typer.testing import CliRunner
+
+    from chutes.cli import app
+
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: both.config.parent)
+    both.config.write_text(OURS)
+    both.link.write_text("192.168.7.2")
+    outcome = CliRunner().invoke(app, ["connect", "--iface", "wg0", "--down"])
+    assert outcome.exit_code not in (0, None) and both.link.read_text() == "192.168.7.2" and both.ran == []
+
+
+def test_what_an_interface_s_address_is_read_from(monkeypatch, tmp_path):
+    assert c._interface_addresses("lo") == {"127.0.0.1"} or not Path("/sys/class/net/lo").exists()
+    assert c._interface_addresses("no-such-if") is None
+    # macOS: no such folder; wg-quick leaves NAME.name, also after a crash, and ifconfig knows the addresses.
+    monkeypatch.setattr(c, "INTERFACES", tmp_path / "none")
+    monkeypatch.setattr(c, "MAC_NAMES", tmp_path)
+    monkeypatch.setattr(c, "subprocess", SimpleNamespace(
+        run=lambda *args, **options: SimpleNamespace(stdout="utun4: flags\n\tinet 10.66.0.2 --> 10.66.0.2 netmask 0xffffffff\nen0: x\n\tinet 192.168.1.5 netmask\n"),
+        SubprocessError=subprocess.SubprocessError))
+    monkeypatch.setattr(ovm, "commands", lambda: [(1, "/opt/homebrew/bin/wireguard-go utun")])
+    assert c._interface_addresses("wg0") is None
+    (tmp_path / "wg0.name").write_text("utun4")
+    assert c._interface_addresses("wg0") == {"10.66.0.2", "192.168.1.5"}
+    monkeypatch.setattr(ovm, "commands", lambda: [])
+    assert c._interface_addresses("wg0") is None
 
 
 GPU = {"compute_type": "gpu"}

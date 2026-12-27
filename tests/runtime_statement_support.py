@@ -1162,6 +1162,7 @@ class Site:
         monkeypatch.setattr(c, "_wg_genkey", lambda: ("client-priv", "client-pub"))
         monkeypatch.setattr(c, "_wg_conf_dir", lambda: tmp_path)
         monkeypatch.setattr(c, "_wgquick", lambda *args: 0)
+        monkeypatch.setattr(c, "wgquick_look", lambda *args: False)
         monkeypatch.setattr(
             c.subprocess, "run", lambda *args, **kwargs: SimpleNamespace(returncode=0)
         )

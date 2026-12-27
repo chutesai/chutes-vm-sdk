@@ -204,11 +204,32 @@ def test_a_size_that_is_not_free_is_refused_in_the_sites_words_before_an_import(
     assert outcome.exit_code == exit_code
     found = error(outcome)
     assert found["code"] == code and found["message"].endswith("The site's own sentence.")
-    assert found["retryable"] is soon and "taken" not in str(found.get("hint")) + found["message"] or code == "gpu_machine_taken"
+    assert found["retryable"] is soon and "taken" not in f"{found.get('hint')} {found['message']}"
     assert not any(method != "GET" for method, _ in site.calls())
     # The list says the same sentence, and nothing of its own beside it.
     line = next(line for line in run("offers", "--kind", "gpu", "--profile", "vms").stdout.splitlines() if line.startswith("h200:1  container"))
     assert line.endswith("/hr  The site's own sentence.")
+
+
+@pytest.mark.parametrize("state, own, shown, code, soon", [
+    # Closed for a reason of its own: its GPUs' state doesn't matter, and trying again brings nothing.
+    ("free", "Your program is too old.", "Your program is too old.", "gpu_size_unavailable", False),
+    ("restarting", "VMs with GPUs are not offered.", "VMs with GPUs are not offered.", "gpu_size_unavailable", False),
+    ("freeing", "VMs with GPUs are not offered.", "VMs with GPUs are not offered.", "gpu_size_unavailable", False),
+    ("in_use", "Your program is too old.", "Your program is too old.", "gpu_size_unavailable", False),
+    # The site repeats what it says about the GPUs, or says nothing of its own.
+    ("restarting", "About the GPUs.", "About the GPUs.", "gpu_machine_freeing", True),
+    ("freeing", None, "About the GPUs.", "gpu_machine_freeing", True),
+    # It couldn't read the offers, so "not offered" may not be so.
+    ("unknown", "VMs with GPUs are not offered.", "About the GPUs.", "gpu_availability_unknown", True),
+])
+def test_a_vm_size_s_own_reason_goes_before_the_state_of_its_gpus(state, own, shown, code, soon):
+    size = {"gpu": {"identifier": "h200", "count": 1}, "available": False, "reason": own,
+            "availability": {"state": state, "available": False, "free": None, "until": None, "text": "About the GPUs."}}
+    items, _ = vms_gpus.vm_offers({"owner_vm": {"gpu": {"sizes": [size]}}})
+    with pytest.raises(cli_contract.CliError) as refused:
+        vms_gpus.choose(items, "h200:1", "vm")
+    assert str(refused.value).endswith(f"for a VM: {shown}") and refused.value.code == code and refused.value.retryable is soon
 
 
 def test_the_same_command_with_its_key_answers_the_first_result(site, saved):

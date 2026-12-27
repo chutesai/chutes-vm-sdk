@@ -207,8 +207,8 @@ _CODE_HINTS = {
     "idempotency_key_reused": "This idempotency key was used for a different request: use a new one.",
     "idempotency_unresolved": "Check the resource first; send a new idempotency key if it is still needed.",
     "wait_timeout": "The resource still exists: wait again (vms wait ID) or remove it (vms rm ID --yes).",
-    "gpu_machine_taken": "vms offers --kind gpu lists the sizes, which are free and until about when the rest is taken.",
-    "gpu_machine_freeing": "Run the command again in a few minutes.",
+    "gpu_machine_taken": "vms offers --kind gpu lists the sizes: which are free, and the site's reason for the rest.",
+    "gpu_machine_freeing": "Run the command again at the time in the message, or in a few minutes when it names none.",
     "gpu_availability_unknown": "Run the command again in a minute.",
     "gpu_rental_open": "End a container or VM with GPUs first: vms ps and vms vm list show yours.",
     "key_budget_exceeded": "This key's budget does not cover this launch: raise it on the Account page, or use "

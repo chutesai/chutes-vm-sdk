@@ -199,6 +199,7 @@ def test_the_postup_injection_is_refused_before_any_file(
     harness = Harness(monkeypatch, tmp_path, guest=_guest_answering(answer))
     wgquick = []
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
     result = harness.run(name)
     assert result.exit_code == 1, result.output
     assert ("POST", "/wg/peer") in harness.requests
@@ -228,6 +229,7 @@ def _tunnel(monkeypatch, tmp_path, answer):
     monkeypatch.setattr(confidential, "_wg_genkey", lambda: ("client-priv", "client-pub"))
     monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: tmp_path)
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args[1]) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
 
     def run():
         return confidential._establish_wg_tunnel(

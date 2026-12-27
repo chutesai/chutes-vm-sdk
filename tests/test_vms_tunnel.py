@@ -218,6 +218,7 @@ def test_chutes_ssh_uses_the_user_space_tunnel_by_default(monkeypatch, tmp_path)
     harness = Harness(monkeypatch, tmp_path)
     wgquick, seen = [], []
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
     monkeypatch.setattr(vms_tunnel, "ssh_path", lambda: "/usr/bin/ssh")
 
     def run(argv, **kwargs):
@@ -243,6 +244,7 @@ def test_chutes_ssh_wg_quick_keeps_the_interface(monkeypatch, tmp_path):
     harness = Harness(monkeypatch, tmp_path)
     wgquick, seen = [], []
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args[1]) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
     monkeypatch.setattr(confidential.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(returncode=0))
     result = harness.run("ssh", "--wg-quick", "--command", "id")
     assert result.exit_code == 0, result.output
@@ -257,6 +259,7 @@ def test_chutes_ssh_without_the_tunnel_program_keeps_the_interface(monkeypatch, 
     monkeypatch.setattr(vms_tunnel.shutil, "which", lambda name: None)
     monkeypatch.setattr(vms_tunnel.sys, "executable", "/nonexistent/python/bin/python3.12")
     monkeypatch.setattr(confidential, "_wgquick", lambda *args: wgquick.append(args[1]) or 0)
+    monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
     monkeypatch.setattr(confidential.subprocess, "run", lambda argv, **kwargs: seen.append(argv) or SimpleNamespace(returncode=0))
     result = harness.run("ssh", "--command", "id")
     assert result.exit_code == 0, result.output
@@ -303,6 +306,7 @@ def connect_site(monkeypatch, tmp_path, attest):
     site = Site(monkeypatch, tmp_path, attest)
     site.wgquick = []
     monkeypatch.setattr(site.c, "_wgquick", lambda *args: site.wgquick.append(args[1]) or 0)
+    monkeypatch.setattr(site.c, "wgquick_look", lambda *args: False)
     return site
 
 

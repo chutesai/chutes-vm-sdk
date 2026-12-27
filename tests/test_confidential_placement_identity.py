@@ -149,6 +149,7 @@ class Harness:
         monkeypatch.setattr(confidential, "_wg_genkey", lambda: ("client-priv", "client-pub"))
         monkeypatch.setattr(confidential, "_wg_conf_dir", lambda: tmp_path)
         monkeypatch.setattr(confidential, "_wgquick", lambda *args: 0)
+        monkeypatch.setattr(confidential, "wgquick_look", lambda *args: False)
         monkeypatch.setattr(
             confidential, "_read_user_pubkey", lambda identity: ("ssh-ed25519 OWNER", None)
         )

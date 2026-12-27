@@ -340,8 +340,8 @@ exits 9 and orders nothing.
   charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
   on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
   costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
-- **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it names
-  a time, run the same command again then, not before. Without a time, only when `retryable` is true, in a few minutes.
+- **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it says when
+  GPUs are free again, run the same command again then, not before. Otherwise only when `retryable` is true, in a few minutes.
 - **The wait:** without `--timeout` the commands wait 30 minutes (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and

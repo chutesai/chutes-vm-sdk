@@ -236,9 +236,9 @@ vms run alpine-3.24 --json
   `--root`, `--volume ID[:PATH]` (Traditional Cloud, not with `--no-egress`; for a volume with a
   Chutes-managed key it also signs the volume's approval of this image and this client's SSH key),
   `--endpoint owner|isolated` with `--endpoint-port` and `--route`.
-- **Internet access** is on, since 0.7.1-vms.15: a script that relies on a container without it has to pass
-  `--no-egress`. `--egress` says the same as the default. **Root** is on where the site says so (`defaults` in
-  `vms offers --json`); `--root` and `--no-root` choose. An isolated endpoint has neither. The command prints both
+- **Internet access and root** are on by default; root where the site says so (`defaults` in
+  `vms offers --json`). A script that relies on a container without them has to pass `--no-egress` or
+  `--no-root`; `--egress` and `--root` say the same as the default. An isolated endpoint has neither. The command prints both
   before it orders, on standard error also with `--json`, and the result has them (`container_root`, `egress`).
   Neither can be changed later.
 - **A volume whose key you hold** (`volume create --key owner`): once the machine is verified,
@@ -288,7 +288,9 @@ A TTL's end stops a container and deletes its machine; its definition stays unti
 `vms rm --label K=V --yes` also take the ended ones with that label, so the clean-up step removes
 them too. `vms vm create --backup-dir DIR --passphrase-file FILE` reviews an owner VM, saves its
 trust file (its keys are made on this computer), writes and verifies the key backup into `DIR`,
-launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too).
+launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too). The first
+unlock prepares the whole new disk, which takes minutes and grows with its size. The command says how
+long the site expects it to take, and once a minute that it goes on: don't stop the VM meanwhile.
 `vms volume create` uses a Chutes-managed key by default (`--key owner` to hold it yourself).
 
 `vms container ttl ID 2h` and `vms vm ttl ID 2h` move the end: from now, instead of when it would.

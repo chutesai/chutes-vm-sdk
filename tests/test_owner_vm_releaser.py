@@ -179,6 +179,29 @@ def test_a_register_race_is_retried_up_to_three_times(tdx):
 # --- a foreign claim -----------------------------------------------------------------------------
 
 
+def test_the_first_unlock_says_how_long_it_takes_and_that_it_goes_on(tdx):
+    """The keys are sent, and the boot stage writes the whole new disk; a later unlock has nothing to say."""
+    clock = [0.0]
+
+    def sleep(seconds):
+        clock[0] += seconds
+
+    def client():
+        tdx.stage0.polls_needed = tdx.stage0.progress_polls + 60
+        return tdx.client(sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: {"base_seconds": 0, "seconds_per_gb": 6, "measured_gb": 1000})
+
+    assert client().run().kind == "unlocked"
+    size = tdx.state()["volume"]["size_gb"]
+    after = tdx.lines[tdx.lines.index("keys sent to the attested stage 0; waiting for its result …") + 1:]
+    first, *more = [line for line in after if not line.startswith("event log: ")]
+    assert first == f"This first unlock prepares the whole new disk: about {max(2, int(size / 10 + 0.5))} minutes for {size} GiB. Leave this command running."
+    assert more[:3] == ["stage 0: writing the volume", "stage 0: writing the volume, 1 minute so far", "stage 0: writing the volume, 2 minutes so far"]
+    tdx.lines.clear()
+    tdx.new_boot()
+    assert client().run().kind == "unlocked"
+    assert "stage 0: writing the volume, 1 minute so far" in tdx.lines and not any("first unlock" in line for line in tdx.lines)
+
+
 def test_a_foreign_first_claim_is_refused_before_any_claim(tdx):
     tdx.stage0.foreign_claim()
     refused("ownership_event_foreign", tdx.client().run)

@@ -68,6 +68,7 @@ REGISTER_RETRIES = 3
 MAX_STEPS = 24
 WAIT_INTERVAL_SECONDS = 5
 WAIT_LIMIT_SECONDS = 4 * 3600
+STILL_SECONDS = 60  # while the boot stage works, a sign of life this often
 WATCH_INTERVAL_SECONDS = 15
 WG_IFACE = "chutesovm0"
 OVERLAY_SERVER_IP = "10.66.0.1"
@@ -1959,8 +1960,12 @@ class OwnerVmClient:
         volumes: Optional[vol.Options] = None,
         confirm: Optional[Callable] = None,
         backups: Optional[GuidedBackups] = None,
+        first_unlock: Optional[Callable] = None,
     ):
         self.vm_id = vm_id
+        # ``() -> `` the site's numbers for a first unlock (``first_unlock``), asked once and only for one.
+        self.first_unlock = first_unlock or (lambda: None)
+        self._told_first = False
         # Data volumes: the owner's flags, and ``confirm(prompt) -> bool`` for an
         # interactive binding confirmation (None: refuse, e.g. ``--watch`` or no terminal).
         self.volumes = volumes or vol.Options()
@@ -2573,7 +2578,10 @@ class OwnerVmClient:
                     self._send_keys(state, obs, session, guest)
                     break
                 if action == "wait":
-                    self._wait(guest, obs.context, keys_unsent=resume is not None and resume.keys_unsent)
+                    unsent = resume is not None and resume.keys_unsent
+                    if not unsent:
+                        self._say_first_unlock(state)
+                    self._wait(guest, obs.context, keys_unsent=unsent)
                     break
                 if action == "fetch_result":
                     obs.result, obs.result_sha256 = guest.result(obs.context)
@@ -2783,11 +2791,23 @@ class OwnerVmClient:
             session.keys_unsent = exc.unsent
             raise
 
+    def _say_first_unlock(self, state):
+        """Once: that the first unlock writes the whole new disk, and how long the site says that takes."""
+        from chutes.entrypoint import first_unlock
+
+        pending = state["pending_claim"]
+        if self._told_first or pending is None or pending["mode"] != "first_claim" or not pending["keys_sent"]:
+            return
+        self._told_first = True
+        self.echo(first_unlock.sentence(self.first_unlock(), state["volume"]["size_gb"], image=state["source"]["type"] == "image"))
+
     def _wait(self, guest, context, *, keys_unsent=False):
-        """Poll while stage 0 works on the keys (stage ``claimed``), at most WAIT_LIMIT_SECONDS.
+        """Poll while stage 0 works on the keys (stage ``claimed``), at most WAIT_LIMIT_SECONDS, with a
+        line for each new step and once a minute.
         ``keys_unsent`` (a resumed session whose keys request never left this computer): stage 0
         still waiting for keys refuses at once (``keys_not_delivered``); it can never get them."""
-        deadline = self.monotonic() + WAIT_LIMIT_SECONDS
+        began = self.monotonic()
+        deadline, still = began + WAIT_LIMIT_SECONDS, began + STILL_SECONDS
         shown = None
         while self.monotonic() < deadline:
             status = guest.status(context)
@@ -2800,6 +2820,10 @@ class OwnerVmClient:
             if isinstance(text, str) and text != shown and text.isprintable() and len(text) < 128:
                 self.echo(f"stage 0: {text}")
                 shown = text
+            if self.monotonic() >= still:
+                minutes = int((self.monotonic() - began) // 60)
+                self.echo(f"stage 0: {shown or 'still at work'}, {minutes} minute{'s' if minutes > 1 else ''} so far")
+                still += STILL_SECONDS
             self.sleep(WAIT_INTERVAL_SECONDS)
         raise OwnerVmRefusal("stage0_timeout", "stage 0 did not finish within 4 hours")
 
@@ -3346,8 +3370,13 @@ def refuse_beside_interface(state) -> None:
     """``vm_connection_open`` while the VM's tunnel interface is up: it says something to the VM every 25 seconds, and
     would take the VM's answers away from a tunnel in user space each time."""
     if interface_up(state):
+        from chutes.entrypoint.confidential import wgquick_name
+
+        holder = lock_holder(state["vm_id"], "connect")
+        used = holder is not None and holder.what == "open" and not holder.computer
         raise OwnerVmRefusal("vm_connection_open", INTERFACE_UP.format(
-            vm_id=state["vm_id"], interface=WG_IFACE, path=shlex.quote(str(wireguard_config_path()))))
+            vm_id=state["vm_id"], interface=WG_IFACE, path=shlex.quote(wgquick_name(wireguard_config_path())),
+            again="then connect again with --take-over, because a session still runs over it" if used else "then connect again"))
 
 
 @contextlib.contextmanager
@@ -3478,7 +3507,7 @@ CONNECTION_ELSEWHERE = (
 INTERFACE_UP = (
     "this computer's tunnel interface {interface} to this VM is up: vms vm connect --wg-quick made it, and it stays after its "
     "command. A second connection beside it would lose the VM's answers to it, so nothing was done. To end the interface: "
-    "sudo wg-quick down {path} (then connect again). To connect over it: vms vm connect {vm_id} --wg-quick"
+    "sudo wg-quick down {path} ({again}). To connect over it: vms vm connect {vm_id} --wg-quick"
 )
 
 

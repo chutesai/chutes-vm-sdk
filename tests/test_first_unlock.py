@@ -1,0 +1,116 @@
+"""The first unlock of a new disk: how long it takes, in the site's numbers and words, and a line a minute while it runs."""
+
+import pytest
+
+from chutes.entrypoint import first_unlock, owner_vm as ovm, vms_vms
+
+CLOUD = {"base_seconds": 64, "seconds_per_gb": 5.5, "measured_gb": 100}
+RENTED = {"base_seconds": 0, "seconds_per_gb": 1, "measured_gb": 600}
+
+
+@pytest.mark.parametrize("numbers, disk, words", [
+    (CLOUD, 20, "about 3 minutes for 20 GiB"),
+    (CLOUD, 64, "about 7 minutes for 64 GiB"),
+    (CLOUD, 100, "about 10 minutes for 100 GiB"),
+    # Nothing is measured there: never a number that a small disk would have.
+    (CLOUD, 512, "more than 10 minutes for 512 GiB (100 GiB take about 10, and it grows with the size)"),
+    (RENTED, 50, "about 2 minutes for 50 GiB"),
+    (RENTED, 100, "about 2 minutes for 100 GiB"),
+    (RENTED, 600, "about 10 minutes for 600 GiB"),
+])
+def test_the_site_s_words(numbers, disk, words):
+    assert first_unlock.sentence(numbers, disk) == f"This first unlock prepares the whole new disk: {words}. Leave this command running."
+
+
+@pytest.mark.parametrize("numbers", [
+    None, {}, [], "7", {**CLOUD, "base_seconds": None}, {**CLOUD, "seconds_per_gb": "5.5"}, {**CLOUD, "measured_gb": True},
+    {**CLOUD, "measured_gb": 0}, {**CLOUD, "base_seconds": -1}, {**CLOUD, "seconds_per_gb": float("nan")},
+    {"base_seconds": 0, "seconds_per_gb": 0, "measured_gb": 100},
+])
+def test_no_number_without_a_usable_one(numbers):
+    said = first_unlock.sentence(numbers, 64, image=True)
+    assert said == ("This first unlock prepares the whole new disk. It takes minutes, and it grows with the size. "
+                    "Writing your image comes on top. Leave this command running.")
+
+
+class Guest:
+    """A boot stage that works on the keys for ``seconds``, in named steps."""
+
+    def __init__(self, clock, seconds, phase):
+        self.clock, self.seconds, self.phase = clock, seconds, phase
+
+    def status(self, context):
+        return {"stage": "claimed" if self.clock[0] < self.seconds else "ready_for_commit"}
+
+    def progress(self, context):
+        return self.phase(self.clock[0])
+
+
+def waiting(seconds, phase):
+    clock, lines = [0.0], []
+
+    def sleep(more):
+        clock[0] += more
+
+    client = ovm.OwnerVmClient("vm", echo=lines.append, sleep=sleep, monotonic=lambda: clock[0])
+    client._wait(Guest(clock, seconds, phase), None)
+    return lines
+
+
+def test_a_sign_of_life_once_a_minute():
+    """Preparing a disk is one step that takes minutes: without a word, somebody takes the VM for stuck and stops it."""
+    lines = waiting(250, lambda now: {"phase": "formatting the volume" if now < 200 else "writing the seed"})
+    assert lines == [
+        "stage 0: formatting the volume",
+        "stage 0: formatting the volume, 1 minute so far",
+        "stage 0: formatting the volume, 2 minutes so far",
+        "stage 0: formatting the volume, 3 minutes so far",
+        "stage 0: writing the seed",
+        "stage 0: writing the seed, 4 minutes so far",
+    ]
+
+
+def test_a_short_wait_says_no_more_than_its_steps():
+    assert waiting(40, lambda now: {"phase": "opening the volume"}) == ["stage 0: opening the volume"]
+
+
+@pytest.mark.parametrize("answer", [{}, None, {"phase": 5}, {"phase": "a\nb"}])
+def test_a_step_without_a_name_still_gives_a_sign(answer):
+    assert waiting(130, lambda now: answer) == ["stage 0: still at work, 1 minute so far", "stage 0: still at work, 2 minutes so far"]
+
+
+def state(mode="first_claim", keys_sent=True, source="seed", size=64):
+    return {"pending_claim": {"mode": mode, "keys_sent": keys_sent}, "volume": {"size_gb": size}, "source": {"type": source}}
+
+
+def test_only_a_first_unlock_is_told_once():
+    asked, lines = [], []
+    client = ovm.OwnerVmClient("vm", echo=lines.append, first_unlock=lambda: asked.append(1) or CLOUD)
+    for given in (state("unlock"), state("recover"), state(keys_sent=False), {"pending_claim": None}):
+        client._say_first_unlock(given)
+    assert lines == asked == []
+    client._say_first_unlock(state(source="image"))
+    client._say_first_unlock(state())
+    assert asked == [1] and lines == ["This first unlock prepares the whole new disk: about 7 minutes for 64 GiB. "
+                                      "Writing your image comes on top. Leave this command running."]
+
+
+@pytest.mark.parametrize("answer, found", [
+    ({"vm": {"first_unlock": CLOUD}}, CLOUD), ({"first_unlock": CLOUD}, CLOUD), ({"vm": {}}, None), ([], None), (None, None),
+])
+def test_the_vm_s_own_record_is_asked(monkeypatch, answer, found):
+    monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
+    monkeypatch.setattr(vms_vms.vms_api, "request", lambda profile, method, path: (profile, method, path) == ("vms", "GET", "/vms/vm") and answer)
+    assert vms_vms.first_unlock_of("vms", "vm") == found
+
+
+def test_a_site_that_does_not_answer_only_costs_the_number(monkeypatch):
+    def lost(*args):
+        raise vms_vms.requests.ConnectionError("gone")
+
+    monkeypatch.setattr(vms_vms.vms_api, "request", lost)
+    monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
+    assert vms_vms.first_unlock_of("vms", "vm") is None
+    monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: None)  # signed in on the website only
+    monkeypatch.setattr(vms_vms.vms_api, "request", lambda *args: pytest.fail("asked without a key"))
+    assert vms_vms.first_unlock_of("vms", "vm") is None

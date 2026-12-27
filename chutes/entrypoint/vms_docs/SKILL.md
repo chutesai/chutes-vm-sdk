@@ -67,11 +67,12 @@ vms rm ID --yes --json                  # stop it and delete its definition
 - What: an OS (`ubuntu-24.04`, `ubuntu-26.04`, `debian-13`, `alpine-3.24`, `fedora-44`), a public
   image by digest, or an image id. Where: the cheapest offer now; `--where cloud|bare-metal`,
   `--tee tdx|snp`, `--region`, `--offer ID`, `--vcpus`, `--memory`.
-- `--root`: root inside the container, for installing system packages. A container without root has a user
-  without sudo (UID 1000). `defaults` in `vms offers --json` says whether a place starts with root;
-  `--no-root` turns it off.
-- Internet access is on, since 0.7.1-vms.15. **A script that relies on a container without it has to pass
-  `--no-egress`.** An isolated endpoint has neither root nor internet access. The command prints both before it
+- `--root`: root inside the container, for installing system packages. It is on where `defaults` in
+  `vms offers --json` says so; `--no-root` turns it off. A container without root has a user without sudo
+  (UID 1000).
+- Internet access is on, since 0.7.1-vms.15. **A script that relies on a container without root or without
+  internet access has to pass `--no-root` or `--no-egress`.** With root, plain ssh logs in as `root`, without
+  it as `chutes`. An isolated endpoint has neither root nor internet access. The command prints both before it
   orders, the result has them (`container_root`, `egress`), and neither can be changed later.
 - `--no-wait` returns after the launch; then `vms wait ID --for verified --json`.
 - `vms ps --label run=$RUN_ID --json` lists what one run made.
@@ -93,6 +94,8 @@ vms vm rm ID --yes --json
 
 The VM's keys are made on this computer and backed up into the backup directory (the passphrase is
 read from the file). Run the VM commands on the computer that created it.
+The first unlock prepares the whole new disk, which takes minutes and grows with its size. The command says how
+long, and once a minute that it goes on: don't stop the VM or the command meanwhile.
 `vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
 Several run at once, also beside the user's open shell, since 0.7.1-vms.16; one from a second computer ends the
 first computer's. `vm_connection_open` (exit 6) is a shell that an older version still has open: ask the user to

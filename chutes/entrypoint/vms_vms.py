@@ -95,6 +95,17 @@ def read_vm(profile: str, vm_id: str) -> dict:
     return vm_view(vms_api.request(profile, "GET", f"/vms/{canonical}"))
 
 
+def first_unlock_of(profile: Optional[str], vm_id: str):
+    """What the site names as the length of this VM's first unlock (:mod:`first_unlock`); None when it names nothing, this
+    computer has no vms API key, or the site doesn't answer: it only goes into a sentence."""
+    with contextlib.suppress(*ERRORS):
+        if vms_api.credential(profile) is not None:
+            raw = vms_api.request(profile, "GET", f"/vms/{vm_id}")
+            raw = raw.get("vm") if isinstance(raw, dict) and isinstance(raw.get("vm"), dict) else raw
+            return raw.get("first_unlock") if isinstance(raw, dict) else None
+    return None
+
+
 def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gpus: bool = False) -> dict:
     """Read the VM until its state is one of ``want``; a VM that fails or is deleted first is
     exit 1, also a VM with GPUs that was stopped before it got there; the deadline is exit 8 with the
@@ -510,7 +521,8 @@ def _finish_vm(profile: str, order, *, wait: bool, unlock: bool, deadline: float
         result["state"] = current["state"]
     if unlock:
         with after_order(order, costs=costs):
-            client = owner_vm.OwnerVmClient(vm_id, echo=_echo, timeout=30.0, backups=backups)
+            client = owner_vm.OwnerVmClient(vm_id, echo=_echo, timeout=30.0, backups=backups,
+                                            first_unlock=lambda: first_unlock_of(profile, vm_id))
             delay = POLL_SECONDS
             while True:
                 try:

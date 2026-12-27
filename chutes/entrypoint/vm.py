@@ -998,6 +998,13 @@ def _volumes_current_or_refuse(outcome, options):
         raise owner_vm.OwnerVmRefusal("key_backup_stale", vol.stale_text(stale, after_unlock=True))
 
 
+def _first_unlock(state):
+    """Asks the site how long this VM's first unlock takes, for the sentence before it."""
+    from chutes.entrypoint import vms_vms
+
+    return lambda: vms_vms.first_unlock_of(state["profile"], state["vm_id"])
+
+
 def _guided_backups(directory, passphrase=(None, None)):
     """``--backup-dir`` as the client's ``GuidedBackups`` (None without it). The passphrase
     (``--passphrase-file``/``--passphrase-fd``, else asked on a terminal, once and confirmed) is read
@@ -1119,7 +1126,8 @@ def _owner_connect(vm_id, command, tunnel_only, sudo, timeout, accept_reinitiali
                 state["backup"] = backups.vm(state["vm_id"])["backup"]
             _backup_current_or_refuse(state, after_unlock=False)
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=status, timeout=timeout, volumes=options,
-                                        confirm=_volume_confirm if _interactive() else None, backups=backups)
+                                        confirm=_volume_confirm if _interactive() else None, backups=backups,
+                                        first_unlock=_first_unlock(state))
         captured: dict = {}
         remote = " ".join(command) if command else None
         runner = {"run": cli_contract.capture_run(captured)} if cli_contract.json_mode() else {}
@@ -1268,7 +1276,7 @@ def unlock(
         # --watch never asks: a volume that needs the owner's confirmation stops it (refused).
         client = owner_vm.OwnerVmClient(state["vm_id"], echo=typer.echo, timeout=timeout, volumes=options,
                                         confirm=_volume_confirm if (not watch and _interactive()) else None,
-                                        backups=backups)
+                                        backups=backups, first_unlock=_first_unlock(state))
         if not watch:
             outcome = client.run(rescue=rescue, accept_reinitialise=accept_reinitialise)
             _describe_outcome(outcome)
@@ -1404,7 +1412,11 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
         typer.echo(owner_vm.backup_reminder(state))
         if owner_vm.wireguard_config_path() in removed:
             # Its tunnel interface (--wg-quick); the tunnel in user space ends with each ssh.
-            typer.echo(f"If its tunnel is still up, remove it with: sudo ip link delete {owner_vm.WG_IFACE}")
+            from chutes.entrypoint import confidential
+
+            copy = confidential.WG_QUICK_FOLDER / f"{owner_vm.WG_IFACE}.conf"
+            typer.echo(f"If its tunnel is still up, remove it with: sudo ip link delete {owner_vm.WG_IFACE}" + (
+                f"; sudo rm -f {copy} (a copy of its key)" if confidential.wgquick_name(copy) != str(copy) else ""))
 
 
 def _backup_status_lines(state):

@@ -442,6 +442,14 @@ def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeyp
         return ovm.refuse_beside_interface(vm)
     error = refused(lambda: ovm.refuse_beside_interface(vm))
     assert error.code == "vm_connection_open" and f"sudo wg-quick down '{config}'" in str(error) and "nothing was done" in str(error)
+    assert "(then connect again). To connect" in str(error)
+    with ovm.only_connection(vm["vm_id"]):  # a session of --wg-quick still runs over it
+        error = refused(lambda: ovm.refuse_beside_interface(vm))
+        assert "(then connect again with --take-over, because a session still runs over it)" in str(error)
+    rule = tmp_path / "wg-quick"
+    rule.write_text("")
+    monkeypatch.setattr("chutes.entrypoint.confidential.WG_QUICK_RULE", rule)
+    assert "sudo wg-quick down chutesovm0 (" in str(refused(lambda: ovm.refuse_beside_interface(vm)))
     assert refused(lambda: ovm.take_over(vm)).code == "vm_connection_open"
     assert "exit" not in client.events and at.socket.exists()  # refused before anything is ended
     ovm.take_over(vm, interface=True)  # --wg-quick makes the interface anew

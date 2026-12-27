@@ -1689,6 +1689,19 @@ def _default_login_user(statement_inputs: Optional[dict]) -> str:
     return "root" if (statement_inputs or {}).get("container_root") is True else "chutes"
 
 
+def _job_login_user(statement_inputs: Optional[dict], target: dict, profile, job) -> str:
+    """:func:`_default_login_user`, and on a GPU machine, whose jobs have no statement that names it, ``root`` when the
+    website lists the container with root (as ``vms exec`` does). It only picks the name to log in with; the machine is
+    verified and its host key pinned either way."""
+    if (statement_inputs or {}).get("container_root") is None and target.get("compute_type") == "gpu" and isinstance(profile, str) and job:
+        from chutes.entrypoint import vms_containers
+
+        with contextlib.suppress(*vms_containers.ERRORS):
+            if vms_containers.read(profile, str(job), "job")["container_root"]:
+                return "root"
+    return _default_login_user(statement_inputs)
+
+
 class MachineVolumeStop(RuntimeError):
     """The verified machine opened a volume it must not have (``volume_approval``'s
     :class:`MachineVolumeRefusal`): Connect stops before any key push or tunnel, exit 2."""
@@ -1767,8 +1780,8 @@ def instance_ssh(
     ),
     ssh_user: Optional[str] = typer.Option(
         None,
-        help="Login user on the instance. Default: root when the verified runtime statement says "
-        "root inside the container (a container-root job), else chutes.",
+        help="Login user on the instance. Default: root in a container with root (by the verified "
+        "runtime statement; with a GPU as the website lists it), else chutes.",
     ),
     identity: Optional[str] = typer.Option(
         None,
@@ -2116,7 +2129,7 @@ def instance_ssh(
                 "ControlPath=none",
             ]
         login_user = (
-            ssh_user if isinstance(ssh_user, str) else _default_login_user(statement_inputs)
+            ssh_user if isinstance(ssh_user, str) else _job_login_user(statement_inputs, target, profile, job)
         )
         cmd.append(f"{login_user}@{ssh_target}")
         if command:
@@ -2201,16 +2214,44 @@ def _wg_conf_dir() -> Path:
     return d
 
 
+# Where this file is, AppArmor lets wg-quick read its own folder only (Ubuntu since 25.04), not a file in the home folder.
+WG_QUICK_RULE = Path("/etc/apparmor.d/wg-quick")
+WG_QUICK_FOLDER = Path("/etc/wireguard")
+WG_QUICK_MARK = "# made by the vms program"
+
+
+def wgquick_name(conf_path) -> str:
+    """What ``wg-quick`` is called with: the tunnel file, or, where it may not read that, the name of its copy."""
+    return Path(conf_path).stem if os.path.exists(WG_QUICK_RULE) else str(conf_path)
+
+
 def _wgquick(conf_path: "Path", action: str, use_sudo: bool) -> int:
-    """Run wg-quick up/down forcing the userspace backend (wireguard-go; no kernel WG dependency)."""
-    full = (["sudo", "-E"] if use_sudo else []) + [
-        "env",
-        "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go",
-        "wg-quick",
-        action,
-        str(conf_path),
-    ]
-    return subprocess.run(full).returncode  # nosec B603 - fixed argv, no shell
+    """Run wg-quick up/down with the userspace backend (wireguard-go) where the kernel has no WireGuard. Where wg-quick
+    may read its own folder only, a copy of the tunnel file lies there while the tunnel is up; a file of the same name
+    that this program did not make is never touched."""
+    def root(*argv, **options) -> int:
+        return subprocess.run([*(["sudo"] if use_sudo else []), *argv], **options).returncode  # nosec B603 - fixed argv, no shell
+
+    name, backend = wgquick_name(conf_path), ("env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick")
+    if name == str(conf_path):
+        full = (["sudo", "-E"] if use_sudo else []) + [*backend, action, name]
+        return subprocess.run(full).returncode  # nosec B603 - fixed argv, no shell
+    copy = str(WG_QUICK_FOLDER / f"{name}.conf")
+    if root("test", "-e", copy) == 0 and root("grep", "-qxF", WG_QUICK_MARK, copy) != 0:
+        err_console.print(f"[red]{copy} is not this program's file: it stays as it is. Take another name with --iface.[/red]")
+        return 1
+    if action == "up":
+        with tempfile.TemporaryDirectory(prefix="chutes_wg_") as folder:  # mode 0700
+            marked = Path(folder, f"{name}.conf")
+            marked.touch(mode=0o600)
+            marked.write_text(f"{WG_QUICK_MARK}\n{Path(conf_path).read_text()}")
+            code = root("install", "-D", "-m", "600", str(marked), copy)
+        return code or root(*backend, "up", name)
+    if root("test", "-e", copy) != 0:
+        return 1  # nothing of ours is up
+    code = root(*backend, "down", name)
+    root("rm", "-f", copy)
+    return code
 
 
 class WireGuardAnswerRefused(RuntimeError):
@@ -2986,7 +3027,7 @@ def instance_connect(
                 "-o",
                 "StrictHostKeyChecking=yes",
                 *proxy,
-                f"{_default_login_user(statement_inputs)}@{overlay_server_ip}",
+                f"{_job_login_user(statement_inputs, target, profile, job)}@{overlay_server_ip}",
             ]
         )
 

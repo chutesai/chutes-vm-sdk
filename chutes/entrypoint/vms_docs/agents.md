@@ -290,7 +290,8 @@ them too. `vms vm create --backup-dir DIR --passphrase-file FILE` reviews an own
 trust file (its keys are made on this computer), writes and verifies the key backup into `DIR`,
 launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too). The first
 unlock prepares the whole new disk, which takes minutes and grows with its size. The command says how
-long the site expects it to take, and once a minute that it goes on: don't stop the VM meanwhile.
+long the site expects it to take, and once a minute that it goes on: don't stop the VM meanwhile. The
+site says whether that time is free, and the command passes it on, before the order and while it waits.
 `vms volume create` uses a Chutes-managed key by default (`--key owner` to hold it yourself).
 
 `vms container ttl ID 2h` and `vms vm ttl ID 2h` move the end: from now, instead of when it would.

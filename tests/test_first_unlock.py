@@ -1,4 +1,5 @@
-"""The first unlock of a new disk: how long it takes, in the site's numbers and words, and a line a minute while it runs."""
+"""The first unlock of a new disk: how long it takes and whether it is charged, in the site's numbers and words, and a line
+a minute while it runs."""
 
 import pytest
 
@@ -19,7 +20,9 @@ RENTED = {"base_seconds": 0, "seconds_per_gb": 1, "measured_gb": 600}
     (RENTED, 600, "about 10 minutes for 600 GiB"),
 ])
 def test_the_site_s_words(numbers, disk, words):
-    assert first_unlock.sentence(numbers, disk) == f"This first unlock prepares the whole new disk: {words}. Leave this command running."
+    said = first_unlock.sentence({"first_unlock": numbers}, disk)
+    assert said == f"This first unlock prepares the whole new disk: {words}. Leave this command running."
+    assert first_unlock.before_order({"first_unlock": numbers}, {}, disk) == f"Its first unlock prepares the whole new disk: {words}."
 
 
 @pytest.mark.parametrize("numbers", [
@@ -28,9 +31,37 @@ def test_the_site_s_words(numbers, disk, words):
     {"base_seconds": 0, "seconds_per_gb": 0, "measured_gb": 100},
 ])
 def test_no_number_without_a_usable_one(numbers):
-    said = first_unlock.sentence(numbers, 64, image=True)
+    said = first_unlock.sentence({"first_unlock": numbers}, 64, image=True)
     assert said == ("This first unlock prepares the whole new disk. It takes minutes, and it grows with the size. "
                     "Writing your image comes on top. Leave this command running.")
+
+
+FREE = {"minutes": 60, "starts": 5, "hours": 5}
+UNTIL = "This is free until the disk is ready, at the latest until Dec 27, 15:20 UTC. Then you are charged."
+
+
+@pytest.mark.parametrize("block, said", [
+    ({"free_preparation": FREE}, " Until the disk is ready you pay nothing, for up to an hour. After 5 starts in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": {"minutes": 30, "starts": 1}}, " Until the disk is ready you pay nothing, for up to 30 minutes. After 1 start in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": {"minutes": 120, "starts": 3}}, " Until the disk is ready you pay nothing, for up to 2 hours. After 3 starts in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": None}, " You are charged from when the VM waits for your unlock, so for this time too."),
+    # An older site, or an answer that can't be read: nothing is said about money.
+    ({}, ""), (None, ""), ({"free_preparation": {"minutes": 60}}, ""), ({"free_preparation": {**FREE, "starts": 0}}, ""), ({"free_preparation": "yes"}, ""),
+])
+def test_before_the_order_the_site_says_whether_it_is_charged(block, said):
+    assert first_unlock.before_order({"first_unlock": CLOUD}, block, 20) == "Its first unlock prepares the whole new disk: about 3 minutes for 20 GiB." + said
+
+
+@pytest.mark.parametrize("record, said", [
+    ({"free_until": "2026-12-27T15:20:00Z"}, UNTIL), ({"free_until": "2026-12-27T17:20:59.5+02:00"}, UNTIL),
+    ({"free_until": None}, first_unlock.CHARGED),
+    ({"free_until": None, "gpu": {"count": 1}}, None),  # rented GPUs have a rule of their own
+    ({}, None), (None, None), ({"free_until": "soon"}, None), ({"free_until": 1798384800}, None),
+])
+def test_while_it_waits_the_vm_s_own_record_says_it(record, said):
+    assert first_unlock.charge(record) == said
+    sentence = first_unlock.sentence(record, 64)
+    assert sentence.endswith(f" {said} Leave this command running." if said else "size. Leave this command running.")
 
 
 class Guest:
@@ -85,7 +116,7 @@ def state(mode="first_claim", keys_sent=True, source="seed", size=64):
 
 def test_only_a_first_unlock_is_told_once():
     asked, lines = [], []
-    client = ovm.OwnerVmClient("vm", echo=lines.append, first_unlock=lambda: asked.append(1) or CLOUD)
+    client = ovm.OwnerVmClient("vm", echo=lines.append, first_unlock=lambda: asked.append(1) or {"first_unlock": CLOUD})
     for given in (state("unlock"), state("recover"), state(keys_sent=False), {"pending_claim": None}):
         client._say_first_unlock(given)
     assert lines == asked == []
@@ -95,13 +126,46 @@ def test_only_a_first_unlock_is_told_once():
                                       "Writing your image comes on top. Leave this command running."]
 
 
+def test_a_charge_that_changes_while_it_waits_is_said_then():
+    """The free hours of an account are shared by all its VMs, so the end can move earlier. The site is asked with the line
+    each minute, and only a change is said; an answer that gets lost changes nothing."""
+    clock, lines = [0.0], []
+    later, earlier = {"free_until": "2026-12-27T15:20:00Z"}, {"free_until": "2026-12-27T14:50:00Z"}
+    answers = iter([later, later, None, earlier, {"free_until": None}, {"free_until": None}])
+
+    def sleep(more):
+        clock[0] += more
+
+    client = ovm.OwnerVmClient("vm", echo=lines.append, sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: next(answers))
+    client._say_first_unlock(state())
+    client._wait(Guest(clock, 310, lambda now: {"phase": "formatting"}), None)
+    assert [line for line in lines if not line.startswith("stage 0: ")] == [
+        f"This first unlock prepares the whole new disk. It takes minutes, and it grows with the size. {UNTIL} Leave this command running.",
+        UNTIL.replace("15:20", "14:50"),
+        "You are charged from now on.",
+    ]
+    assert lines.index("You are charged from now on.") == lines.index("stage 0: formatting, 4 minutes so far") + 1
+
+
+def test_a_later_unlock_never_asks_about_the_charge():
+    clock, lines = [0.0], []
+
+    def sleep(more):
+        clock[0] += more
+
+    client = ovm.OwnerVmClient("vm", echo=lines.append, sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: pytest.fail("asked"))
+    client._say_first_unlock(state("unlock"))
+    client._wait(Guest(clock, 130, lambda now: {"phase": "checking"}), None)
+    assert all(line.startswith("stage 0: ") for line in lines)
+
+
 @pytest.mark.parametrize("answer, found", [
-    ({"vm": {"first_unlock": CLOUD}}, CLOUD), ({"first_unlock": CLOUD}, CLOUD), ({"vm": {}}, None), ([], None), (None, None),
+    ({"vm": {"first_unlock": CLOUD}}, {"first_unlock": CLOUD}), ({"free_until": None}, {"free_until": None}), ([], None), (None, None),
 ])
 def test_the_vm_s_own_record_is_asked(monkeypatch, answer, found):
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
     monkeypatch.setattr(vms_vms.vms_api, "request", lambda profile, method, path: (profile, method, path) == ("vms", "GET", "/vms/vm") and answer)
-    assert vms_vms.first_unlock_of("vms", "vm") == found
+    assert vms_vms.shown_by_site("vms", "vm") == found
 
 
 def test_a_site_that_does_not_answer_only_costs_the_number(monkeypatch):
@@ -110,7 +174,7 @@ def test_a_site_that_does_not_answer_only_costs_the_number(monkeypatch):
 
     monkeypatch.setattr(vms_vms.vms_api, "request", lost)
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
-    assert vms_vms.first_unlock_of("vms", "vm") is None
+    assert vms_vms.shown_by_site("vms", "vm") is None
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: None)  # signed in on the website only
     monkeypatch.setattr(vms_vms.vms_api, "request", lambda *args: pytest.fail("asked without a key"))
-    assert vms_vms.first_unlock_of("vms", "vm") is None
+    assert vms_vms.shown_by_site("vms", "vm") is None

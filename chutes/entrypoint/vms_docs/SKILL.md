@@ -95,7 +95,8 @@ vms vm rm ID --yes --json
 The VM's keys are made on this computer and backed up into the backup directory (the passphrase is
 read from the file). Run the VM commands on the computer that created it.
 The first unlock prepares the whole new disk, which takes minutes and grows with its size. The command says how
-long, and once a minute that it goes on: don't stop the VM or the command meanwhile.
+long, whether the site charges for that time, and once a minute that it goes on: don't stop the VM or the command
+meanwhile.
 `vms vm connect ID --json -- COMMAND` runs a command as root in the VM (no root needed here).
 Several run at once, also beside the user's open shell, since 0.7.1-vms.16; one from a second computer ends the
 first computer's. `vm_connection_open` (exit 6) is a shell that an older version still has open: ask the user to

@@ -796,6 +796,7 @@ def test_vm_create_saves_trust_backs_up_launches_and_unlocks(api, monkeypatch, t
         result = document(outcome)
         assert result["kind"] == "vm" and result["id"] == VM_ID and result["unlocked"] is True
         assert result["outcome"] == "unlocked" and result["state"] == "running"
+        assert "\nIts first unlock prepares the whole new disk. It takes minutes, and it grows with the size.\n" in outcome.stderr
         (backup,) = result["backups"]
         assert backup["kind"] == "vm" and os.path.exists(backup["path"])
         assert st.backup_current(st.load(VM_ID)) and unlocked == [VM_ID]

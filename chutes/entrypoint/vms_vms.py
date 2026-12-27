@@ -95,14 +95,14 @@ def read_vm(profile: str, vm_id: str) -> dict:
     return vm_view(vms_api.request(profile, "GET", f"/vms/{canonical}"))
 
 
-def first_unlock_of(profile: Optional[str], vm_id: str):
-    """What the site names as the length of this VM's first unlock (:mod:`first_unlock`); None when it names nothing, this
-    computer has no vms API key, or the site doesn't answer: it only goes into a sentence."""
+def shown_by_site(profile: Optional[str], vm_id: str) -> Optional[dict]:
+    """The VM as the site shows it, for what is said about its first unlock (:mod:`first_unlock`); None when this computer
+    has no vms API key or the site doesn't answer: it only goes into a sentence."""
     with contextlib.suppress(*ERRORS):
         if vms_api.credential(profile) is not None:
             raw = vms_api.request(profile, "GET", f"/vms/{vm_id}")
             raw = raw.get("vm") if isinstance(raw, dict) and isinstance(raw.get("vm"), dict) else raw
-            return raw.get("first_unlock") if isinstance(raw, dict) else None
+            return raw if isinstance(raw, dict) else None
     return None
 
 
@@ -374,7 +374,7 @@ def _order_vm(
 ) -> float:
     """Review the VM, save its trust file (its keys are made here), back its keys up and launch it. Returns
     when the command stops waiting."""
-    from chutes.entrypoint import owner_trust, owner_vm, owner_vm_state, vms_tunnel
+    from chutes.entrypoint import first_unlock, owner_trust, owner_vm, owner_vm_state, vms_tunnel
     from chutes.entrypoint import owner_vm_release as rel
 
     key = order.key
@@ -452,6 +452,8 @@ def _order_vm(
         for line in (*vms_gpus.review_lines(review.get("rental"), length, own_image=image_id is not None),
                      vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
             _echo(line)
+    else:
+        _echo(first_unlock.before_order(size, catalog.get("owner_vm"), disk, image=image_id is not None))
     trust, existed = owner_trust.ensure_saved(profile, review_id, ordered_here=True)
     saved = owner_trust.saved_result(trust, existed)
     if ordered is not None:
@@ -522,7 +524,7 @@ def _finish_vm(profile: str, order, *, wait: bool, unlock: bool, deadline: float
     if unlock:
         with after_order(order, costs=costs):
             client = owner_vm.OwnerVmClient(vm_id, echo=_echo, timeout=30.0, backups=backups,
-                                            first_unlock=lambda: first_unlock_of(profile, vm_id))
+                                            first_unlock=lambda: shown_by_site(profile, vm_id))
             delay = POLL_SECONDS
             while True:
                 try:

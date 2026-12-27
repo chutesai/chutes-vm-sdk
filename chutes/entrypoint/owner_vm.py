@@ -1963,9 +1963,9 @@ class OwnerVmClient:
         first_unlock: Optional[Callable] = None,
     ):
         self.vm_id = vm_id
-        # ``() -> `` the site's numbers for a first unlock (``first_unlock``), asked once and only for one.
+        # ``() ->`` the VM as the site shows it (``first_unlock``), or None. Asked only while a first unlock runs.
         self.first_unlock = first_unlock or (lambda: None)
-        self._told_first = False
+        self._told_first, self._charge = False, None
         # Data volumes: the owner's flags, and ``confirm(prompt) -> bool`` for an
         # interactive binding confirmation (None: refuse, e.g. ``--watch`` or no terminal).
         self.volumes = volumes or vol.Options()
@@ -2792,14 +2792,25 @@ class OwnerVmClient:
             raise
 
     def _say_first_unlock(self, state):
-        """Once: that the first unlock writes the whole new disk, and how long the site says that takes."""
+        """Once: that the first unlock writes the whole new disk, how long the site says that takes, and whether it is
+        charged."""
         from chutes.entrypoint import first_unlock
 
         pending = state["pending_claim"]
         if self._told_first or pending is None or pending["mode"] != "first_claim" or not pending["keys_sent"]:
             return
-        self._told_first = True
-        self.echo(first_unlock.sentence(self.first_unlock(), state["volume"]["size_gb"], image=state["source"]["type"] == "image"))
+        self._told_first, record = True, self.first_unlock()
+        self._charge = first_unlock.charge(record)
+        self.echo(first_unlock.sentence(record, state["volume"]["size_gb"], image=state["source"]["type"] == "image"))
+
+    def _say_charge_again(self):
+        """The site may end the free time earlier than it said, for the account's other VMs: said when it changed."""
+        from chutes.entrypoint import first_unlock
+
+        said = first_unlock.charge(self.first_unlock()) if self._told_first else None
+        if said is not None and said != self._charge:
+            self._charge = said
+            self.echo("You are charged from now on." if said == first_unlock.CHARGED else said)
 
     def _wait(self, guest, context, *, keys_unsent=False):
         """Poll while stage 0 works on the keys (stage ``claimed``), at most WAIT_LIMIT_SECONDS, with a
@@ -2823,6 +2834,7 @@ class OwnerVmClient:
             if self.monotonic() >= still:
                 minutes = int((self.monotonic() - began) // 60)
                 self.echo(f"stage 0: {shown or 'still at work'}, {minutes} minute{'s' if minutes > 1 else ''} so far")
+                self._say_charge_again()
                 still += STILL_SECONDS
             self.sleep(WAIT_INTERVAL_SECONDS)
         raise OwnerVmRefusal("stage0_timeout", "stage 0 did not finish within 4 hours")

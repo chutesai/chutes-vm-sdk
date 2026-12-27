@@ -188,13 +188,13 @@ def test_the_first_unlock_says_how_long_it_takes_and_that_it_goes_on(tdx):
 
     def client():
         tdx.stage0.polls_needed = tdx.stage0.progress_polls + 60
-        return tdx.client(sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: {"base_seconds": 0, "seconds_per_gb": 6, "measured_gb": 1000})
+        return tdx.client(sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: {"first_unlock": {"base_seconds": 0, "seconds_per_gb": 6, "measured_gb": 1000}, "free_until": None})
 
     assert client().run().kind == "unlocked"
     size = tdx.state()["volume"]["size_gb"]
     after = tdx.lines[tdx.lines.index("keys sent to the attested stage 0; waiting for its result …") + 1:]
     first, *more = [line for line in after if not line.startswith("event log: ")]
-    assert first == f"This first unlock prepares the whole new disk: about {max(2, int(size / 10 + 0.5))} minutes for {size} GiB. Leave this command running."
+    assert first == f"This first unlock prepares the whole new disk: about {max(2, int(size / 10 + 0.5))} minutes for {size} GiB. You are charged for this time too. Leave this command running."
     assert more[:3] == ["stage 0: writing the volume", "stage 0: writing the volume, 1 minute so far", "stage 0: writing the volume, 2 minutes so far"]
     tdx.lines.clear()
     tdx.new_boot()

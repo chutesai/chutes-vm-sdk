@@ -999,10 +999,10 @@ def _volumes_current_or_refuse(outcome, options):
 
 
 def _first_unlock(state):
-    """Asks the site how long this VM's first unlock takes, for the sentence before it."""
+    """Asks the site for the VM, for what is said about its first unlock: how long it takes and whether it is charged."""
     from chutes.entrypoint import vms_vms
 
-    return lambda: vms_vms.first_unlock_of(state["profile"], state["vm_id"])
+    return lambda: vms_vms.shown_by_site(state["profile"], state["vm_id"])
 
 
 def _guided_backups(directory, passphrase=(None, None)):

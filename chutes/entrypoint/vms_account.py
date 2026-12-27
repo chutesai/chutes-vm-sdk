@@ -234,6 +234,8 @@ def vm_offers(catalog, pricing) -> tuple:
                     "data_volumes": size.get("data_volumes"),
                     "os_volume_gb": volume,
                     "hourly_usd": hourly,
+                    # How long its first unlock takes; absent where the site doesn't have the field.
+                    **({"first_unlock": size["first_unlock"]} if "first_unlock" in size else {}),
                 }
             )
     return _sort(items), notes

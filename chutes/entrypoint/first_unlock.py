@@ -6,8 +6,8 @@ measured. The site's pages make the same words of it: the nearest whole minute a
 ``measured_gb`` gets no number of its own, because it takes much longer than a small one.
 
 Whether the time costs anything is the site's setting, which may change at any time: ``free_preparation`` of its VM
-offers and ``free_until`` of a VM. Null there means that it is charged. A site that names neither says nothing about
-it, and neither does this client.
+offers, for the account that asks, and ``free_until`` of a VM. Null there means that it is charged. A site that names
+neither says nothing about it, and neither does this client.
 """
 
 from __future__ import annotations
@@ -54,11 +54,12 @@ def before_order(size: dict, block, disk_gb: int, *, image: bool = False) -> str
     free, charge = block.get("free_preparation", "") if isinstance(block, dict) else "", ""
     if free is None:
         charge = " You are charged from when the VM waits for your unlock, so for this time too."
-    elif isinstance(free, dict) and all(_number(free.get(name)) and free[name] >= 1 for name in ("minutes", "starts")):
-        minutes, starts = int(free["minutes"]), int(free["starts"])
+    elif isinstance(free, dict) and all(_number(free.get(name)) and free[name] >= 1 for name in ("minutes", "hours", "starts")):
+        minutes, hours, starts = (int(free[name]) for name in ("minutes", "hours", "starts"))
         limit = "an hour" if minutes == 60 else f"{minutes // 60} hours" if minutes % 60 == 0 else f"{minutes} minutes"
-        charge = (f" Until the disk is ready you pay nothing, for up to {limit}. After {starts} start{'s' if starts > 1 else ''} "
-                  "in 24 hours whose disk was never ready, the wait is charged.")
+        charge = (f" Until the disk is ready you pay nothing, for up to {limit}, and up to {hours} hour{'s' if hours > 1 else ''} in 24 hours "
+                  f"for all VMs of your account. After {starts} start{'s' if starts > 1 else ''} in 24 hours whose disk was never ready, "
+                  "the wait is charged.")
     return _prepares("Its", size.get("first_unlock"), disk_gb, image) + charge
 
 

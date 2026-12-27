@@ -41,12 +41,12 @@ UNTIL = "This is free until the disk is ready, at the latest until Dec 27, 15:20
 
 
 @pytest.mark.parametrize("block, said", [
-    ({"free_preparation": FREE}, " Until the disk is ready you pay nothing, for up to an hour. After 5 starts in 24 hours whose disk was never ready, the wait is charged."),
-    ({"free_preparation": {"minutes": 30, "starts": 1}}, " Until the disk is ready you pay nothing, for up to 30 minutes. After 1 start in 24 hours whose disk was never ready, the wait is charged."),
-    ({"free_preparation": {"minutes": 120, "starts": 3}}, " Until the disk is ready you pay nothing, for up to 2 hours. After 3 starts in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": FREE}, " Until the disk is ready you pay nothing, for up to an hour, and up to 5 hours in 24 hours for all VMs of your account. After 5 starts in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": {"minutes": 30, "starts": 1, "hours": 1}}, " Until the disk is ready you pay nothing, for up to 30 minutes, and up to 1 hour in 24 hours for all VMs of your account. After 1 start in 24 hours whose disk was never ready, the wait is charged."),
+    ({"free_preparation": {"minutes": 120, "starts": 3, "hours": 8}}, " Until the disk is ready you pay nothing, for up to 2 hours, and up to 8 hours in 24 hours for all VMs of your account. After 3 starts in 24 hours whose disk was never ready, the wait is charged."),
     ({"free_preparation": None}, " You are charged from when the VM waits for your unlock, so for this time too."),
     # An older site, or an answer that can't be read: nothing is said about money.
-    ({}, ""), (None, ""), ({"free_preparation": {"minutes": 60}}, ""), ({"free_preparation": {**FREE, "starts": 0}}, ""), ({"free_preparation": "yes"}, ""),
+    ({}, ""), (None, ""), ({"free_preparation": {"minutes": 60}}, ""), ({"free_preparation": {**FREE, "starts": 0}}, ""), ({"free_preparation": {**FREE, "hours": None}}, ""), ({"free_preparation": "yes"}, ""),
 ])
 def test_before_the_order_the_site_says_whether_it_is_charged(block, said):
     assert first_unlock.before_order({"first_unlock": CLOUD}, block, 20) == "Its first unlock prepares the whole new disk: about 3 minutes for 20 GiB." + said

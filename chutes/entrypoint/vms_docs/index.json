@@ -2,7 +2,7 @@
   "schema": "chutes.vms-docs.v1",
   "site": {
     "origin": "https://vms.chutes.ai",
-    "date": "2026-12-26"
+    "date": "2026-12-27"
   },
   "topics": [
     {
@@ -31,14 +31,14 @@
       "title": "Getting started",
       "file": "start.md",
       "source": "https://vms.chutes.ai/docs.md",
-      "sha256": "eb43fb1d7f08e5df5ca8c1835ef7202a925cc2721a1f1e908ef94b9d22449221"
+      "sha256": "210889e205c71103a52848a7d0d8aae6e2b6c3dff9c425c89a7a9ab0a9f703da"
     },
     {
       "id": "containers",
       "title": "Containers",
       "file": "containers.md",
       "source": "https://vms.chutes.ai/docs/containers.md",
-      "sha256": "2287eecc9a6eeef3a83e5bf6b5bd1a25446c67acb511edc3ef34a08467e52e90"
+      "sha256": "c26cbc5e912bddba174da0d9de0d7934fe9c46740b7cf8fed32142017cc4152b"
     },
     {
       "id": "endpoints",
@@ -52,7 +52,7 @@
       "title": "VMs",
       "file": "vms.md",
       "source": "https://vms.chutes.ai/docs/vms.md",
-      "sha256": "8d1ed3c34787532c25c8ea4f1f5748e7b481f9f63371925a9f2598e4fdad826a"
+      "sha256": "9bf2ee5610fe8cb41ed6cef5912f19632aeaac26c14c305d5ea356aff9476499"
     },
     {
       "id": "volumes",
@@ -66,7 +66,7 @@
       "title": "The command-line client",
       "file": "cli.md",
       "source": "https://vms.chutes.ai/docs/cli.md",
-      "sha256": "5ce54a278df2e41cd68120b220ef1ad872d66b2bce71f84baf169304a9296e05"
+      "sha256": "47186ed43e0badc0cf8c2b454cd5429958f4d87d13e587662bdbb4a4466ad622"
     },
     {
       "id": "verified",

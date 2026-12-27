@@ -7,8 +7,8 @@ A VM is a confidential machine you administer as root, with a persistent encrypt
 - Chutes’ Ubuntu 26.04, copied onto your encrypted disk at the first unlock. You update it yourself with apt.
 - Or [your own VM image](https://vms.chutes.ai/docs/vms.md#own-image) in its place.
 - A dedicated Traditional Cloud machine in one of the regions Deploy offers, across the US, Europe and Asia: AMD SEV-SNP (n2d-standard-4 or n2d-standard-8) or Intel TDX (c3-standard-4 or c3-standard-8), with 4 vCPU and 16 GiB or 8 vCPU and 32 GiB.
-- Or a Chutes bare-metal host, chosen at launch: Intel TDX with 4 vCPU and 16 GiB or 8 vCPU and 32 GiB, or AMD SEV-SNP with 4 vCPU and 16 GiB. Bare metal costs half the Traditional Cloud rate per vCPU and per GiB of memory, and a quarter of the disk rate. The disk lives on that host, and Start runs the VM there again.
-- An OS disk of 20 to 512 GiB (64 by default), encrypted with your keys and fixed at launch. The first unlock takes minutes.
+- Or a Chutes bare-metal host, chosen at launch: Intel TDX or AMD SEV-SNP, with 4 vCPU and 16 GiB or 8 vCPU and 32 GiB. Bare metal costs half the Traditional Cloud rate per vCPU and per GiB of memory, and a quarter of the disk rate. The disk lives on that host, and Start runs the VM there again.
+- An OS disk of 20 to 512 GiB (64 by default), encrypted with your keys and fixed at launch. The first unlock prepares the whole disk: on bare metal 1 to 2 minutes for 20 GiB, on Traditional Cloud about 3 minutes for 20 GiB and about 10 minutes for 100 GiB, and it grows with the size. Later unlocks don’t need it.
 - Root over SSH with your own public key.
 - On Traditional Cloud, one data volume as well, where Deploy offers one: a separate disk, encrypted with a key only your client holds. See [Volumes](https://vms.chutes.ai/docs/volumes.md#vm-volumes).
 
@@ -68,6 +68,10 @@ Unlock and connect:
 ```
 vms vm connect VM_ID
 ```
+
+You can open several connections to the same VM from the same computer. A connection from another computer ends them. With a program older than 0.7.1-vms.16, a second one always ends the first and what runs in it: close the open shells, then update. If a terminal hangs, press Enter, then type `~.` and it closes. Then you can connect again.
+
+Run anything longer in tmux: `apt update && apt install -y tmux`. It goes on when your network drops, and `tmux attach` brings it back.
 
 If your SSH private key isn’t in one of ssh’s usual files, such as `~/.ssh/id_ed25519`, name its file.
 
@@ -129,7 +133,7 @@ vms vm unlock VM_ID --watch
 - `poweroff` inside the VM stops it, as Stop does.
 - On Traditional Cloud, on host maintenance or failure your disk is kept. The cloud provider restarts the machine, which then waits for your unlock.
 - On bare metal, your disk stays on its host. If the host restarts or fails while your OS runs, the VM starts again on that host once the host is back, and waits for your unlock. If the host is away for 24 hours or more, the VM is stopped once the host is back: Start it again.
-- A locked VM on Traditional Cloud is charged while it waits.
+- A locked VM is charged while it waits for your unlock, and while the first unlock prepares its disk, unless Deploy says otherwise.
 - If the boot stage refused an unlock on Traditional Cloud, Stop the VM, then Start it and unlock.
 
 If your system no longer boots or its network breaks, this gives you a root shell in the boot stage, outside your OS, with your disk unlocked. Reboot from it to return to a normal unlock.

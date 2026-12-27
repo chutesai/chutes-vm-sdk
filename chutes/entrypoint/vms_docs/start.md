@@ -35,7 +35,7 @@ Destinations on this site:
 | --- | --- | --- |
 | Traditional Cloud · AMD SEV-SNP | n2d-standard-4 or n2d-standard-8 | 4 or 8 vCPU |
 | Traditional Cloud · Intel TDX | c3-standard-4 or c3-standard-8 | 4 or 8 vCPU |
-| Bare metal · AMD SEV-SNP | 2–7 vCPU and 1–8 GiB | 4 vCPU |
+| Bare metal · AMD SEV-SNP | 2–7 vCPU and 1–8 GiB | 4 or 8 vCPU |
 | Bare metal · Intel TDX | 2–7 vCPU and 1–8 GiB | 4 or 8 vCPU |
 
 A Traditional Cloud machine is a dedicated machine from a cloud provider: on this site, Google Cloud, in regions across the US, Europe and Asia. On bare metal, Chutes chooses the host at launch, and Intel TDX also offers Singapore (Asia). [Deploy](https://vms.chutes.ai/deploy/) shows only what can run now, with its price.

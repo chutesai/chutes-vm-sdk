@@ -106,7 +106,7 @@ Run a container:
 vms run ubuntu-24.04 --root --egress --ttl 8h
 ```
 
-`vms run` reviews the configuration, saves the trust file, launches, waits until the container runs and checks its machine, in one command. With `--root` you have root in the container and can install system packages. It has outbound internet access unless you add `--no-egress`. Neither can be changed later.
+`vms run` reviews the configuration, saves the trust file, launches, waits until the container runs and checks its machine, in one command. You have root in the container, and can install system packages, unless you add `--no-root`. It has outbound internet access unless you add `--no-egress`. Neither can be changed later.
 
 `--ttl 8h` stops it after 8 hours and erases everything on it that isn’t on a volume. `vms container ttl CONTAINER_ID 2h` sets a new end, 2 hours from then. Without `--ttl` it runs, and is charged, until you stop it.
 
@@ -130,7 +130,7 @@ ssh -i ~/.chutes/profiles/vms.ssh-ed25519 -o IdentitiesOnly=yes -p 2202 chutes@T
 vms connect --iface chutes0 --down
 ```
 
-`vms ssh` opens a shell through the same tunnel in user space. `vms connect` checks the machine and prints an `ssh` line that goes through that tunnel. `vms connect --wg-quick` brings the tunnel up as a network interface (with sudo) instead: while it is up, plain `ssh` and your other tools reach the address it printed. `--details` prints the verification checks and measurements.
+`vms ssh` opens a shell through the same tunnel in user space. `vms connect` checks the machine and prints an `ssh` line that goes through that tunnel. `vms connect --wg-quick` brings the tunnel up as a network interface (with sudo) instead: while it is up, plain `ssh` and your other tools reach the address it printed. Plain `ssh` logs in as `root`, or as `chutes` in a container without root. `--details` prints the verification checks and measurements.
 
 ## VMs
 

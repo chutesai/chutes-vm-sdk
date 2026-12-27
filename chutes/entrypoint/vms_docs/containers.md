@@ -69,7 +69,7 @@ Container destinations:
 - Root inside the container: you log in as root and can install packages with apt, apk or dnf. Root holds only inside the container, not on the machine.
 - Locked down: you log in without root, as UID 1000 (login name `chutes`). Nothing can be installed after the container starts, so put system packages in the image.
 
-From the command line, `vms run` starts a container with outbound internet access, too: `--no-egress` turns it off. `--root` gives you root, and `--no-root` locks the container down. The command prints both before it orders. Neither can be changed later.
+From the command line, `vms run` starts a container with root and outbound internet access, too: `--no-root` locks it down, and `--no-egress` turns internet access off. The command prints both before it orders. Neither can be changed later.
 
 Run Ubuntu with root and internet access:
 

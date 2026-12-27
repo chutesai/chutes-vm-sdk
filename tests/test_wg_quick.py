@@ -94,7 +94,7 @@ def test_a_verified_statement_goes_before_the_list(monkeypatch):
     monkeypatch.setattr(vms_containers, "read", lambda *args: pytest.fail("asked"))
     assert c._job_login_user({"container_root": True}, GPU, "vms", JOB) == "root"
     assert c._job_login_user({"container_root": False}, GPU, "vms", JOB) == "chutes"
-    # no GPU, no website, no job: as before
+    # no GPU, no website or no job: nobody is asked
     assert {c._job_login_user(None, *given) for given in (({}, "vms", JOB), (GPU, None, JOB), (GPU, "vms", None))} == {"chutes"}
 
 

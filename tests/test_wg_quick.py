@@ -8,6 +8,7 @@ import pytest
 
 from chutes import cli_contract
 from chutes.entrypoint import confidential as c
+from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import vms_containers
 
 
@@ -60,7 +61,7 @@ def test_with_the_rule_a_copy_lies_where_it_may_read(root, sudo):
     assert c._wgquick(root.config, "down", bool(sudo)) == 0
     assert [*sudo, *BACKEND, "down", "chutesovm0"] in root.ran and not root.copy.exists()
     count = len(root.ran)
-    assert c._wgquick(root.config, "down", bool(sudo)) != 0 and len(root.ran) == count + 1  # nothing of it is up
+    assert c._wgquick(root.config, "down", bool(sudo)) == 1 and len(root.ran) == count + 1  # nothing of it is up
     assert c.wgquick_name(root.config) == "chutesovm0"
     assert c.wgquick_down(root.config) == f"sudo wg-quick down chutesovm0; sudo rm -f {root.copy}"
 
@@ -88,7 +89,7 @@ def test_the_copy_lives_as_long_as_the_interface(root):
 
 @pytest.mark.parametrize("action", ["up", "down"])
 @pytest.mark.parametrize("kind", ["file", "link", "dangling link"])
-def test_somebody_else_s_file_is_never_touched(root, action, kind, tmp_path, capsys):
+def test_somebody_else_s_file_is_never_touched(root, action, kind, tmp_path):
     """`vms connect --iface wg0` beside the user's own /etc/wireguard/wg0.conf."""
     root.rule.write_text("")
     root.copy.parent.mkdir()
@@ -96,10 +97,23 @@ def test_somebody_else_s_file_is_never_touched(root, action, kind, tmp_path, cap
     if kind != "dangling link":
         own.write_text(words)
     root.copy.symlink_to(own) if kind != "file" else own.rename(root.copy)
-    assert c._wgquick(root.config, action, True) == 9
+    with pytest.raises(c.TunnelFileTaken, match="was not made by this program, so it stays as it is"):
+        c._wgquick(root.config, action, True)
     assert root.copy.is_symlink() is (kind != "file") and (kind == "dangling link" or root.copy.read_text() == words)
     assert own.exists() is (kind == "link") and not any("wg-quick" in argv or "rm" in argv for argv in root.ran)
-    assert "is not this program's file" in " ".join(capsys.readouterr().err.split())
+
+
+def test_an_own_vm_s_command_names_the_way_on(root, monkeypatch):
+    """Once, and no hint about sudo or wireguard-go: neither is what is missing."""
+    root.rule.write_text("")
+    root.copy.parent.mkdir()
+    root.copy.write_text("theirs\n")
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: root.config.parent)
+    monkeypatch.setattr(ovm, "tunnel_config", lambda state, connection: "[Interface]\n")
+    with pytest.raises(ovm.OwnerVmRefusal) as error:
+        ovm.tunnel_up({}, {})
+    assert error.value.code == "tunnel_failed" and "connect without --wg-quick, which needs no root" in str(error.value)
+    assert "install" not in str(error.value) and "--iface" not in str(error.value) and root.copy.read_text() == "theirs\n"
 
 
 @pytest.mark.parametrize("action", ["up", "down"])

@@ -3084,14 +3084,18 @@ def userspace_tunnel(state, connection) -> Path:
 
 def tunnel_up(state, connection, *, use_sudo=True) -> Path:
     """One owner VM connected per client machine (every VM is 10.66.0.1)."""
-    from chutes.entrypoint.confidential import _wg_conf_dir, _wgquick
+    from chutes.entrypoint.confidential import TunnelFileTaken, _wg_conf_dir, _wgquick
 
     path = _wg_conf_dir() / f"{WG_IFACE}.conf"
     descriptor = os.open(str(path), os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
     with os.fdopen(descriptor, "w") as stream:
         stream.write(tunnel_config(state, connection))
-    _wgquick(path, "down", use_sudo)
-    if _wgquick(path, "up", use_sudo) != 0:
+    try:
+        _wgquick(path, "down", use_sudo)
+        up = _wgquick(path, "up", use_sudo) == 0
+    except TunnelFileTaken as exc:
+        raise OwnerVmRefusal("tunnel_failed", f"{exc}. Move that file away, or connect without --wg-quick, which needs no root") from None
+    if not up:
         raise OwnerVmRefusal("tunnel_failed", "wg-quick up failed (try --sudo; install wireguard-go)")
     return path
 

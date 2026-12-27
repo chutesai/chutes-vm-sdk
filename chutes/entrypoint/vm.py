@@ -1403,6 +1403,7 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
                 )
                 cli_contract.result("vm", state["vm_id"], state=answer["state"], keys_forgotten=False)
                 return
+        up = owner_vm.interface_up(state)
         removed = owner_vm.forget(state)
         cli_contract.result("vm", state["vm_id"], state=answer["state"], keys_forgotten=True,
                             removed=[str(path) for path in removed])
@@ -1410,9 +1411,9 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
         for path in removed:
             typer.echo(f"  {path}")
         typer.echo(owner_vm.backup_reminder(state))
-        if owner_vm.wireguard_config_path() in removed:
-            # Its tunnel interface (--wg-quick); the tunnel in user space ends with each ssh.
-            typer.echo(f"If its tunnel interface is still up, end it: vms connect --iface {owner_vm.WG_IFACE} --down")
+        if up:
+            # Of --wg-quick; the tunnel in user space ends with each ssh.
+            typer.echo(f"Its tunnel interface is still up. End it, which also removes its tunnel file: vms connect --iface {owner_vm.WG_IFACE} --down")
 
 
 def _backup_status_lines(state):

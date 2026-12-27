@@ -321,6 +321,44 @@ def test_the_command_s_down(both, monkeypatch):
     assert code == 0 and "no tunnel config" in said and both.ran == []  # nothing there: no password for it
 
 
+@pytest.mark.parametrize("ending", ["its interface ends", "none was up any more", "another VM has the file by then", "a state can't be read"])
+def test_a_deleted_vm_s_tunnel_file_goes_with_its_interface(both, monkeypatch, tmp_path, ending):
+    """`vms vm delete` with the interface up: without the rule, the file is the only proof that it is ours. So it stays until
+    `--down`, the command that delete names, and then no key of a deleted VM is left."""
+    from typer.testing import CliRunner
+
+    from chutes.cli import app
+    from chutes.entrypoint import owner_vm_shared, owner_vm_state as st
+
+    states = tmp_path / "states"
+    states.mkdir()
+    monkeypatch.setattr(ovm, "WG_IFACE", "wg0")
+    monkeypatch.setattr(ovm, "wireguard_config_path", lambda: both.config)
+    monkeypatch.setattr(c, "_wg_conf_dir", lambda: both.config.parent)
+    monkeypatch.setattr(st, "state_dir", lambda: states)
+    monkeypatch.setattr(owner_vm_shared, "end", lambda state: None)
+    monkeypatch.setattr(c, "interface_addresses", lambda name: {"10.66.0.2"} if both.link.exists() else None)
+    monkeypatch.setattr(st, "load", lambda vm_id: {"keys": {"wireguard_private_key": vm_id}} if vm_id != "broken" else (_ for _ in ()).throw(st.StateError("state_invalid", "x")))
+    monkeypatch.setattr(st, "delete", lambda vm_id: None)
+    monkeypatch.setattr(st, "state_path", lambda vm_id: states / f"{vm_id}.json")
+    vm = {"vm_id": "0d2b8f8b-1111-4222-8333-000000000001", "keys": {"wireguard_private_key": "secret"}}
+    (states / "other.json").write_text("")
+    up(both)
+    assert both.config not in ovm.forget(vm) and both.config.exists()
+    if ending == "none was up any more":
+        both.link.unlink()
+    elif ending != "its interface ends":
+        (states / ("secret.json" if "another" in ending else "broken.json")).write_text("")
+    outcome = CliRunner().invoke(app, ["connect", "--iface", "wg0", "--down"])
+    assert outcome.exit_code == 0, outcome.output
+    assert not both.link.exists() and not both.copy.exists()
+    assert both.config.exists() is (ending in ("another VM has the file by then", "a state can't be read"))
+    # With the interface down, delete removes the file itself.
+    both.config.touch(mode=0o600)
+    both.config.write_text(OURS)
+    assert both.config in ovm.forget(vm) and not both.config.exists()
+
+
 def test_what_every_user_can_see_of_an_interface(monkeypatch, tmp_path):
     assert c.interface_addresses("lo") == {"127.0.0.1"} or not Path("/sys/class/net/lo").exists()
     assert c.interface_addresses("no-such-if") is None

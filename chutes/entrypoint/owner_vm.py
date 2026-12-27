@@ -3636,7 +3636,8 @@ def _config_private_key(path: Path) -> Optional[str]:
 
 def forget(state: dict) -> list:
     """Remove every file this computer holds for the VM: its WireGuard config (only
-    when it is this VM's: one owner VM connects per computer through the interface), its
+    when it is this VM's: one owner VM connects per computer through the interface; while that is up,
+    the file stays as the proof whose it is, and ``--down`` removes it, :func:`forget_tunnel_file`), its
     user-space tunnel file and known_hosts, the owner state (overwritten,
     fsynced, unlinked), its lock files and leftover temp files, and its trust file. Image records
     stay (an image may serve other VMs; ``chutes vm image delete`` removes one). Returns the
@@ -3645,7 +3646,7 @@ def forget(state: dict) -> list:
 
     removed = []
     config = wireguard_config_path()
-    if os.path.lexists(config) and _config_private_key(config) == state["keys"]["wireguard_private_key"]:
+    if os.path.lexists(config) and _config_private_key(config) == state["keys"]["wireguard_private_key"] and not interface_up(state):
         st.shred(config)
         removed.append(config)
     vm_id = state["vm_id"]
@@ -3675,6 +3676,22 @@ def forget(state: dict) -> list:
         os.unlink(trust)
         removed.append(trust)
     return removed
+
+
+def forget_tunnel_file() -> None:
+    """Once the tunnel interface has ended: remove its file when it belongs to no VM of this computer any more. One whose state
+    can't be read may be it, and then the file stays."""
+    config = wireguard_config_path()
+    key = _config_private_key(config)
+    if key is None:
+        return
+    for path in st.state_dir().glob("*.json"):
+        try:
+            if st.load(path.stem)["keys"]["wireguard_private_key"] == key:
+                return
+        except st.StateError:
+            return
+    st.shred(config)
 
 
 def backup_reminder(state: dict) -> str:

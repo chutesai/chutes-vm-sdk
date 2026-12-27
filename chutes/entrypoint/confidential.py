@@ -2317,7 +2317,8 @@ def wgquick_look(conf_path, use_sudo: bool) -> bool:
     if code == 30:
         raise TunnelNameTaken(
             f"an interface named {name} is up already, and its key is not of a tunnel that this program knows, so it stays as it is"
-            + (f". Only if it is an old tunnel of this program: sudo ip link delete {name}" if INTERFACES.is_dir() else "")
+            + ". Only if it is an old tunnel of this program: "
+            + (f"sudo ip link delete {name}" if INTERFACES.is_dir() else "it ends when this computer restarts")
         )
     if 10 <= code < 10 + len(files):
         raise TunnelNameTaken(f"{files[code - 10]} is there already and was not made by this program, so it stays as it is")
@@ -2867,6 +2868,11 @@ def instance_connect(
         except RuntimeError as exc:
             err_console.print(f"[red]{escape(str(exc))}[/red]")
             raise _refused()
+        if rc in (None, 0):
+            from chutes.entrypoint import owner_vm
+
+            if iface == owner_vm.WG_IFACE:
+                owner_vm.forget_tunnel_file()
         if rc is None:
             typer.echo(f"No tunnel {iface} was up.")
         cli_contract.result("tunnel", None, interface=iface, down=rc in (None, 0), was_up=rc is not None)

@@ -12,6 +12,7 @@ from chutes.entrypoint import owner_vm as ovm
 from chutes.entrypoint import owner_vm_firmware as fw
 from chutes.entrypoint import owner_vm_state as st
 from owner_vm_support import (
+    at_once,
     read_grant,
     store_record,
     GCP_FIRMWARE,
@@ -188,7 +189,7 @@ def test_the_first_unlock_says_how_long_it_takes_and_that_it_goes_on(tdx):
 
     def client():
         tdx.stage0.polls_needed = tdx.stage0.progress_polls + 60
-        return tdx.client(sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: {"first_unlock": {"base_seconds": 0, "seconds_per_gb": 6, "measured_gb": 1000}, "free_until": None})
+        return tdx.client(sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: {"first_unlock": {"base_seconds": 0, "seconds_per_gb": 6, "measured_gb": 1000}, "free_until": None}, beside=at_once)
 
     assert client().run().kind == "unlocked"
     size = tdx.state()["volume"]["size_gb"]

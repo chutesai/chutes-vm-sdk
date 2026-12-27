@@ -17,12 +17,13 @@ from datetime import datetime, timezone
 from typing import Optional
 
 LEAST_MINUTES = 2
+MOST = 1_000_000  # above it, a number of the site's is no answer
 MONTHS = ("Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec")
 CHARGED = "You are charged for this time too."
 
 
 def _number(value) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value) and value >= 0
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= MOST
 
 
 def _minutes(seconds: float) -> int:

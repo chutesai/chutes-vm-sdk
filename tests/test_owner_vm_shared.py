@@ -449,7 +449,7 @@ def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeyp
     rule = tmp_path / "wg-quick"
     rule.write_text("")
     monkeypatch.setattr("chutes.entrypoint.confidential.WG_QUICK_RULE", rule)
-    assert "sudo wg-quick down chutesovm0 (" in str(refused(lambda: ovm.refuse_beside_interface(vm)))
+    assert "sudo wg-quick down chutesovm0; sudo rm -f /etc/wireguard/chutesovm0.conf (" in str(refused(lambda: ovm.refuse_beside_interface(vm)))
     assert refused(lambda: ovm.take_over(vm)).code == "vm_connection_open"
     assert "exit" not in client.events and at.socket.exists()  # refused before anything is ended
     ovm.take_over(vm, interface=True)  # --wg-quick makes the interface anew

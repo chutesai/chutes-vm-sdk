@@ -1,5 +1,6 @@
 """``--wg-quick`` where AppArmor lets wg-quick read /etc/wireguard only, and the login name on a GPU machine."""
 
+import subprocess
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -12,31 +13,32 @@ from chutes.entrypoint import vms_containers
 
 @pytest.fixture
 def root(monkeypatch, tmp_path):
-    """The commands run as root, on a folder of the test instead of /etc/wireguard."""
-    ran, folder = [], tmp_path / "etc"
+    """What runs as root runs as this user, on folders of the test. wg-quick is made up: it makes and removes the interface."""
+    ran, fails, links = [], set(), tmp_path / "net"
+    links.mkdir()
+    real = subprocess.run
 
     def run(argv, **options):
         ran.append(argv)
         words = argv[1:] if argv[0] == "sudo" else argv
-        code = 0
-        if words[0] == "test":
-            code = 0 if Path(words[2]).exists() else 1
-        elif words[0] == "grep":
-            code = 0 if words[2] in Path(words[3]).read_text().splitlines() else 1
-        elif words[0] == "install":
-            folder.mkdir(exist_ok=True)
-            Path(words[5]).write_text(Path(words[4]).read_text())
-        elif words[0] == "rm":
-            Path(words[2]).unlink(missing_ok=True)
-        return SimpleNamespace(returncode=code)
+        if "wg-quick" not in words:
+            return real(words, stderr=subprocess.DEVNULL, check=False)
+        action, interface = words[-2], links / Path(words[-1]).stem
+        if action in fails or (action == "up") == interface.exists():
+            return SimpleNamespace(returncode=1)
+        interface.touch() if action == "up" else interface.unlink()
+        return SimpleNamespace(returncode=0)
 
-    monkeypatch.setattr(c.subprocess, "run", run)
-    monkeypatch.setattr(c, "WG_QUICK_FOLDER", folder)
-    monkeypatch.setattr(c, "WG_QUICK_RULE", tmp_path / "apparmor-wg-quick")
     config = tmp_path / "a home" / "chutesovm0.conf"
     config.parent.mkdir()
     config.write_text("[Interface]\nPrivateKey = secret\n")
-    return SimpleNamespace(ran=ran, folder=folder, config=config, rule=tmp_path / "apparmor-wg-quick")
+    given = SimpleNamespace(ran=ran, fails=fails, link=links / "chutesovm0", copy=tmp_path / "etc" / "chutesovm0.conf", config=config,
+                            rule=tmp_path / "apparmor-wg-quick")
+    monkeypatch.setattr(c, "subprocess", SimpleNamespace(run=run))
+    monkeypatch.setattr(c, "INTERFACES", links)
+    monkeypatch.setattr(c, "WG_QUICK_FOLDER", given.copy.parent)
+    monkeypatch.setattr(c, "WG_QUICK_RULE", given.rule)
+    return given
 
 
 BACKEND = ["env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick"]
@@ -45,38 +47,66 @@ BACKEND = ["env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick"]
 @pytest.mark.parametrize("sudo", [True, False])
 def test_elsewhere_the_file_itself_is_used(root, sudo):
     assert c._wgquick(root.config, "up", sudo) == 0
-    assert root.ran == [(["sudo", "-E"] if sudo else []) + [*BACKEND, "up", str(root.config)]] and not root.folder.exists()
-    assert c.wgquick_name(root.config) == str(root.config)
+    assert root.ran == [(["sudo", "-E"] if sudo else []) + [*BACKEND, "up", str(root.config)]] and not root.copy.parent.exists()
+    assert c.wgquick_name(root.config) == str(root.config) and c.wgquick_down(root.config) == f"sudo wg-quick down '{root.config}'"
 
 
 @pytest.mark.parametrize("sudo", [["sudo"], []])
 def test_with_the_rule_a_copy_lies_where_it_may_read(root, sudo):
     root.rule.write_text("")
-    copy = root.folder / "chutesovm0.conf"
     assert c._wgquick(root.config, "up", bool(sudo)) == 0
-    assert copy.read_text() == f"{c.WG_QUICK_MARK}\n[Interface]\nPrivateKey = secret\n"
-    assert root.ran[-1] == [*sudo, *BACKEND, "up", "chutesovm0"] and all(argv[:1] == ["sudo"] for argv in root.ran) is bool(sudo)
-    assert ["install", "-D", "-m", "600"] == root.ran[-2][len(sudo):][:4] and "-E" not in root.ran[-1]
-    root.config.write_text("[Interface]\nPrivateKey = newer\n")
-    assert c._wgquick(root.config, "up", bool(sudo)) == 0 and "newer" in copy.read_text()  # its own file, written anew
+    assert root.copy.read_text() == f"{c.WG_QUICK_MARK}\n[Interface]\nPrivateKey = secret\n" and root.copy.stat().st_mode & 0o777 == 0o600
+    assert root.ran[-1] == [*sudo, *BACKEND, "up", "chutesovm0"] and all((argv[0] == "sudo") is bool(sudo) for argv in root.ran)
     assert c._wgquick(root.config, "down", bool(sudo)) == 0
-    assert [*sudo, *BACKEND, "down", "chutesovm0"] in root.ran and not copy.exists()
+    assert [*sudo, *BACKEND, "down", "chutesovm0"] in root.ran and not root.copy.exists()
     count = len(root.ran)
-    assert c._wgquick(root.config, "down", bool(sudo)) == 1 and len(root.ran) == count + 2  # nothing of it is up
+    assert c._wgquick(root.config, "down", bool(sudo)) != 0 and len(root.ran) == count + 1  # nothing of it is up
     assert c.wgquick_name(root.config) == "chutesovm0"
+    assert c.wgquick_down(root.config) == f"sudo wg-quick down chutesovm0; sudo rm -f {root.copy}"
+
+
+def test_its_own_file_is_written_anew(root):
+    root.rule.write_text("")
+    c._wgquick(root.config, "up", True)
+    root.link.unlink()  # ended by hand, with the copy left there
+    root.config.write_text("[Interface]\nPrivateKey = newer\n")
+    assert c._wgquick(root.config, "up", True) == 0 and "newer" in root.copy.read_text()
+
+
+def test_the_copy_lives_as_long_as_the_interface(root):
+    """It has the tunnel's private key. But `down` reads it, so it stays while the interface does."""
+    root.rule.write_text("")
+    root.fails.add("up")
+    assert c._wgquick(root.config, "up", True) == 1 and not root.copy.exists()
+    root.fails.clear()
+    assert c._wgquick(root.config, "up", True) == 0
+    root.fails.add("down")
+    assert c._wgquick(root.config, "down", True) == 1 and root.copy.exists()
+    root.fails.clear()
+    assert c._wgquick(root.config, "down", True) == 0 and not root.copy.exists()
 
 
 @pytest.mark.parametrize("action", ["up", "down"])
-def test_somebody_else_s_file_is_never_touched(root, action, capsys):
+@pytest.mark.parametrize("kind", ["file", "link", "dangling link"])
+def test_somebody_else_s_file_is_never_touched(root, action, kind, tmp_path, capsys):
     """`vms connect --iface wg0` beside the user's own /etc/wireguard/wg0.conf."""
     root.rule.write_text("")
-    root.folder.mkdir()
-    own = root.folder / "chutesovm0.conf"
-    own.write_text("[Interface]\nPrivateKey = the user's own VPN\n")
-    assert c._wgquick(root.config, action, True) == 1
-    assert own.read_text() == "[Interface]\nPrivateKey = the user's own VPN\n"
-    assert not any("wg-quick" in argv or "install" in argv or "rm" in argv for argv in root.ran)
-    assert "is not this program's file" in capsys.readouterr().err
+    root.copy.parent.mkdir()
+    own, words = tmp_path / "own.conf", "[Interface]\nPrivateKey = the user's own VPN\n"
+    if kind != "dangling link":
+        own.write_text(words)
+    root.copy.symlink_to(own) if kind != "file" else own.rename(root.copy)
+    assert c._wgquick(root.config, action, True) == 9
+    assert root.copy.is_symlink() is (kind != "file") and (kind == "dangling link" or root.copy.read_text() == words)
+    assert own.exists() is (kind == "link") and not any("wg-quick" in argv or "rm" in argv for argv in root.ran)
+    assert "is not this program's file" in " ".join(capsys.readouterr().err.split())
+
+
+@pytest.mark.parametrize("action", ["up", "down"])
+def test_without_root_nothing_is_tried(root, action, monkeypatch):
+    root.rule.write_text("")
+    monkeypatch.setattr(c, "subprocess", SimpleNamespace(run=lambda argv, **options: root.ran.append(argv) or SimpleNamespace(returncode=1)))
+    assert c._wgquick(root.config, action, True) == 1 and len(root.ran) == 1  # a wrong password: asked once, not three times
 
 
 GPU = {"compute_type": "gpu"}

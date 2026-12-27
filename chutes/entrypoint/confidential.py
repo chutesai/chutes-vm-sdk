@@ -2218,6 +2218,13 @@ def _wg_conf_dir() -> Path:
 WG_QUICK_RULE = Path("/etc/apparmor.d/wg-quick")
 WG_QUICK_FOLDER = Path("/etc/wireguard")
 WG_QUICK_MARK = "# made by the vms program"
+INTERFACES = Path("/sys/class/net")
+# As root in one command, so that a password mistyped in between can't pass for "no such file": exit 9 for a file (or link)
+# FILE without the line MARK, 8 for none when there is nothing to put there; else SOURCE, when it is given, becomes FILE.
+WG_QUICK_COPY = """
+if [ -e "$1" ] || [ -L "$1" ]; then grep -qxF -- "$2" "$1" || exit 9; elif [ -z "$3" ]; then exit 8; fi
+[ -z "$3" ] || install -D -m 600 -- "$3" "$1"
+"""
 
 
 def wgquick_name(conf_path) -> str:
@@ -2225,32 +2232,39 @@ def wgquick_name(conf_path) -> str:
     return Path(conf_path).stem if os.path.exists(WG_QUICK_RULE) else str(conf_path)
 
 
+def wgquick_down(conf_path) -> str:
+    """The line that ends the interface of a tunnel file by hand, with the copy of the file where there is one."""
+    name = wgquick_name(conf_path)
+    copy = "" if name == str(conf_path) else f"; sudo rm -f {WG_QUICK_FOLDER / f'{name}.conf'}"
+    return f"sudo wg-quick down {shlex.quote(name)}{copy}"
+
+
 def _wgquick(conf_path: "Path", action: str, use_sudo: bool) -> int:
     """Run wg-quick up/down with the userspace backend (wireguard-go) where the kernel has no WireGuard. Where wg-quick
-    may read its own folder only, a copy of the tunnel file lies there while the tunnel is up; a file of the same name
-    that this program did not make is never touched."""
-    def root(*argv, **options) -> int:
-        return subprocess.run([*(["sudo"] if use_sudo else []), *argv], **options).returncode  # nosec B603 - fixed argv, no shell
+    may read its own folder only, a copy of the tunnel file lies there for as long as the interface does; a file of the
+    same name that this program did not make is never touched."""
+    def root(*argv) -> int:
+        return subprocess.run([*(["sudo"] if use_sudo else []), *argv]).returncode  # nosec B603 - fixed argv, a fixed script
 
     name, backend = wgquick_name(conf_path), ("env", "WG_QUICK_USERSPACE_IMPLEMENTATION=wireguard-go", "wg-quick")
     if name == str(conf_path):
         full = (["sudo", "-E"] if use_sudo else []) + [*backend, action, name]
         return subprocess.run(full).returncode  # nosec B603 - fixed argv, no shell
     copy = str(WG_QUICK_FOLDER / f"{name}.conf")
-    if root("test", "-e", copy) == 0 and root("grep", "-qxF", WG_QUICK_MARK, copy) != 0:
-        err_console.print(f"[red]{copy} is not this program's file: it stays as it is. Take another name with --iface.[/red]")
-        return 1
-    if action == "up":
-        with tempfile.TemporaryDirectory(prefix="chutes_wg_") as folder:  # mode 0700
-            marked = Path(folder, f"{name}.conf")
+    with tempfile.TemporaryDirectory(prefix="chutes_wg_") as folder:  # mode 0700
+        marked = Path(folder, f"{name}.conf")
+        if action == "up":
             marked.touch(mode=0o600)
             marked.write_text(f"{WG_QUICK_MARK}\n{Path(conf_path).read_text()}")
-            code = root("install", "-D", "-m", "600", str(marked), copy)
-        return code or root(*backend, "up", name)
-    if root("test", "-e", copy) != 0:
-        return 1  # nothing of ours is up
-    code = root(*backend, "down", name)
-    root("rm", "-f", copy)
+        code = root("sh", "-c", WG_QUICK_COPY, "sh", copy, WG_QUICK_MARK, str(marked) if action == "up" else "")
+    if code == 9:
+        err_console.print(f"[red]{copy} is not this program's file: it stays as it is. Take another name with --iface.[/red]")
+    if code != 0:
+        return code
+    code = root(*backend, action, name)
+    # The copy has the tunnel's key, and "down" needs it for as long as the interface is there.
+    if (action == "down" and code == 0) or (code != 0 and not os.path.exists(INTERFACES / name)):
+        root("rm", "-f", copy)
     return code
 
 

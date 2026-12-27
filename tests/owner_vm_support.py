@@ -21,6 +21,7 @@ import subprocess
 import threading
 import time
 import uuid
+from concurrent.futures import Future
 from pathlib import Path
 
 from cryptography import x509
@@ -772,6 +773,13 @@ class FakePlatform:
 
         self.calls.append(("read-grant", {"vm_id": state["vm_id"], "image_id": image_id}))
         return img.validate_grant(dict(self.world.image_record), state["vm_id"], image_id)
+
+
+def at_once(question):
+    """The program's question beside its wait, answered before it goes on (``OwnerVmClient(beside=...)``)."""
+    answer = Future()
+    answer.set_result(question())
+    return answer
 
 
 class World:

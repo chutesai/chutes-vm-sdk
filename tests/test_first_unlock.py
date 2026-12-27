@@ -1,9 +1,15 @@
 """The first unlock of a new disk: how long it takes and whether it is charged, in the site's numbers and words, and a line
 a minute while it runs."""
 
+import threading
+import time
+from concurrent.futures import Future
+
 import pytest
 
+from chutes import vms_api
 from chutes.entrypoint import first_unlock, owner_vm as ovm, vms_vms
+from owner_vm_support import at_once
 
 CLOUD = {"base_seconds": 64, "seconds_per_gb": 5.5, "measured_gb": 100}
 RENTED = {"base_seconds": 0, "seconds_per_gb": 1, "measured_gb": 600}
@@ -28,7 +34,8 @@ def test_the_site_s_words(numbers, disk, words):
 @pytest.mark.parametrize("numbers", [
     None, {}, [], "7", {**CLOUD, "base_seconds": None}, {**CLOUD, "seconds_per_gb": "5.5"}, {**CLOUD, "measured_gb": True},
     {**CLOUD, "measured_gb": 0}, {**CLOUD, "base_seconds": -1}, {**CLOUD, "seconds_per_gb": float("nan")},
-    {"base_seconds": 0, "seconds_per_gb": 0, "measured_gb": 100},
+    {"base_seconds": 0, "seconds_per_gb": 0, "measured_gb": 100}, {**CLOUD, "base_seconds": 1e308}, {**CLOUD, "seconds_per_gb": 10**400},
+    {**CLOUD, "measured_gb": float("inf")},
 ])
 def test_no_number_without_a_usable_one(numbers):
     said = first_unlock.sentence({"first_unlock": numbers}, 64, image=True)
@@ -46,7 +53,8 @@ UNTIL = "This is free until the disk is ready, at the latest until Dec 27, 15:20
     ({"free_preparation": {"minutes": 120, "starts": 3, "hours": 8}}, " Until the disk is ready you pay nothing, for up to 2 hours, and up to 8 hours in 24 hours for all VMs of your account. After 3 starts in 24 hours whose disk was never ready, the wait is charged."),
     ({"free_preparation": None}, " You are charged from when the VM waits for your unlock, so for this time too."),
     # An older site, or an answer that can't be read: nothing is said about money.
-    ({}, ""), (None, ""), ({"free_preparation": {"minutes": 60}}, ""), ({"free_preparation": {**FREE, "starts": 0}}, ""), ({"free_preparation": {**FREE, "hours": None}}, ""), ({"free_preparation": "yes"}, ""),
+    ({}, ""), (None, ""), ({"free_preparation": {"minutes": 60}}, ""), ({"free_preparation": {**FREE, "starts": 0}}, ""), ({"free_preparation": {**FREE, "hours": None}}, ""),
+    ({"free_preparation": {**FREE, "minutes": 10**400}}, ""), ({"free_preparation": {**FREE, "starts": 1e308}}, ""), ({"free_preparation": "yes"}, ""),
 ])
 def test_before_the_order_the_site_says_whether_it_is_charged(block, said):
     assert first_unlock.before_order({"first_unlock": CLOUD}, block, 20) == "Its first unlock prepares the whole new disk: about 3 minutes for 20 GiB." + said
@@ -116,7 +124,7 @@ def state(mode="first_claim", keys_sent=True, source="seed", size=64):
 
 def test_only_a_first_unlock_is_told_once():
     asked, lines = [], []
-    client = ovm.OwnerVmClient("vm", echo=lines.append, first_unlock=lambda: asked.append(1) or {"first_unlock": CLOUD})
+    client = ovm.OwnerVmClient("vm", echo=lines.append, first_unlock=lambda: asked.append(1) or {"first_unlock": CLOUD}, beside=at_once)
     for given in (state("unlock"), state("recover"), state(keys_sent=False), {"pending_claim": None}):
         client._say_first_unlock(given)
     assert lines == asked == []
@@ -124,6 +132,54 @@ def test_only_a_first_unlock_is_told_once():
     client._say_first_unlock(state())
     assert asked == [1] and lines == ["This first unlock prepares the whole new disk: about 7 minutes for 64 GiB. "
                                       "Writing your image comes on top. Leave this command running."]
+
+
+def beside_the_wait(seconds, answers, beside=at_once):
+    """Every line about the charge, with the second it comes in, of a first unlock of ``seconds``."""
+    clock, lines, given = [0.0], [], iter(answers)
+
+    def sleep(more):
+        clock[0] += more
+
+    client = ovm.OwnerVmClient("vm", echo=lambda text: lines.append((clock[0], text)), sleep=sleep, monotonic=lambda: clock[0],
+                               first_unlock=lambda: next(given, None), beside=beside)
+    client._say_first_unlock(state())
+    client._wait(Guest(clock, seconds, lambda now: {"phase": "formatting"}), None)
+    assert clock[0] == seconds
+    return [(at, text) for at, text in lines if not text.startswith("stage 0: ")]
+
+
+@pytest.mark.parametrize("answers", [[None, {"free_until": None}], [{}, {"free_until": None}]])
+def test_from_now_on_is_only_said_after_a_free_time(answers):
+    """The first answer got lost, or didn't name it: the time was charged before, too."""
+    assert [text for _, text in beside_the_wait(130, answers)][1:] == [first_unlock.CHARGED]
+
+
+def test_a_site_that_never_answers_holds_nothing_up(monkeypatch):
+    monkeypatch.setattr(ovm, "FIRST_ANSWER_SECONDS", 0.01)
+    asked = []
+    said = beside_the_wait(610, [], beside=lambda question: asked.append(1) or Future())
+    assert asked == [1]  # one question at a time
+    assert said == [(0.0, "This first unlock prepares the whole new disk. It takes minutes, and it grows with the size. Leave this command running.")]
+
+
+def test_an_answer_that_comes_late_is_heard_during_the_wait(monkeypatch):
+    monkeypatch.setattr(ovm, "FIRST_ANSWER_SECONDS", 0.01)
+    late = Future()
+    monkeypatch.setattr(late, "done", lambda polls=iter([False] * 7): next(polls, True))
+    late.set_result({"free_until": "2026-12-27T15:20:00Z"})
+    monkeypatch.setattr(late, "result", lambda timeout=None: (_ for _ in ()).throw(ovm.NoAnswerYet()) if timeout else {"free_until": "2026-12-27T15:20:00Z"})
+    assert beside_the_wait(50, [], beside=lambda question: late)[1:] == [(35.0, UNTIL)]
+
+
+def test_the_question_runs_in_a_thread_of_its_own():
+    release = threading.Event()
+    began = time.monotonic()
+    waiting_answer, broken = ovm._beside(release.wait), ovm._beside(lambda: 1 // 0)
+    assert time.monotonic() - began < 1 and broken.result(timeout=5) is None and not waiting_answer.done()
+    assert all(thread.daemon for thread in threading.enumerate() if "ask" in thread.name)  # nor the program's end
+    release.set()
+    assert waiting_answer.result(timeout=5) is True
 
 
 def test_a_charge_that_changes_while_it_waits_is_said_then():
@@ -136,7 +192,7 @@ def test_a_charge_that_changes_while_it_waits_is_said_then():
     def sleep(more):
         clock[0] += more
 
-    client = ovm.OwnerVmClient("vm", echo=lines.append, sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: next(answers))
+    client = ovm.OwnerVmClient("vm", echo=lines.append, sleep=sleep, monotonic=lambda: clock[0], first_unlock=lambda: next(answers), beside=at_once)
     client._say_first_unlock(state())
     client._wait(Guest(clock, 310, lambda now: {"phase": "formatting"}), None)
     assert [line for line in lines if not line.startswith("stage 0: ")] == [
@@ -144,6 +200,7 @@ def test_a_charge_that_changes_while_it_waits_is_said_then():
         UNTIL.replace("15:20", "14:50"),
         "You are charged from now on.",
     ]
+    # Asked with the line of the fourth minute, heard at the next look.
     assert lines.index("You are charged from now on.") == lines.index("stage 0: formatting, 4 minutes so far") + 1
 
 
@@ -164,17 +221,44 @@ def test_a_later_unlock_never_asks_about_the_charge():
 ])
 def test_the_vm_s_own_record_is_asked(monkeypatch, answer, found):
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
-    monkeypatch.setattr(vms_vms.vms_api, "request", lambda profile, method, path: (profile, method, path) == ("vms", "GET", "/vms/vm") and answer)
+    monkeypatch.setattr(vms_vms.vms_api, "request", lambda *args, **given: args == ("vms", "GET", "/vms/vm") and given == {"once": 5} and answer)
     assert vms_vms.shown_by_site("vms", "vm") == found
 
 
 def test_a_site_that_does_not_answer_only_costs_the_number(monkeypatch):
-    def lost(*args):
+    def lost(*args, **given):
         raise vms_vms.requests.ConnectionError("gone")
 
     monkeypatch.setattr(vms_vms.vms_api, "request", lost)
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: object())
     assert vms_vms.shown_by_site("vms", "vm") is None
     monkeypatch.setattr(vms_vms.vms_api, "credential", lambda profile: None)  # signed in on the website only
-    monkeypatch.setattr(vms_vms.vms_api, "request", lambda *args: pytest.fail("asked without a key"))
+    monkeypatch.setattr(vms_vms.vms_api, "request", lambda *args, **given: pytest.fail("asked without a key"))
     assert vms_vms.shown_by_site("vms", "vm") is None
+
+
+@pytest.mark.parametrize("once", [None, 5])
+def test_a_question_asked_once_has_a_short_limit_and_no_second_try(monkeypatch, once):
+    asked, slept = [], []
+
+    class Limited:
+        status_code, headers, encoding = 429, {"Retry-After": "60"}, "utf-8"
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def close(self):
+            pass
+
+        def iter_content(self, *args, **given):
+            yield b"{}"
+
+    monkeypatch.setattr(vms_api.requests.Session, "request", lambda self, method, url, **given: asked.append(given["timeout"]) or Limited())
+    monkeypatch.setattr(vms_api.rate_limit, "_sleep", slept.append)
+    monkeypatch.delenv(vms_api.rate_limit.WAIT_ENV, raising=False)
+    with pytest.raises(vms_api.ApiError):
+        vms_api.request("vms", "GET", "/vms/vm", credential=vms_api.Credential(key="x" * 8, source="saved", profile="vms"), once=once)
+    assert (asked, slept) == (([(5, 5)], []) if once else ([(5, 120)] * 5, [60] * 4))

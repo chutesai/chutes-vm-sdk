@@ -31,6 +31,7 @@ from chutes.entrypoint.website_auth import PROFILE_HELP, _inert, required_profil
 ERRORS = vms_account.ERRORS
 POLL_SECONDS = 10
 READ_TRIES = 4
+ASIDE_SECONDS = 5
 DEFAULT_TIMEOUT = 1800
 CREATE_TIMEOUT_HELP = (
     "How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs longer for a "
@@ -97,10 +98,10 @@ def read_vm(profile: str, vm_id: str) -> dict:
 
 def shown_by_site(profile: Optional[str], vm_id: str) -> Optional[dict]:
     """The VM as the site shows it, for what is said about its first unlock (:mod:`first_unlock`); None when this computer
-    has no vms API key or the site doesn't answer: it only goes into a sentence."""
+    has no vms API key or the site doesn't answer soon: it only goes into a sentence, so it is asked a single time."""
     with contextlib.suppress(*ERRORS):
         if vms_api.credential(profile) is not None:
-            raw = vms_api.request(profile, "GET", f"/vms/{vm_id}")
+            raw = vms_api.request(profile, "GET", f"/vms/{vm_id}", once=ASIDE_SECONDS)
             raw = raw.get("vm") if isinstance(raw, dict) and isinstance(raw.get("vm"), dict) else raw
             return raw if isinstance(raw, dict) else None
     return None

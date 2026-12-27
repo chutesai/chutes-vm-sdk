@@ -30,7 +30,9 @@ import struct
 import subprocess  # nosec B404 - the user's own ssh client with fixed argv
 import sys
 import tempfile
+import threading
 import time
+from concurrent.futures import Future, TimeoutError as NoAnswerYet
 from dataclasses import dataclass, field
 from typing import Callable, Optional
 from uuid import UUID
@@ -69,6 +71,7 @@ MAX_STEPS = 24
 WAIT_INTERVAL_SECONDS = 5
 WAIT_LIMIT_SECONDS = 4 * 3600
 STILL_SECONDS = 60  # while the boot stage works, a sign of life this often
+FIRST_ANSWER_SECONDS = 3  # for the site's words before the first wait; a later answer is heard during it
 WATCH_INTERVAL_SECONDS = 15
 WG_IFACE = "chutesovm0"
 OVERLAY_SERVER_IP = "10.66.0.1"
@@ -1938,6 +1941,21 @@ class GuidedBackups:
         return outcome
 
 
+def _beside(question: Callable) -> Future:
+    """Ask ``question`` in a thread of its own, which holds up neither the caller nor the program's end. Its answer, None when
+    it fails."""
+    answer = Future()
+
+    def ask():
+        try:
+            answer.set_result(question())
+        except Exception:  # noqa: BLE001 - it only goes into a sentence
+            answer.set_result(None)
+
+    threading.Thread(target=ask, daemon=True).start()
+    return answer
+
+
 class OwnerVmClient:
     def __init__(
         self,
@@ -1961,11 +1979,13 @@ class OwnerVmClient:
         confirm: Optional[Callable] = None,
         backups: Optional[GuidedBackups] = None,
         first_unlock: Optional[Callable] = None,
+        beside: Callable = _beside,
     ):
         self.vm_id = vm_id
-        # ``() ->`` the VM as the site shows it (``first_unlock``), or None. Asked only while a first unlock runs.
-        self.first_unlock = first_unlock or (lambda: None)
-        self._told_first, self._charge = False, None
+        # ``() ->`` the VM as the site shows it (``first_unlock``), or None. Asked only while a first unlock runs, and
+        # beside it: the boot stage's answer never waits for the site's.
+        self.first_unlock, self._beside = first_unlock or (lambda: None), beside
+        self._told_first, self._charge, self._asked = False, None, None
         # Data volumes: the owner's flags, and ``confirm(prompt) -> bool`` for an
         # interactive binding confirmation (None: refuse, e.g. ``--watch`` or no terminal).
         self.volumes = volumes or vol.Options()
@@ -2799,18 +2819,24 @@ class OwnerVmClient:
         pending = state["pending_claim"]
         if self._told_first or pending is None or pending["mode"] != "first_claim" or not pending["keys_sent"]:
             return
-        self._told_first, record = True, self.first_unlock()
+        self._told_first, record, self._asked = True, None, self._beside(self.first_unlock)
+        with contextlib.suppress(NoAnswerYet):
+            record, self._asked = self._asked.result(timeout=FIRST_ANSWER_SECONDS), None
         self._charge = first_unlock.charge(record)
         self.echo(first_unlock.sentence(record, state["volume"]["size_gb"], image=state["source"]["type"] == "image"))
 
-    def _say_charge_again(self):
-        """The site may end the free time earlier than it said, for the account's other VMs: said when it changed."""
+    def _hear_charge(self):
+        """The site's answer to the last question, once it is there: said when it differs from what was said. The free time
+        may end earlier than the site first said, for the account's other VMs."""
         from chutes.entrypoint import first_unlock
 
-        said = first_unlock.charge(self.first_unlock()) if self._told_first else None
+        if self._asked is None or not self._asked.done():
+            return
+        said, self._asked = first_unlock.charge(self._asked.result()), None
         if said is not None and said != self._charge:
+            ended = said == first_unlock.CHARGED and self._charge is not None
             self._charge = said
-            self.echo("You are charged from now on." if said == first_unlock.CHARGED else said)
+            self.echo("You are charged from now on." if ended else said)
 
     def _wait(self, guest, context, *, keys_unsent=False):
         """Poll while stage 0 works on the keys (stage ``claimed``), at most WAIT_LIMIT_SECONDS, with a
@@ -2824,6 +2850,7 @@ class OwnerVmClient:
             status = guest.status(context)
             if status["stage"] != "claimed":
                 return
+            self._hear_charge()
             progress = guest.progress(context)
             text = progress.get("phase") if isinstance(progress, dict) else None
             if keys_unsent and text == STAGE0_WAITING_FOR_KEYS:
@@ -2834,7 +2861,8 @@ class OwnerVmClient:
             if self.monotonic() >= still:
                 minutes = int((self.monotonic() - began) // 60)
                 self.echo(f"stage 0: {shown or 'still at work'}, {minutes} minute{'s' if minutes > 1 else ''} so far")
-                self._say_charge_again()
+                if self._told_first and self._asked is None:
+                    self._asked = self._beside(self.first_unlock)
                 still += STILL_SECONDS
             self.sleep(WAIT_INTERVAL_SECONDS)
         raise OwnerVmRefusal("stage0_timeout", "stage 0 did not finish within 4 hours")
@@ -3382,12 +3410,12 @@ def refuse_beside_interface(state) -> None:
     """``vm_connection_open`` while the VM's tunnel interface is up: it says something to the VM every 25 seconds, and
     would take the VM's answers away from a tunnel in user space each time."""
     if interface_up(state):
-        from chutes.entrypoint.confidential import wgquick_name
+        from chutes.entrypoint.confidential import wgquick_down
 
         holder = lock_holder(state["vm_id"], "connect")
         used = holder is not None and holder.what == "open" and not holder.computer
         raise OwnerVmRefusal("vm_connection_open", INTERFACE_UP.format(
-            vm_id=state["vm_id"], interface=WG_IFACE, path=shlex.quote(wgquick_name(wireguard_config_path())),
+            vm_id=state["vm_id"], interface=WG_IFACE, down=wgquick_down(wireguard_config_path()),
             again="then connect again with --take-over, because a session still runs over it" if used else "then connect again"))
 
 
@@ -3519,7 +3547,7 @@ CONNECTION_ELSEWHERE = (
 INTERFACE_UP = (
     "this computer's tunnel interface {interface} to this VM is up: vms vm connect --wg-quick made it, and it stays after its "
     "command. A second connection beside it would lose the VM's answers to it, so nothing was done. To end the interface: "
-    "sudo wg-quick down {path} ({again}). To connect over it: vms vm connect {vm_id} --wg-quick"
+    "{down} ({again}). To connect over it: vms vm connect {vm_id} --wg-quick"
 )
 
 

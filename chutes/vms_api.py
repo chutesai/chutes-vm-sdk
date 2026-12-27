@@ -478,15 +478,18 @@ def request(
     credential: Optional[Credential] = None,
     authenticated: bool = True,
     read: Optional[bool] = None,
+    once: Optional[float] = None,
 ):
     """One ``/api/v1`` request to ``profile``'s fixed origin; the answer's JSON, or
     :class:`ApiError`. A 429 is sent again as ``rate_limit`` allows (always for a read or a
     request with an Idempotency-Key, whose replay is safe), and a 409 ``idempotency_in_progress``
     after its ``Retry-After``, within the same waiting budget. A hotkey-signed request signs
     every attempt again; a refused receiver (``gamma_receiver``) is never replaced silently:
-    ``vms auth gamma`` reads the site's receiver again."""
+    ``vms auth gamma`` reads the site's receiver again. ``once``: sent a single time, whatever the
+    answer, with these many seconds to connect and to answer."""
     from chutes.entrypoint import website_auth
 
+    limits = (5, 120) if once is None else (once, once)
     origin = website_auth._profile(profile)["origin"]
     headers = {
         "Accept": "application/json",
@@ -510,19 +513,19 @@ def request(
     def send(session):
         if signed is None:
             return session.request(
-                method, url, json=body, params=params, headers=headers, timeout=(5, 120),
+                method, url, json=body, params=params, headers=headers, timeout=limits,
                 allow_redirects=False, stream=True,
             )
         return session.request(
             method, signed.url, data=signed.data, headers={**headers, **signed.headers()},
-            timeout=(5, 120), allow_redirects=False, stream=True,
+            timeout=limits, allow_redirects=False, stream=True,
         )
 
     budget, waited = rate_limit.max_wait(), 0.0
     for attempt in range(IN_PROGRESS_ATTEMPTS):
         with requests.Session() as session:
             session.trust_env = False
-            with rate_limit.send(
+            with send(session) if once is not None else rate_limit.send(
                 lambda: send(session),
                 read=read or idempotency is not None,
                 label=f"{method} {PREFIX}{path}",

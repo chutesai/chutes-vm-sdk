@@ -134,6 +134,7 @@ vms vm unlock VM_ID --watch
 - On Traditional Cloud, on host maintenance or failure your disk is kept. The cloud provider restarts the machine, which then waits for your unlock.
 - On bare metal, your disk stays on its host. If the host restarts or fails while your OS runs, the VM starts again on that host once the host is back, and waits for your unlock. If the host is away for 24 hours or more, the VM is stopped once the host is back: Start it again.
 - A locked VM is charged while it waits for your unlock, and while the first unlock prepares its disk, unless Deploy says otherwise.
+- Without GPUs and where Deploy says so, you pay nothing from when a VM waits for its first unlock until its new disk is ready, for up to an hour. For one account that adds up to five hours within 24 hours at most, all its VMs together. After five starts in 24 hours whose disk was never ready, the wait is charged.
 - If the boot stage refused an unlock on Traditional Cloud, Stop the VM, then Start it and unlock.
 
 If your system no longer boots or its network breaks, this gives you a root shell in the boot stage, outside your OS, with your disk unlocked. Reboot from it to return to a normal unlock.

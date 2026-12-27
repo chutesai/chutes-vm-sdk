@@ -23,12 +23,12 @@ Usage is charged to your Chutes balance every 5 minutes, at the prices in Billin
 
 - A container on Traditional Cloud: its machine, from when the machine is created until it is deleted. A deployment refused or stopped before it has a machine costs nothing.
 - A container on bare metal: its vCPUs, memory and scratch volume, from its start until it ends.
-- A VM: its machine, its external IP on Traditional Cloud and its disks while it runs or waits for your unlock, and only its disks while it is stopped.
+- A VM: its machine, its external IP on Traditional Cloud and its disks while it runs or waits for your unlock, and only its disks while it is stopped. Without GPUs and where Deploy says so, the first preparation of its new disk costs nothing.
 - A container volume or a VM data volume: its size, from creation until deletion, attached or not.
 - An endpoint’s traffic: the bytes of each request and answer, at $0.12 per GiB, besides the container it runs on.
 - An encrypted container image or an imported VM image: its stored size at $0.02 per GiB-month, from when it is ready until it is deleted.
 - Sandbox VM time: each sandbox’s VM, from when it starts until it ends, at its machine’s rate.
-- A Traditional Cloud machine waiting for a key or an approval is charged as a running one.
+- On Traditional Cloud, a container’s machine waiting for a key or an approval is charged as a running one.
 
 ## Limits
 

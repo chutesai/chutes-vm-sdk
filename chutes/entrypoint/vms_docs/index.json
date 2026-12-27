@@ -52,7 +52,7 @@
       "title": "VMs",
       "file": "vms.md",
       "source": "https://vms.chutes.ai/docs/vms.md",
-      "sha256": "9bf2ee5610fe8cb41ed6cef5912f19632aeaac26c14c305d5ea356aff9476499"
+      "sha256": "53a101e870677a0468d8c4fe11e2f5ced7cab9a25446d9a1384577eaa3a17a8a"
     },
     {
       "id": "volumes",
@@ -80,7 +80,7 @@
       "title": "Limits and billing",
       "file": "limits.md",
       "source": "https://vms.chutes.ai/docs/limits.md",
-      "sha256": "bedf27238372f9bf1349ed1a75401feebfbc47cc464e4402992f225169451485"
+      "sha256": "6b44c802841ab25b8908d70d6aa00238f444189ca4cf6b11195c8334ce12e3c6"
     },
     {
       "id": "sandboxes",

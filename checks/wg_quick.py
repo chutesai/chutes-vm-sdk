@@ -93,8 +93,10 @@ def main() -> int:
     attempt(lambda: c.interface_start(ours, first, True))
     root(f"rm -f {c.MAC_NAMES}/$(cat {c.MAC_NAMES}/{NAME}.name).sock" if MAC else f"ip link delete {NAME}")
     time.sleep(2)
+    left = not MAC or root(f"[ -s {c.MAC_NAMES}/{NAME}.name ] && echo there") == "there"
+    check("a crash: the interface is gone" + (", its name is left" if MAC else ""), left and not up())
     said = attempt(lambda: c.interface_start(ours, second, True))
-    check("a start after a crash", said[0] == "done" and up() == second_key, said)
+    check("a start after it", said[0] == "done" and up() == second_key, said)
 
     for before in ("no file of ours", "an old file of ours"):
         for address in ("192.168.77.2", "10.66.0.2"):

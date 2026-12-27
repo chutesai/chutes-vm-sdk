@@ -19,6 +19,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from chutes.entrypoint import confidential as c  # noqa: E402
+from chutes.entrypoint import owner_vm  # noqa: E402
 
 NAME = "wgcheck0"
 THEIRS = Path("/etc/wireguard") / f"{NAME}.conf"
@@ -45,6 +46,12 @@ def up() -> str:
     """The public key of the interface that is up under the name; empty when none is."""
     real = root(f"cat {c.MAC_NAMES}/{NAME}.name 2>/dev/null") if MAC else NAME
     return root(f"wg show {real} public-key 2>/dev/null") if real else ""
+
+
+def in_the_way(file: Path, text: str) -> bool:
+    """Whether a plain ``vms vm connect``, without root, takes the interface for the VM's own: then it refuses beside it."""
+    owner_vm.WG_IFACE, owner_vm.wireguard_config_path = NAME, lambda: file
+    return owner_vm.interface_up({"keys": {"wireguard_private_key": text.split("PrivateKey = ")[1].split()[0]}})
 
 
 def attempt(function) -> tuple:
@@ -81,6 +88,7 @@ def main() -> int:
     first, first_key = config("10.66.0.2")
     said = attempt(lambda: c.interface_start(ours, first, True))
     check("a start", said[0] == "done" and up() == first_key, said)
+    check("a plain connect sees it, and one to another VM doesn't mind", in_the_way(ours, first) and not in_the_way(ours, config("10.66.0.2")[0]))
     second, second_key = config("10.66.0.2")
     said = attempt(lambda: c.interface_start(ours, second, True))
     check("a start in place of our own", said[0] == "done" and up() == second_key, said)
@@ -112,6 +120,8 @@ def main() -> int:
                 said = attempt(function)
                 kept = root(f"cat {THEIRS}") == text.strip() and (ours.read_text() == first if ours.exists() else before == "no file of ours")
                 check(f"{where}: {name}", said[0] == "refused" and up() == key and kept, said)
+            if address != "10.66.0.2" or before == "no file of ours":  # with our address beside our file, only root can tell
+                check(f"{where}: a plain connect goes on beside it", not in_the_way(ours, first))
     subprocess.run(["sudo", "-n", "wg-quick", "down", str(THEIRS)], capture_output=True, check=True)
     said = attempt(lambda: c.interface_start(ours, second, True))
     check("the user's own VPN is down, its file is there", said[0] == "refused" and str(THEIRS) in said[1] and not up(), said)

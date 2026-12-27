@@ -416,57 +416,37 @@ def test_a_command_s_own_ssh_ends_with_it(vm):
             os.kill(child, signal.SIGKILL)
 
 
-@pytest.mark.parametrize("system", ["linux", "macos", "macos after a crash"])
-def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeypatch, system):
+def test_the_interface_of_wg_quick_counts_as_a_tunnel(vm, ssh, tmp_path, monkeypatch):
+    from chutes.entrypoint import confidential
+
     vm["keys"] = {"wireguard_private_key": "this VM's"}
-    places = tmp_path / "net", tmp_path / "chutesovm0.name"
-    places[0 if system == "linux" else 1].write_text("")
-    config = tmp_path / "a home" / "chutesovm0.conf"
+    config, seen = tmp_path / "a home" / "chutesovm0.conf", [{"10.66.0.2"}]
     config.parent.mkdir(mode=0o700)
     client = ssh()
     at, _ = connect(vm, client)
-    monkeypatch.setattr(ovm, "INTERFACE_PLACES", places)
+    monkeypatch.setattr(confidential, "interface_addresses", lambda name: seen[0])
     monkeypatch.setattr(ovm, "wireguard_config_path", lambda: config)
-    monkeypatch.setattr(ovm, "commands", lambda: [(7, "/opt/homebrew/bin/wireguard-go utun")] if system == "macos" else [(7, "grep wireguard-go")])
     ovm.refuse_beside_interface(vm)  # no file: not this VM's
-
-    def key(value):
-        config.unlink(missing_ok=True)
-        config.touch(mode=0o600)
-        config.write_text(f"[Interface]\nPrivateKey = {value}\n")
-
-    key("another VM's")
-    ovm.refuse_beside_interface(vm)
-    key(vm["keys"]["wireguard_private_key"])
-    if system == "macos after a crash":
-        return ovm.refuse_beside_interface(vm)
+    for text in ("x", "[Interface]\nPrivateKey = another VM's\nAddress = 10.66.0.2/32\n[Peer]\nPublicKey = p\n"):
+        config.write_text(text)
+        ovm.refuse_beside_interface(vm)
+    config.write_text("[Interface]\nPrivateKey = this VM's\nAddress = 10.66.0.2/32\n[Peer]\nPublicKey = p\n")
+    # The user's own VPN of this name, beside an old file of ours; one without an address; none; one that can't be seen.
+    for seen[0] in ({"192.168.7.2"}, set(), None):
+        ovm.refuse_beside_interface(vm)
+    seen[0] = {"10.66.0.2"}
     error = refused(lambda: ovm.refuse_beside_interface(vm))
-    assert error.code == "vm_connection_open" and f"sudo wg-quick down '{config}'" in str(error) and "nothing was done" in str(error)
-    assert "(then connect again). To connect" in str(error)
+    assert error.code == "vm_connection_open" and "nothing was done" in str(error)
+    # Its own command, which looks whose the interface is: never a line that would end somebody's VPN and delete its file.
+    assert "To end the interface: vms connect --iface chutesovm0 --down (then connect again). To connect" in str(error) and "sudo" not in str(error)
     with ovm.only_connection(vm["vm_id"]):  # a session of --wg-quick still runs over it
         error = refused(lambda: ovm.refuse_beside_interface(vm))
         assert "(then connect again with --take-over, because a session still runs over it)" in str(error)
-    rule = tmp_path / "wg-quick"
-    rule.write_text("")
-    monkeypatch.setattr("chutes.entrypoint.confidential.WG_QUICK_RULE", rule)
-    assert "sudo wg-quick down chutesovm0; sudo rm -f /etc/wireguard/chutesovm0.conf (" in str(refused(lambda: ovm.refuse_beside_interface(vm)))
     assert refused(lambda: ovm.take_over(vm)).code == "vm_connection_open"
     assert "exit" not in client.events and at.socket.exists()  # refused before anything is ended
     monkeypatch.setattr("chutes.entrypoint.confidential.wgquick_look", lambda *args: True)
     ovm.take_over(vm, interface=True)  # --wg-quick makes the interface anew
     assert client.events[-1] == "exit"
-
-
-def test_an_interface_that_cannot_be_looked_for_refuses_nobody(vm, tmp_path, monkeypatch):
-    closed = tmp_path / "wireguard"
-    closed.mkdir()
-    (closed / "chutesovm0.name").write_text("")
-    closed.chmod(0)
-    monkeypatch.setattr(ovm, "INTERFACE_PLACES", (tmp_path / "no such interface", closed / "chutesovm0.name"))
-    try:
-        ovm.refuse_beside_interface(vm)
-    finally:
-        closed.chmod(0o700)
 
 
 def test_a_connection_whose_log_is_gone_is_left_alone(vm, ssh, tmp_path, monkeypatch):

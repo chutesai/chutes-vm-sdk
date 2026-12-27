@@ -2275,11 +2275,27 @@ def wgquick_name(conf_path) -> str:
     return Path(conf_path).stem if os.path.exists(WG_QUICK_RULE) else str(conf_path)
 
 
-def wgquick_down(conf_path) -> str:
-    """The line that ends the interface of a tunnel file by hand, with the copy of the file where there is one."""
-    name = wgquick_name(conf_path)
-    copy = "" if name == str(conf_path) else f"; sudo rm -f {WG_QUICK_FOLDERS[0] / f'{name}.conf'}"
-    return f"sudo wg-quick down {shlex.quote(name)}{copy}"
+def interface_addresses(name: str) -> Optional[set]:
+    """The IPv4 addresses of the interface ``name``, as every user can see them; None when there is none. macOS calls a tunnel
+    utunN, and only root can read which: there it is the addresses of all interfaces."""
+    import fcntl
+    import socket
+    import struct
+
+    if INTERFACES.is_dir():
+        if not os.path.exists(INTERFACES / name):
+            return None
+        with contextlib.suppress(OSError), socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as asked:
+            answer = fcntl.ioctl(asked.fileno(), 0x8915, struct.pack("256s", name.encode()[:15]))  # SIOCGIFADDR
+            return {socket.inet_ntoa(answer[20:24])}
+        return set()
+    with contextlib.suppress(OSError, subprocess.SubprocessError):
+        made = (MAC_NAMES / f"{name}.name").stat().st_mtime
+        # wg-quick's own rule: a socket of the same moment, or a crash has left the name.
+        if any(abs(made - file.stat().st_mtime) < 2 for file in MAC_NAMES.glob("*.sock")):
+            said = subprocess.run(["/sbin/ifconfig", "-a"], capture_output=True, text=True, timeout=15, check=False).stdout  # nosec B603 - fixed argv
+            return set(re.findall(r"\binet (\d+\.\d+\.\d+\.\d+)", said))
+    return None
 
 
 def _as_root(use_sudo: bool, *argv) -> int:
@@ -2837,8 +2853,9 @@ def instance_connect(
 
     if down:
         removed = _remove_userspace_tunnel(iface)
-        # Without the file at home an interface may still be ours, by its copy: only root can tell.
-        if not conf_path.exists() and (removed or not os.path.exists(INTERFACES / iface)):
+        # Without the file at home an interface may still be ours, or a copy may lie there: only root can tell.
+        maybe = os.path.exists(INTERFACES / iface) or (wgquick_name(conf_path) != str(conf_path) and shutil.which("wg-quick") is not None)
+        if not conf_path.exists() and (removed or not maybe):
             if removed:
                 typer.echo(f"Removed the user-space tunnel {iface}.")
             else:

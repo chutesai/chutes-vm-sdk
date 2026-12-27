@@ -928,7 +928,7 @@ def test_beside_the_interface_of_wg_quick_nothing_is_made(connected, monkeypatch
     monkeypatch.setattr(ovm, "interface_up", lambda state: state["vm_id"] == VM_ID)
     for words in (("--", "id"), ("--take-over", "--", "id"), ("--tunnel-only",)):
         outcome = run("vm", "connect", VM_ID, *words)
-        assert outcome.exit_code == 6 and "sudo wg-quick down " in outcome.output and ssh.events == unlocks == []
+        assert outcome.exit_code == 6 and "vms connect --iface chutesovm0 --down" in " ".join(outcome.output.split()) and ssh.events == unlocks == []
     up = []
     monkeypatch.setattr(ovm, "tunnel_up", lambda *args, **options: up.append(1))
     monkeypatch.setattr(ovm, "ssh_run", lambda *args, **options: 4)

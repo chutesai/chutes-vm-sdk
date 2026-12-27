@@ -63,7 +63,7 @@ if [ "$1" = pubkey ]; then read -r key; echo "pub-$key"; else cat "{links}/$2"; 
     monkeypatch.setattr(c, "INTERFACES", links)
     monkeypatch.setattr(c, "WG_QUICK_FOLDERS", folders)
     monkeypatch.setattr(c, "WG_QUICK_RULE", given.rule)
-    monkeypatch.setattr(c.shutil, "which", lambda name, path: "/usr/bin/wg-quick")
+    monkeypatch.setattr(c.shutil, "which", lambda name, path=None: "/usr/bin/wg-quick")
     return given
 
 
@@ -93,7 +93,7 @@ def test_elsewhere_the_file_itself_is_used(root, sudo, monkeypatch):
     c.interface_start(root.config, OURS, bool(sudo))
     assert root.ran[-1] == [*sudo, *BACKEND, "up", str(root.config)] and not root.folders[0].exists()
     assert root.config.read_text() == OURS and root.config.stat().st_mode & 0o777 == 0o600
-    assert c.wgquick_name(root.config) == str(root.config) and c.wgquick_down(root.config) == f"sudo wg-quick down '{root.config}'"
+    assert c.wgquick_name(root.config) == str(root.config)
 
 
 @pytest.mark.parametrize("sudo", [["sudo"], []])
@@ -104,7 +104,7 @@ def test_with_the_rule_a_copy_lies_where_it_may_read(root, sudo, monkeypatch):
     assert root.copy.read_text() == f"{c.WG_QUICK_MARK}\n{OURS}" and root.copy.stat().st_mode & 0o777 == 0o600
     assert root.ran[-1] == [*sudo, *BACKEND, "up", "wg0"] and all((argv[0] == "sudo") is bool(sudo) for argv in root.ran)
     assert c._wgquick(root.config, "down", bool(sudo)) == 0 and not root.copy.exists() and not root.link.exists()
-    assert c.wgquick_name(root.config) == "wg0" and c.wgquick_down(root.config) == f"sudo wg-quick down wg0; sudo rm -f {root.copy}"
+    assert c.wgquick_name(root.config) == "wg0"
 
 
 def test_an_interface_of_ours_is_replaced(both):
@@ -313,7 +313,29 @@ def test_the_command_s_down(both, monkeypatch):
         both.link.unlink()
     both.ran.clear()
     code, said = down()
+    if both.rule.exists():  # a copy may lie where only root can look
+        assert (code, said) == (0, "No tunnel wg0 was up.\n")
+    monkeypatch.setattr(c.shutil, "which", lambda name, path=None: None)
+    both.ran.clear()
+    code, said = down()
     assert code == 0 and "no tunnel config" in said and both.ran == []  # nothing there: no password for it
+
+
+def test_what_every_user_can_see_of_an_interface(monkeypatch, tmp_path):
+    assert c.interface_addresses("lo") == {"127.0.0.1"} or not Path("/sys/class/net/lo").exists()
+    assert c.interface_addresses("no-such-if") is None
+    monkeypatch.setattr(c, "INTERFACES", tmp_path / "none")  # macOS
+    monkeypatch.setattr(c, "MAC_NAMES", tmp_path)
+    monkeypatch.setattr(c, "subprocess", SimpleNamespace(
+        run=lambda *args, **options: SimpleNamespace(stdout="utun4: flags\n\tinet 10.66.0.2 --> 10.66.0.2 netmask 0xffffffff\nen0: x\n\tinet 192.168.1.5 netmask\n"),
+        SubprocessError=subprocess.SubprocessError))
+    assert c.interface_addresses("wg0") is None
+    for name in ("wg0.name", "utun4.sock"):
+        (tmp_path / name).write_text("")
+        os.utime(tmp_path / name, (1000, 1000))
+    assert c.interface_addresses("wg0") == {"10.66.0.2", "192.168.1.5"}
+    os.utime(tmp_path / "utun4.sock", (1060, 1060))  # after a crash: another program's by now
+    assert c.interface_addresses("wg0") is None
 
 
 @pytest.mark.parametrize("name, apart, key, code", [

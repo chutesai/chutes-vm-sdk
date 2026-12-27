@@ -1412,11 +1412,7 @@ def _owner_delete(vm_id, profile=None, forget_keys=None):
         typer.echo(owner_vm.backup_reminder(state))
         if owner_vm.wireguard_config_path() in removed:
             # Its tunnel interface (--wg-quick); the tunnel in user space ends with each ssh.
-            from chutes.entrypoint import confidential
-
-            copy = confidential.WG_QUICK_FOLDERS[0] / f"{owner_vm.WG_IFACE}.conf"
-            typer.echo(f"If its tunnel is still up, remove it with: sudo ip link delete {owner_vm.WG_IFACE}" + (
-                f"; sudo rm -f {copy} (a copy of its key)" if confidential.wgquick_name(copy) != str(copy) else ""))
+            typer.echo(f"If its tunnel interface is still up, end it: vms connect --iface {owner_vm.WG_IFACE} --down")
 
 
 def _backup_status_lines(state):

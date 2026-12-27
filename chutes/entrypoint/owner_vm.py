@@ -3395,29 +3395,27 @@ def refuse_beside_another(vm_id: str) -> None:
         raise connection_open(vm_id, holder)
 
 
-# What stands there while the tunnel interface is up: on Linux, and on macOS, where a crash leaves the file.
-INTERFACE_PLACES = Path("/sys/class/net", WG_IFACE), Path("/var/run/wireguard", f"{WG_IFACE}.name")
-
-
 def interface_up(state) -> bool:
-    """Whether the tunnel interface of ``--wg-quick`` is up with this VM's key; it stays after its command. False when
-    that can't be seen, as in a folder closed to this user (``os.path.exists``, not ``Path``'s, which raises there)."""
-    there = os.path.exists(INTERFACE_PLACES[0])
-    if not there and os.path.exists(INTERFACE_PLACES[1]):
-        there = any(program_of(text) == "wireguard-go" for _, text in commands())
-    return there and _config_private_key(wireguard_config_path()) == state["keys"]["wireguard_private_key"]
+    """Whether the tunnel interface of ``--wg-quick`` is up to this VM; it stays after its command. As far as this can be seen
+    without root: by its name, by the VM's key in the tunnel file, and by that file's address on the interface. A VPN of
+    the user's own with this name has another address, and doesn't count. Nor does what can't be seen."""
+    from chutes.entrypoint.confidential import _wg_conf_values, interface_addresses
+
+    found = interface_addresses(WG_IFACE)
+    with contextlib.suppress(OSError, ValueError, RuntimeError):
+        file = _wg_conf_values(wireguard_config_path()) if found else {}
+        return bool(found) and file["address"] in found and file["private_key"] == state["keys"]["wireguard_private_key"]
+    return False
 
 
 def refuse_beside_interface(state) -> None:
     """``vm_connection_open`` while the VM's tunnel interface is up: it says something to the VM every 25 seconds, and
     would take the VM's answers away from a tunnel in user space each time."""
     if interface_up(state):
-        from chutes.entrypoint.confidential import wgquick_down
-
         holder = lock_holder(state["vm_id"], "connect")
         used = holder is not None and holder.what == "open" and not holder.computer
         raise OwnerVmRefusal("vm_connection_open", INTERFACE_UP.format(
-            vm_id=state["vm_id"], interface=WG_IFACE, down=wgquick_down(wireguard_config_path()),
+            vm_id=state["vm_id"], interface=WG_IFACE,
             again="then connect again with --take-over, because a session still runs over it" if used else "then connect again"))
 
 
@@ -3557,7 +3555,7 @@ CONNECTION_ELSEWHERE = (
 INTERFACE_UP = (
     "this computer's tunnel interface {interface} to this VM is up: vms vm connect --wg-quick made it, and it stays after its "
     "command. A second connection beside it would lose the VM's answers to it, so nothing was done. To end the interface: "
-    "{down} ({again}). To connect over it: vms vm connect {vm_id} --wg-quick"
+    "vms connect --iface {interface} --down ({again}). To connect over it: vms vm connect {vm_id} --wg-quick"
 )
 
 

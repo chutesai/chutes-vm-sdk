@@ -98,7 +98,7 @@ def test_the_version_is_doctor_s(vms_bundle):
     assert shown.exit_code == 0 and shown.output.strip() == doctor.check_client()["detail"] == f"chutes {doctor.client_version()}"
     answer = json.loads(CliRunner().invoke(cli.app, ["--version", "--json"]).stdout)
     assert answer["ok"] is True and answer["name"] == "chutes" and answer["version"] == doctor.client_version()
-    # Without anything the help is shown, as before.
+    # Without anything the help is shown.
     assert "Usage" in CliRunner().invoke(cli.app, []).output
 
 

@@ -372,7 +372,7 @@ def test_where_the_site_asks_for_no_wait_none_is_said(site, saved, monkeypatch):
             "starting": vms_gpus.container_lines({"phase": "starting", "rental": {**container_rental(8, 3600, **limits), "step": None}}),
             "ended": vms_gpus.container_lines({"phase": "deleted", "rental": {
                 **container_rental(8, 3600, end_reason="stopped", message="You ended this rental.", **limits), "step": None}}),
-            "review": vms_gpus.review_lines({"limits": limits}, 3600),
+            "order": vms_gpus.review_lines({"limits": limits}, 3600),
             "vm": vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {
                 **vm_rental(8, 100, "stopped", ended_at="x", end_reason="stopped", message="You stopped this VM."), "limits": limits}})}),
         }
@@ -842,7 +842,7 @@ def test_the_wait_for_a_vm_tells_the_runs_apart(site, monkeypatch):
 
 
 def test_the_time_until_the_charge_is_the_sizes_own(site, make, monkeypatch, tmp_path):
-    """With eight GPUs a disk is ready sooner. A site that names one number for all sizes is read as before."""
+    """With eight GPUs a disk is ready sooner. A site can also name one number for all sizes."""
     whole = site.offers["owner_vm"]["gpu"]["sizes"][1]
     whole["first_unlock"] = {"base_seconds": 60.0, "seconds_per_gb": 0.7, "measured_gb": 1800.0}
     one, eight = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"][2:]

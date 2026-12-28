@@ -413,8 +413,13 @@ def test_an_order_whose_machine_failed_before_it_ran_can_be_ordered_again(site, 
     found = error(outcome)
     assert outcome.exit_code == 1 and found["message"] == "The site's own sentence." and found["retryable"] is again
     assert ("new idempotency key" in (found["hint"] or "")) is again
+    # With a named key the same command would only find this order again.
+    outcome = order("pytorch", "--gpu", "h200:8", "--idempotency-key", "mine-1")
+    found = error(outcome)
+    assert found["message"] == "The site's own sentence." and found["retryable"] is False
+    assert ("new idempotency key" in (found["hint"] or "")) is again
     # A wait for the same container only ends the same way again.
-    (rented,) = site.containers
+    rented = next(iter(site.containers))
     assert error(run("wait", rented, "--profile", "vms", "--json"))["retryable"] is False
 
 
@@ -663,6 +668,12 @@ def test_after_the_unlock_nobody_is_asked_to_unlock_again(site, new_disk, source
     site.vms[vm_id]["rental"]["run"].update(phase="preparing_disk", charged_from=None, charged_now=False, ends_at_estimated=True)
     text = run("vm", "get", vm_id, "--profile", "vms").stdout
     assert ("Otherwise the VM stops an hour after the disk is ready, and that hour is charged." in text) is (access != "ssh")
+    # Unless its charge began with the start, as it does after five whose disk was never ready.
+    site.vms[vm_id]["rental"]["run"].update(charged_from="2026-12-25T14:00:00Z", charged_now=True, ends_at_estimated=False)
+    text, end = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
+    assert text.startswith("Its new disk is being prepared. You are charged for this time.") and "nothing" not in text and "is ready" not in text
+    assert ("Otherwise the VM stops after an hour, and that hour is charged." in text) is (access != "ssh")
+    assert end == "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z."
     # The command that has just unlocked it doesn't say it of itself.
     view = vms_vms.vm_view(site.vms[vm_id])
     assert "terminal" not in " ".join(vms_gpus.vm_lines({**view, "unlocked": True}))
@@ -804,7 +815,7 @@ def test_the_wait_for_a_vm_ends_with_its_run(site, monkeypatch, failure, reason,
         outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
         found = error(outcome)
         assert outcome.exit_code == 1 and found["code"] == failure and found["message"] == f"VM {vm_id} is stopped. The site's own sentence."
-        assert (f"vms vm start {vm_id} --ttl 4h" in (found["hint"] or "")) is again
+        assert (f"vms vm start {vm_id} --ttl LENGTH" in (found["hint"] or "")) is again
         # Where the site offers no Start, none is advised.
         site.op_vm = lambda args, params, body, headers: (200, {**copy.deepcopy(site.vms[args["vm_id"]]), "actions": ["delete"]})
         assert error(run("vm", "wait", vm_id, "--profile", "vms", "--json"))["hint"] is None
@@ -827,6 +838,32 @@ def test_the_wait_for_a_vm_that_its_owner_stopped_goes_on_until_it_is_started(si
     outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
     assert outcome.exit_code == 1 and error(outcome)["code"] == "vm_stopped" and len(left) == 1
     assert error(outcome)["message"].endswith("The site's own sentence.") and error(outcome)["hint"] is None
+
+
+def test_the_wait_for_a_vm_ends_while_its_machine_still_stops(site, monkeypatch):
+    """The site ends the run at once; eight GPUs need many minutes until the VM's own state is ``stopped``."""
+    vm_id = rented_vm(site, 8, state="starting")
+    left = reads(site, monkeypatch, vm_id, ("starting", None, {}), ("stopping", None, ended("machine_not_ready")), ("stopped", None, {}))
+    outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
+    assert outcome.exit_code == 1 and error(outcome)["message"] == f"VM {vm_id} is stopping. The site's own sentence." and len(left) == 1
+    # Its owner stopped the run before: another Start may follow.
+    old = ended("stopped", "2026-12-25T10:00:00Z")
+    reads(site, monkeypatch, vm_id, ("stopping", None, old), ("stopped", None, old), ("starting", None, {}), ("running", None, {}))
+    assert run("vm", "wait", vm_id, "--profile", "vms").exit_code == 0
+    for wanted in ("stopped", "deleted"):
+        reads(site, monkeypatch, vm_id, ("stopping", None, ended("machine_not_ready")), ("deleted", None, ended("machine_not_ready")))
+        assert run("vm", "wait", vm_id, "--for", wanted, "--profile", "vms").exit_code == 0, wanted
+
+
+def test_an_order_that_ended_does_not_say_that_it_still_costs():
+    """``after_order`` says what goes on costing; a VM that is being stopped isn't charged any more."""
+    record = {"kind": "vm", "id": "x", "result": {"gpu": {"count": 8}}}
+    costs = vms_gpus.goes_on("vm", "x", 31.6)
+    for state, said in (("starting", True), ("waiting_for_unlock", True), ("stopping", False), ("stopped", False)):
+        with pytest.raises(cli_contract.CliError) as failed:
+            with vms_containers.after_order(types.SimpleNamespace(record=record, key="k"), costs=costs):
+                raise cli_contract.CliError("vm_failed", "It ended.", details={"resource": {"kind": "vm", "id": "x", "state": state}})
+        assert ("still exists and costs" in (failed.value.hint or "")) is said, state
 
 
 def test_the_wait_for_a_vm_tells_the_runs_apart(site, monkeypatch):

@@ -94,14 +94,15 @@ def _run(current: dict) -> dict:
 
 
 def gave_up(current: dict, seen) -> bool:
-    """Whether a stopped VM with GPUs won't get to what is waited for: its run failed, or it ended while this was waiting
+    """Whether a VM with GPUs that is stopped, or being stopped (with eight GPUs that takes many minutes), won't get to what
+    is waited for: its run failed, or it ended while this was waiting
     (``seen``: ``launched_at`` of the run that was still going on). One that its owner, its time or its balance ended before that
     may be started from elsewhere, so the wait for it goes on. Told by the run's own end: the VM's ``failure_code`` can be left
     from before its owner's Stop, and a refused Start shows the run before it again."""
     from chutes.entrypoint.owner_vm import GPU_FAILURES
 
     run = _run(current)
-    if current["state"] != "stopped":
+    if current["state"] not in ("stopped", "stopping"):
         return False
     if not run:
         return current.get("failure_code") in GPU_FAILURES
@@ -164,7 +165,7 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gp
                     "vm_stopped" if reason in vms_gpus.ORDINARY_ENDS else current.get("failure_code") or "vm_failed",
                     f"VM {current['id']} is {current['state']}." + (f" {why}" if why else ""),
                     exit_code=cli_contract.EXIT_ERROR,
-                    hint=f"Once vms offers --kind gpu lists the size as free, start it again: vms vm start {current['id']} --ttl 4h."
+                    hint=f"Once vms offers --kind gpu lists the size as free, start it again: vms vm start {current['id']} --ttl LENGTH."
                     if reason in vms_gpus.AGAIN and "start" in current["actions"] else None,
                     details={"resource": current, **({"idempotency_key": key} if key else {})},
                 )

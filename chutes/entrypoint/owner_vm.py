@@ -1172,7 +1172,7 @@ GPU_FAILURES = {
         ("vm_gpu_single_rented", "vm_gpu_board_rented", "vm_gpu_board_restarts", "vm_gpu_freeing"),
         "Another rental took the server at the same moment, so the VM did not start. Start it later.",
     ),
-    "vm_gpu_size_closed": "The machine with this VM's disk is not rented in this size any more, so the VM did not start.",
+    "vm_gpu_size_closed": "The VM did not start. The machine with its disk wasn't rented in this size.",
 }
 _STOP_DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}(?::[A-Za-z0-9_]{1,128})?")
 

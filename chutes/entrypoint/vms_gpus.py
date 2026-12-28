@@ -848,8 +848,13 @@ def vm_lines(resource: dict) -> list:
             gpus, whole = "the GPU" if count == 1 else "the GPUs", f" {WHOLE_RESTART}" if count == 8 else ""
             lines.append(f"It is restarting. It gets {gpus} back, and you are not charged until it is back.{whole} Then unlock it again.")
         elif phase == "preparing_disk":
-            lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else "")
-                         + _leave_open(resource, run, "an hour after the disk is ready"))
+            # After five starts in a day whose disk was never ready, the charge has begun before this one is.
+            if run["charged_from"]:
+                text, when = "Its new disk is being prepared." + (" You are charged for this time." if run["charged_now"] else ""), "after an hour"
+            else:
+                text = "Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else "")
+                when = "an hour after the disk is ready"
+            lines.append(text + _leave_open(resource, run, when))
         elif phase == "unlocked":
             now = "It is unlocked and starts." if not run["new_disk"] else (
                 f"{'Your image' if _own_image(resource) else 'The system'} is being written to the disk.")

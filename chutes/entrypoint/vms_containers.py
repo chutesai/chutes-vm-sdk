@@ -390,7 +390,7 @@ def after_order(order, *, costs: Optional[str] = None):
             error.retryable, error.hint = False, f"It still exists: {by_hand(kind, identifier)}."
         elif error.code == "gamma_stale":
             error.retryable, error.hint = False, f"Check this computer's clock. It still exists: {by_hand(kind, identifier)}."
-        ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopped", "failed", "deleted")
+        ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopping", "stopped", "failed", "deleted")
         # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
         if costs and not ended and error.code != "wait_timeout":
             error.hint = f"{costs} {error.hint}" if error.hint else costs
@@ -632,7 +632,7 @@ def listed(profile: str, labels=None, *, ended: bool = False) -> tuple:
     return items, notes
 
 
-def _failure(resource: dict, key: Optional[str] = None) -> cli_contract.CliError:
+def _failure(resource: dict, key: Optional[str] = None, orders_again: bool = False) -> cli_contract.CliError:
     code = resource.get("failure_code") or "deployment_failed"
     capacity = "capacity" in str(code)
     rental = resource.get("rental") or {}
@@ -643,8 +643,7 @@ def _failure(resource: dict, key: Optional[str] = None) -> cli_contract.CliError
         str(code) if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(code)) else "deployment_failed",
         _inert(message),
         exit_code=cli_contract.EXIT_CAPACITY if capacity else cli_contract.EXIT_ERROR,
-        # ``key``: of the command that ordered it, which can order again. A wait for this container can't.
-        retryable=again and key is not None,
+        retryable=again and orders_again,
         hint="Once vms offers --kind gpu lists the size as free, order it again (with a new idempotency key, if you name one)."
         if again else None,
         details={"resource": resource, **({"idempotency_key": key} if key else {})},
@@ -659,13 +658,15 @@ def wait_for(
     *,
     runtime: Optional[str] = None,
     key: Optional[str] = None,
+    orders_again: bool = False,
     on_waiting=None,
 ) -> dict:
     """Read the container until it is ``want`` (running, stopped or deleted). A container that
     ends while waiting for running fails (exit 1, or 9 for capacity); the deadline is exit 8 with
     the last state in the error's details. While it starts and waits for something of its owner's
     (``waiting``), ``on_waiting(resource)`` runs at each read; its answer ``True`` ends the wait
-    there, with that resource."""
+    there, with that resource. ``orders_again``: the same command would make a new order after this one, which a wait for this
+    container and a command with a named idempotency key don't."""
     deadline = _monotonic() + timeout
     delay, last, resource = POLL_SECONDS, None, None
     while True:
@@ -691,7 +692,7 @@ def wait_for(
                 if current == "running":
                     return resource
                 if current in STOPPED_PHASES:
-                    raise _failure(resource, key)
+                    raise _failure(resource, key, orders_again)
                 if waits and on_waiting is not None and on_waiting(resource) is True:
                     return resource
             elif want == "stopped" and current in STOPPED_PHASES:
@@ -1549,7 +1550,8 @@ def _finish_container(profile: str, order, *, wait: bool, deadline: float, openi
     remaining = max(1, int(deadline - _monotonic()))
     unlocker = _VolumeUnlocker(profile, job_id, result["trust_file"], phrase) if owner_volume is not None else None
     with after_order(order, costs=costs):
-        resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, on_waiting=unlocker)
+        resource = wait_for(profile, deployment_id, "running", remaining, runtime=runtime, key=key, orders_again=not order.named,
+                            on_waiting=unlocker)
     result.update(phase=resource["phase"], state=resource["state"], server_id=resource.get("server_id"),
                   ttl=resource.get("ttl"), waiting=resource.get("waiting"),
                   **({"rental": resource.get("rental")} if gpu is not None else {}))

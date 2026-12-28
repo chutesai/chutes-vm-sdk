@@ -163,7 +163,7 @@ This client adds:
 | `gamma_wallet_not_found`, `gamma_hotkey_unsupported`, `gamma_config_invalid` | 3 | The hotkey file is missing, encrypted or not sr25519, or the saved hotkey config is not usable |
 | `access_denied` | 4 | The device login was denied in the browser |
 | `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
-| `vm_stopped` | 1 | A VM with GPUs was stopped, or its time ended, while a command waited for it |
+| `vm_stopped` | 1 | A VM with GPUs was stopped, or its time ended, while a command waited for it to run |
 | `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |
 | `order_unconfirmed` | 12 | The answer to an order got lost; what it names may exist. Within 15 minutes the same command goes on with that order |
 | `order_unfinished` | 6 | GPUs that an earlier run of the same command ordered are still there; nothing was ordered now |
@@ -353,8 +353,8 @@ exits 9 and orders nothing.
   for your unlock again. Its end stays, so that time is missing from the rental unless you move the end. At the sixth restart within an hour the VM is stopped.
 - **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it says when
   GPUs are free again, run the same command again then, not before. Otherwise only when `retryable` is true, in a few minutes.
-- **When the machine fails** before a container runs (`rental.end_reason` is `machine_not_ready`), you are not charged, and `retryable` is
-  true: once the list says that the size is free, order it again with a new idempotency key.
+- **When the machine fails** before a container runs (`rental.end_reason` is `machine_not_ready`), you are not charged. Once
+  the list says that the size is free, order it again: with a new idempotency key if you named one, else with the same command (`retryable` is true then).
 - **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and longer with eight (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and

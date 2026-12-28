@@ -258,13 +258,17 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
     vms_gpus.check_seconds(seconds, rental)
     vms_gpus.ask(profile, "vm_start", current["id"], seconds, lambda: vms_gpus.quote(
         f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds,
-        (rental["run"] or {}).get("start_seconds") or 0, vm=True, notice=rental["notice"],
+        (rental["run"] or {}).get("start_seconds") or 0, vm=True, notice=rental["notice"], start=rental["start_charge"],
     ))
     # The length that is shown is the one that is sent.
     seconds = seconds or rental["seconds"]["default"]
     if rental["notice"]:
         _echo(vms_gpus.notice_line(rental["notice"]))
-    _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds, vm=True))
+    _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds, vm=True, start=rental["start_charge"]))
+    body = {"ttl_seconds": seconds} if seconds else {}
+    if rental["start_charge"] is not None:
+        # The one that was shown, so that the site can refuse a dearer one.
+        body["start_charge_usd"] = rental["start_charge"]["amount_usd"]
     key = vms_api.idempotency_key()
 
     def started():
@@ -273,7 +277,7 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
 
     answer = send_order(
         lambda: vms_api.request(
-            profile, "POST", f"/vms/{uuid.UUID(vm_id)}/start", body={"ttl_seconds": seconds} if seconds else None,
+            profile, "POST", f"/vms/{uuid.UUID(vm_id)}/start", body=body or None,
             idempotency=key,
         ),
         started, vms_orders.unkept(key, "vm", current["id"]),
@@ -417,7 +421,9 @@ def _order_vm(
         vms_gpus.require_verifier()
         vms_gpus.ask(profile, "vm_create", wanted, ttl, lambda: vms_gpus.quote(
             f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], ttl,
-            (size["start_seconds"] or 0) + vms_gpus.prepare_seconds(size, disk), vm=True, notice=size["notice"],
+            # With a start charge its time counts from when the machine is up, else from when its new disk is ready.
+            (size["start_seconds"] or 0) + (0 if size["start_charge"] else vms_gpus.prepare_seconds(size, disk)), vm=True,
+            notice=size["notice"], start=size["start_charge"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size, disk)
     else:
@@ -463,6 +469,8 @@ def _order_vm(
     review_id, vm_id = review["review_id"], review["vm_id"]
     if ordered is not None:
         reviewed = vms_gpus._number(((review.get("rental") or {}).get("price") or {}).get("hourly"))
+        start = vms_gpus.reviewed_start(review, size)
+        vms_gpus.check_price(size, reviewed, start)
         size = {**size, "hourly_usd": reviewed if reviewed is not None else size["hourly_usd"]}
     _echo(f"Reviewed VM {vm_id} ({review.get('name')}), "
           + (f"{vms_gpus.gpus_text(size['gpu'])}, " if ordered is not None else "")
@@ -471,14 +479,14 @@ def _order_vm(
              else f", about ${size['hourly_usd']:.3f}/hr" if isinstance(size.get("hourly_usd"), float) else ""))
     if ordered is not None:
         length = (options or {}).get("ttl_seconds") or size["seconds"]["default"]
-        notice = vms_gpus.notice(review.get("rental"), size)
+        notice = vms_gpus.with_start(vms_gpus.notice(review.get("rental"), size), (review.get("rental") or {}).get("start_charge"))
         if notice:
             _echo(vms_gpus.notice_line(notice))
         prepares = first_unlock.before_gpu_order(review.get("rental"), disk, ordered["count"])
         if prepares:
             _echo(prepares)
         for line in (*vms_gpus.review_lines(review.get("rental"), length, own_image=image_id is not None),
-                     vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
+                     vms_gpus.cost_line(size["hourly_usd"], length, vm=True, start=start)):
             _echo(line)
     else:
         _echo(first_unlock.before_order(size, catalog.get("owner_vm"), disk, image=image_id is not None))
@@ -523,7 +531,7 @@ def _order_vm(
         result["source"], result["access"] = body["source"], body["access"]
         result["ttl_seconds"] = length
         result["price"].update(
-            at_most_usd=vms_gpus.at_most(size["hourly_usd"], length),
+            start_charge=start, at_most_usd=vms_gpus.at_most(size["hourly_usd"], length, start),
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
             disk_day_usd=vms_gpus._number((review.get("rental") or {}).get("disk_day")),
         )

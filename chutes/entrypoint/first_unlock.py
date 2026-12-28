@@ -65,10 +65,11 @@ def before_order(size: dict, block, disk_gb: int, *, image: bool = False) -> str
 
 
 def before_gpu_order(rental, disk_gb: int, count: int) -> Optional[str]:
-    """The line before the order of a VM with GPUs; None where its ``rental`` names no usable time for this disk.
+    """The line before the order of a VM with GPUs; None where its ``rental`` names no usable time for this disk, or has a
+    start charge: then the site's ``notice`` says how long it takes and what that costs.
     Beside a VM with all eight GPUs of a machine there is no other."""
     seconds = rental.get("format_seconds") if isinstance(rental, dict) else None
-    if not _number(seconds):
+    if not _number(seconds) or rental.get("start_charge") is not None:
         return None
     others = "" if count == 8 else ", longer when other VMs prepare theirs at the same time"
     return (f"The first unlock prepares the whole disk: about {_minutes(seconds)} minutes for {disk_gb} GiB{others}. "

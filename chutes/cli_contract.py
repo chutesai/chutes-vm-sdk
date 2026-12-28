@@ -166,6 +166,7 @@ _CODE_EXITS = {
     "gpu_closed": EXIT_CAPACITY,
     "gpu_vm_closed": EXIT_CAPACITY,
     "gpu_references_unavailable": EXIT_CAPACITY,
+    "gpu_start_charge_missing": EXIT_CAPACITY,
     "gpu_availability_unknown": EXIT_PLATFORM,
     "gpu_vm_disk_out_of_range": EXIT_USAGE,
     # The answer to an order got lost: the same command goes on with that order.
@@ -178,6 +179,9 @@ _CODE_EXITS = {
     "upstream_timeout": EXIT_PLATFORM,
     "unavailable": EXIT_PLATFORM,
 }
+# The start charge of rented GPUs, refused (``gpu_start_charge_...``). A new try is a new charge: the program never makes one by
+# itself, and tells no script to, whatever the answer's status.
+START_CHARGE = "gpu_start_charge_"
 # Refusals that say to try again later.
 _RETRYABLE_CODES = frozenset(
     {
@@ -211,6 +215,10 @@ _CODE_HINTS = {
     "gpu_machine_freeing": "Run the command again at the time in the message, or in a few minutes when it names none.",
     "gpu_availability_unknown": "Run the command again in a minute.",
     "gpu_rental_open": "End a container or VM with GPUs first: vms ps and vms vm list show yours.",
+    "gpu_start_charge_missing": "Nothing was ordered. Try again later: vms offers --kind gpu lists the sizes.",
+    "gpu_start_charge_changed": "Nothing was started. Run the command again: it names what a start costs now first.",
+    "gpu_start_charge_unconfirmed": "If you name an idempotency key, take a new one for the next try.",
+    "gpu_price_changed": "Nothing was ordered. Run the command again: it names the new price first.",
     "key_budget_exceeded": "This key's budget does not cover this launch: raise it on the Account page, or use "
     "another key.",
     "insufficient_balance": "Fund the hotkey's Chutes account with gamma (see "
@@ -641,6 +649,8 @@ def _code_exit(code: Optional[str]) -> Optional[int]:
         return None
     if code in _CODE_EXITS:
         return _CODE_EXITS[code]
+    if code.startswith(START_CHARGE):
+        return EXIT_CONFLICT
     if code.endswith("_rate_limited"):
         return EXIT_RATE_LIMITED
     if code.endswith("_not_found"):

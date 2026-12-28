@@ -576,7 +576,12 @@ OWNER_VM_PROBLEMS = {
     "gpu_machine_taken": "this VM's GPUs can't be had right now; try again later (vms offers --kind gpu lists what is free)",
     "gpu_availability_unknown": "the site can't tell right now whether a GPU is free; try again in a minute",
     "gpu_rental_open": "your account has as many GPUs as it can have at a time; end a container or VM with GPUs first",
-    "gpu_rental_wait": "your last GPUs were given back before they ran; you can start again an hour after that",
+    "gpu_rental_wait": "your last GPUs were given back before they ran, so you have to wait; vms offers --kind gpu says until when",
+    "gpu_start_charge_missing": "this VM's GPUs can't be rented right now; try again later",
+    "gpu_start_charge_changed": "each start of this VM costs something: vms auth login, then vms vm start ID --ttl 2h, which names it first",
+    "gpu_start_charge_unconfirmed": (
+        "Chutes didn't confirm the start charge, so nothing was started. If it was taken, you get it back. You can try again"
+    ),
     "gpu_vm_closed": "VMs with GPUs are not offered right now",
     "gpu_length_required": "a VM with GPUs starts for a time that you name: vms auth login, then vms vm start ID --ttl 2h",
 }

@@ -58,8 +58,8 @@ confirm: set it to true only after the user agrees. container_exec, container_lo
 container_cp reach a running container over a session verified here; container_exec answers the \
 command's own exit_code (124 when its timeout ended it). GPUs (gpu on container_create and \
 vm_create) cost dollars per GPU and hour: take them only when the user asked for GPUs, with a ttl. The \
-first call answers confirmation_required with the price, the end and the site's notice if there is one, and \
-orders nothing: tell the user all of it, and call again with the same values and confirm: true once they \
+first call answers confirmation_required with the price (with a start charge if there is one), the end and the site's notice if \
+there is one, and orders nothing: tell the user all of it, and call again with the same values and confirm: true once they \
 agree. Each price counts for one order. vm_start of a VM with GPUs and an end moved to later work the same \
 way. The docs tool reads the documentation offline.\
 """
@@ -392,8 +392,8 @@ def build_server(profile: Optional[str] = None):
         "Run a confidential container (vms run): review, save its trust file, launch, wait until it runs and "
         "verify it, in one call. It accepts the reviewed price and base-image policy and names both. Billed "
         "from launch until deleted: pass ttl and idempotency_key. A container that does not verify answers exit "
-        "10 and is left for inspection. With gpu it runs on GPUs by the hour, billed once it runs; it ends by itself "
-        "and everything on it is erased then.",
+        "10 and is left for inspection. With gpu it runs on GPUs by the hour, for the price that the first call answers; it ends "
+        "by itself and everything on it is erased then.",
     )
     def container_create(
         image: Annotated[str, Field(description="An OS (ubuntu-24.04, ubuntu-26.04, debian-13, alpine-3.24, fedora-44), a public image by digest, or an image id. With gpu also pytorch: Ubuntu with PyTorch and CUDA.")],
@@ -609,9 +609,8 @@ def build_server(profile: Optional[str] = None):
         "vm_create", "create",
         "Create an owner VM and unlock it: review, save its trust file (its keys are made on this computer), write "
         "the key backup into backup_dir, launch, wait and unlock. The backup passphrase is read from a file. Billed "
-        "until deleted: pass ttl and idempotency_key. With gpu it has GPUs by the hour, billed from when its new disk "
-        "is ready to its stop (after five starts in 24 hours that ended before that, from when it waits for the unlock); "
-        "a while after a stop the VM and everything on its disk are deleted for good (vm_get: rental.disk.erased_at).",
+        "until deleted: pass ttl and idempotency_key. With gpu it has GPUs by the hour, for the price that the first "
+        "call answers, until its stop; a while after a stop the VM and everything on its disk are deleted for good (vm_get: rental.disk.erased_at).",
     )
     def vm_create(
         backup_dir: Annotated[str, Field(description="An existing directory for the key backups.")],
@@ -665,11 +664,11 @@ def build_server(profile: Optional[str] = None):
     @tool(
         "vm_start", "change",
         "Start a stopped owner VM made on this computer. It then waits for its unlock: vm_wait until locked, then "
-        "vm_unlock. One with GPUs starts only while a GPU is free, is billed from when it waits, and stops after ttl.",
+        "vm_unlock. One with GPUs starts only while a GPU is free, costs what the first call answers, and stops after ttl.",
     )
     def vm_start(
         id: Annotated[str, Field(description="A VM id.")],  # noqa: A002
-        ttl: Annotated[Optional[str], Field(description="With GPUs, and required then: stop it this long after its charge starts, 1h to 24h.")] = None,
+        ttl: Annotated[Optional[str], Field(description="With GPUs, and required then: stop it this long after its hourly price begins, 1h to 24h.")] = None,
         confirm: ConfirmPrice = False,
     ):
         def begin():

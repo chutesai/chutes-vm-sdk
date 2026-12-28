@@ -16,11 +16,11 @@ import pytest
 import requests
 
 from chutes import cli_contract
-from chutes.entrypoint import vms_containers, vms_docs, vms_gpus, vms_vms
+from chutes.entrypoint import first_unlock, vms_account, vms_containers, vms_gpus, vms_vms
 from test_owner_vm_gpu import gpus
 from test_vms_api_cli import Saved, api, document, error, no_terminal, run  # noqa: F401 - fixtures
 from vms_api_support import (
-    GPU_IMAGE_ID, IMAGE_ID, KEY, POLICY, Refusal, Response, container_rental, vm_rental,
+    GPU_IMAGE_ID, IMAGE_ID, KEY, POLICY, Refusal, Response, container_rental, paid_start, start_charge, vm_rental,
 )
 
 REVIEWS = "/api/v1/containers/reviews"
@@ -551,7 +551,7 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
         assert site.bodies(VM_LAUNCH) == [{"ttl_seconds": 18000}]
         assert result["unlocked"] is True and result["gpu"]["count"] == count and result["ttl_seconds"] == 18000
         assert result["price"] == {"hourly_usd": round(3.95 * count, 2), "currency": "USD", "per_gpu_hourly_usd": 3.95,
-                                   "full_day_usd": round(94.8 * count, 2), "disk_day_usd": 0.1,
+                                   "full_day_usd": round(94.8 * count, 2), "disk_day_usd": 0.1, "start_charge": None,
                                    "at_most_usd": round(19.75 * count, 2)}
         assert f"for 5 hours: ${19.75 * count:.2f} at most, and its disk after the stop." in outcome.stderr
         assert result["rental"]["run"]["charged_from"] == "2026-12-25T14:00:00Z"
@@ -615,7 +615,7 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
             "At 2026-12-26T15:00:00Z, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day. "
             "Starting it before that keeps both, but needs a free GPU.",
         rented_vm(site, ended_at="2026-12-25T15:00:00Z", erased_at="2026-12-26T15:00:00Z", message="You stopped this VM."):
-            "Nothing is on its disk yet, and it costs nothing. The VM is deleted at 2026-12-26T15:00:00Z if it isn't started before.",
+            "Nothing is on its disk yet, so the disk costs nothing. The VM is deleted at 2026-12-26T15:00:00Z if it isn't started before.",
     }
     for vm_id, words in texts.items():
         site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
@@ -671,8 +671,8 @@ def test_after_the_unlock_nobody_is_asked_to_unlock_again(site, new_disk, source
     # Unless its charge began with the start, as it does after five whose disk was never ready.
     site.vms[vm_id]["rental"]["run"].update(charged_from="2026-12-25T14:00:00Z", charged_now=True, ends_at_estimated=False)
     text, end = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
-    assert text.startswith("Its new disk is being prepared. You are charged for this time.") and "nothing" not in text and "is ready" not in text
-    assert ("Otherwise the VM stops after an hour, and that hour is charged." in text) is (access != "ssh")
+    assert text.startswith("Its new disk is being prepared. You are charged for this time.") and "nothing" not in text
+    assert ("Otherwise the VM stops an hour after the disk is ready, and that hour is charged." in text) is (access != "ssh")
     assert end == "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z."
     # The command that has just unlocked it doesn't say it of itself.
     view = vms_vms.vm_view(site.vms[vm_id])
@@ -717,19 +717,15 @@ def test_a_restart_says_that_it_costs_nothing(site):
         "It is restarting. It gets the GPUs back, and you are not charged until it is back. Then unlock it again.")
 
 
-def test_a_restart_with_eight_gpus_says_how_long_the_machine_takes(site):
+def test_a_restart_with_eight_gpus_says_that_the_whole_machine_restarts(site):
     # The run says "restarting" the whole time, also once the VM's own state is "starting".
     vm_id = rented_vm(site, 8, state="starting", phase="restarting", new_disk=False, charged_from="2026-12-28T07:25:18Z",
                       ends_at="2026-12-28T11:25:18Z", ends_at_estimated=False, wait_until=None)
     site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
     first, end = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
-    minutes = re.fullmatch(
-        "It is restarting. It gets the GPUs back, and you are not charged until it is back. With eight GPUs the whole machine "
-        "restarts, which takes about ([1-9][0-9]) minutes. Then unlock it again.", first)
-    assert minutes and end == "Its end stays: at 2026-12-28T11:25:18Z."
-    # The guide for agents names the same time.
-    guide = " ".join(vms_docs.markdown(vms_docs.find("agents")).split())
-    assert f"restarts from inside, the whole machine restarts, which takes about {minutes[1]} minutes." in guide
+    assert first == ("It is restarting. It gets the GPUs back, and you are not charged until it is back. With eight GPUs the whole machine "
+                     "restarts, which takes longer. Then unlock it again.")
+    assert end == "Its end stays: at 2026-12-28T11:25:18Z."
 
 
 def test_the_wait_for_a_deletion_goes_on_while_it_is_deleted(site, monkeypatch):
@@ -824,7 +820,7 @@ def test_the_wait_for_a_vm_ends_with_its_run(site, monkeypatch, failure, reason,
     assert run("vm", "wait", vm_id, "--for", "deleted", "--timeout", "1m", "--profile", "vms").exit_code == 8
 
 
-@pytest.mark.parametrize("reason", ["stopped", "time_up", "shut_down", "stopped_by_chutes"])
+@pytest.mark.parametrize("reason", ["stopped", "time_up", "shut_down", "stopped_by_chutes", "balance_used_up"])
 def test_the_wait_for_a_vm_that_its_owner_stopped_goes_on_until_it_is_started(site, monkeypatch, reason):
     """A Stop from before the wait doesn't end it, whatever failure the VM still names: another terminal may start it. One of the
     run that this wait has seen ends it."""
@@ -1080,7 +1076,7 @@ def test_stop_says_when_the_vm_is_deleted(site, monkeypatch):
     vm_id = rented_vm(site, state="running", new_disk=False)
     monkeypatch.setattr(owner_vm.BrokerPlatform, "act", lambda self, state, op, **body: {"state": "stopping"})
     text = run("vm", "stop", rented_vm(site, state="starting"), "--profile", "vms").stdout
-    assert "Nothing is on its disk yet, and it costs nothing. The VM is deleted 24 hours after the stop if" in text
+    assert "Nothing is on its disk yet, so the disk costs nothing. The VM is deleted 24 hours after the stop if" in text
     text = run("vm", "stop", vm_id, "--profile", "vms").stdout
     assert "24 hours after the stop, the VM and everything on its disk are deleted for good. Until then the disk costs $0.10 a day." in text
     assert f"vms vm get {vm_id} says when." in text
@@ -1091,7 +1087,8 @@ def test_stop_says_when_the_vm_is_deleted(site, monkeypatch):
 def test_a_refused_start_through_the_broker_is_a_sentence_too():
     from chutes.entrypoint import website_auth as auth
 
-    for code in ("gpu_machine_taken", "gpu_rental_open", "gpu_rental_wait", "gpu_availability_unknown", "gpu_vm_closed", "gpu_length_required"):
+    for code in ("gpu_machine_taken", "gpu_rental_open", "gpu_rental_wait", "gpu_availability_unknown", "gpu_vm_closed", "gpu_length_required",
+                 "gpu_start_charge_missing", "gpu_start_charge_changed", "gpu_start_charge_unconfirmed"):
         assert str(auth.BrokerRefusal(auth.OWNER_VM_PATH, 409, code)).endswith(auth.OWNER_VM_PROBLEMS[code] + ".")
 
 
@@ -1313,6 +1310,286 @@ def test_the_most_a_rental_can_cost_is_never_too_little():
     assert vms_gpus.cost_line(31.6, 86400).startswith("$31.60/hr for 24 hours: $758.40 at most.")
     assert [vms_gpus.hours(value) for value in (3600, 5400, 86400, 3000, 3661)] == [
         "1 hour", "1.5 hours", "24 hours", "50 minutes", "3661 seconds"]
+
+
+# --- a start charge ----------------------------------------------------------------------------------------
+
+# What the program itself says of a time without a charge, or of a wait after an early stop: true only without a start charge.
+WITHOUT = re.compile(
+    r"starting is free|costs? nothing|pay nothing|not charged|(?:wait|time|this|that|(?<!whether )it) is free|charge starts|charge (?:begins|started)|five starts|"
+    r"rent GPUs again for|once it runs|new disk is ready\.|less than one more hour", re.IGNORECASE)
+
+
+def test_the_fixed_texts_are_right_with_and_without_a_start_charge():
+    """The help, the guides, the skill and the MCP tools are the same with both kinds of terms: they name no time that costs nothing, no
+    begin of the charge, no wait after an early stop, and no amount or minutes that the site didn't send."""
+    import asyncio
+
+    from chutes.entrypoint import vms_docs, vms_mcp
+    from mcp import Client
+
+    async def described():
+        async with Client(vms_mcp.build_server("vms")) as client:
+            return {tool.name: json.dumps([tool.description, tool.input_schema]) for tool in (await client.list_tools()).tools}
+
+    guides = {name: vms_docs.markdown(vms_docs.find(name)) for name in ("agents", "mcp", "vm-commands", "skill")}
+    texts = {
+        **asyncio.run(described()), "instructions": vms_mcp.INSTRUCTIONS,
+        "agents": guides["agents"].partition("## GPUs by the hour")[2].partition("\n## ")[0],
+        "skill": guides["skill"].partition("## GPUs by the hour")[2].partition("\n## ")[0],
+        "mcp": guides["mcp"].partition("### GPUs")[2].partition("\n### ")[0],
+        "vm-commands": guides["vm-commands"].partition("orders a VM with all eight GPUs")[2].partition("[agents.md]")[0],
+        **{" ".join(command): run(*command, "--help").output for command in (("run",), ("vm", "create"), ("vm", "start"), ("container", "ttl"))},
+    }
+    fixed = re.compile(WITHOUT.pattern + r"|billed (?:once|from when)|charged (?:once|from when)|hour's wait|about \d+ minutes|\$\d", re.IGNORECASE)
+    assert all(texts.values()) and {"container_create", "vm_create", "vm_start"} <= set(texts)
+    # A sentence that begins with "Without one" says itself that it is for a rental without a start charge.
+    texts = {name: re.sub(r"Without one,? [^.]*\.", "", " ".join(text.split())) for name, text in texts.items()}
+    found = {name: [match.group(0) for match in fixed.finditer(text)] for name, text in texts.items()}
+    # What is said beside the name of the site's field, for where a start costs nothing.
+    found["agents"] = [words for words in found["agents"] if words != "cost nothing"]
+    assert {name: words for name, words in found.items() if words} == {}
+    # The hour after an empty balance is not every rental's.
+    limits = vms_docs.markdown(vms_docs.find("limits"))
+    assert "stop one hour later unless credits arrive" not in limits or "with GPUs can end as soon as your balance is used up, without that hour" in limits
+
+
+def test_offers_say_what_a_start_costs(site):
+    listed = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"]
+    assert [item["start_charge"] for item in listed] == [None] * 4
+    site.charge_starts()
+    site.offers["owner_vm"]["gpu"]["notice"] = NOTICE
+    listed = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"]
+    assert [item["start_charge"] for item in listed] == [
+        {"amount_usd": amount, "back_hours": 4} for amount in (1.0, 10.0, 2.0, 12.0)]
+    lines = [" ".join(start_charge(count, workload)["lines"]) for workload, count in (("container", 1), ("container", 8), ("vm", 1), ("vm", 8))]
+    assert [item["notice"] for item in listed] == [*lines[:2], *(f"{NOTICE} {line}" for line in lines[2:])]
+    text = run("offers", "--kind", "gpu", "--profile", "vms").stdout
+    assert "$31.60/hr and $12.00 a start  Free now." in text and f"Please note for vm h200:8: {NOTICE} {lines[3]}" in text
+    assert WITHOUT.search(text) is None
+
+
+def test_a_container_with_a_start_charge_says_what_it_costs(site, saved):
+    """The site's sentences once, and none of the program's own about a start that costs nothing."""
+    site.charge_starts()
+    saved.count = 8
+    outcome = order("pytorch", "--gpu", "h200:8", "--ttl", "4h")
+    assert outcome.exit_code == 0, outcome.output
+    charge, result = start_charge(8, "container"), document(outcome)
+    for line in charge["lines"]:
+        assert outcome.stderr.count(line) == 1
+    assert "The rental ends by itself after the time you choose." in outcome.stderr
+    assert "$31.60/hr for 4 hours and $10.00 for the start, which you get back after 4 hours: $136.40 at most. If you stop it" in outcome.stderr
+    assert result["price"]["start_charge"] == {"amount_usd": 10.0, "back_hours": 4} and result["price"]["at_most_usd"] == 136.4
+    assert result["rental"]["start_charge"]["amount_usd"] == 10.0 and WITHOUT.search(outcome.output) is None
+    outcome = order("pytorch", "--gpu", "h200:8", "--ttl", "2h", "--name", "short")
+    assert ("$31.60/hr for 2 hours and $10.00 for the start: $73.20 at most. If you stop it earlier, you pay until then. You chose 2 hours, "
+            "so you don't get the start charge back unless you extend the rental to 4 hours or more.") in outcome.stderr
+
+
+@pytest.mark.parametrize("phase, rental, charge, lines", [
+    ("starting", {}, {}, ["Getting a GPU. You get the $10.00 start charge back if you stop it before a machine starts for it.",
+                          "$31.60/hr from when the machine is up. It ends about 2026-12-25T16:50:00Z."]),
+    ("starting", {}, {"has_machine": True}, [
+        "Getting a GPU. You paid the $10.00 start charge. The hourly price begins when the machine is up.",
+        "$31.60/hr from when the machine is up. It ends about 2026-12-25T16:50:00Z."]),
+    # Its image is loaded, or it waits for a key.
+    ("starting", {"running_at": "2026-12-25T13:50:00Z", "ends_at_estimated": False}, {"has_machine": True}, [
+        "Getting a GPU. You pay the hourly price for this time.",
+        "$31.60/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z."]),
+    ("running", {"running_at": "2026-12-25T13:50:00Z", "ends_at_estimated": False},
+     {"has_machine": True, "back_at": "2026-12-25T16:50:00Z", "back_in_time": True}, [
+         "$31.60/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z, and everything on it is erased then.",
+         "You get the $10.00 start charge back at 2026-12-25T16:50:00Z if it runs until then."]),
+    ("running", {"running_at": "2026-12-25T13:50:00Z", "ends_at_estimated": False, "low_balance": True, "balance_until": "2026-12-25T14:20:00Z"},
+     {"has_machine": True, "back_at": "2026-12-25T17:50:00Z"}, [
+         "$31.60/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z, and everything on it is erased then.",
+         "It ends before 2026-12-25T17:50:00Z, when you would get the $10.00 start charge back.",
+         "Your balance lasts until about 2026-12-25T14:20:00Z. Add credits before then, or the rental ends."]),
+    ("running", {"running_at": "2026-12-25T13:50:00Z", "ends_at_estimated": False},
+     {"has_machine": True, "outcome": "ran", "returned": True, "text": "The site says that it came back."}, [
+         "$31.60/hr since 2026-12-25T13:50:00Z. It ends at 2026-12-25T16:50:00Z, and everything on it is erased then.",
+         "The site says that it came back."]),
+    ("stopped", {"end_reason": "stopped", "message": "You ended this rental."}, {"has_machine": True, "outcome": "kept"}, ["You ended this rental."]),
+    ("stopped", {"end_reason": "balance_used_up", "message": "Your balance was used up, so the rental ended."}, {"outcome": "kept"},
+     ["Your balance was used up, so the rental ended."]),
+])
+def test_what_a_container_with_a_start_charge_says_of_itself(phase, rental, charge, lines):
+    raw = {"phase_label": "Getting a GPU", "rental": {
+        **container_rental(8, 10800), "balance_until": None, "early_end_wait_seconds": 0, **rental, "start_charge": paid_start(8, "container", **charge)}}
+    found = vms_gpus.container_lines({"phase": phase, "rental": vms_gpus.container_rental(raw)})
+    assert found == lines and WITHOUT.search(" ".join(found)) is None
+
+
+def test_a_vm_with_a_start_charge_says_what_it_costs(site):
+    """The review's sentences come from the site; what the program adds is right with both kinds of terms."""
+    rental = {"start_charge": start_charge(8, "vm"), "format_seconds": 300, "disk_keep_hours": 24, "disk_day": 0.1,
+              "limits": {"early_end_wait_seconds": 0}}
+    assert first_unlock.before_gpu_order(rental, 300, 8) is None
+    assert "this time is free" in first_unlock.before_gpu_order({**rental, "start_charge": None}, 300, 8)
+    for own_image in (False, True):
+        said = vms_gpus.review_lines(rental, 18000, own_image=own_image)
+        assert said[0] == "If nobody unlocks the VM within an hour, it stops, and you pay until then."
+        assert said[1].startswith("It stops 5 hours after the machine is up. 24 hours after it stops, the VM and everything")
+        assert len(said) == 2 and WITHOUT.search(" ".join(said)) is None
+    assert vms_gpus.review_lines({**rental, "start_charge": None}, 18000)[0].startswith("The charge starts when the new disk is ready.")
+    # Its next start is told by the VM's own rental, and the amount goes along.
+    site.charge_starts()
+    vm_id = rented_vm(site)
+    site.vms[vm_id]["rental"] = site._vm_rental(1, 100, "stopped", ended_at="x", end_reason="stopped", message="You stopped this VM.")
+    outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms", "--json")
+    assert outcome.exit_code == 0, outcome.output
+    assert site.bodies("/api/v1/vms/{vm_id}/{action}") == [{"ttl_seconds": 7200, "start_charge_usd": 2.0}]
+    assert outcome.stderr.count(start_charge(1, "vm")["lines"][0]) == 1 and "$3.95/hr for 2 hours and $2.00 for the start: $9.90 at most, and" in outcome.stderr
+    assert f"Unlock it as soon as it waits: vms vm unlock {vm_id}. You pay the hourly price from when the machine is up; if nobody" in outcome.stderr
+    assert "You get the $2.00 start charge back if you stop it before a machine starts for it." in outcome.stderr
+    assert WITHOUT.search(outcome.output) is None
+
+
+@pytest.mark.parametrize("run_, charge, lines", [
+    ({"phase": "waiting_for_gpu"}, {}, [
+        "It waits for a free GPU until 2026-12-25T14:46:41Z. You get the $12.00 start charge back if you stop it before a machine starts for it.",
+        "$31.60/hr from when the machine is up. It stops about 2026-12-25T16:13:21Z."]),
+    ({"phase": "starting"}, {"has_machine": True}, [
+        "It is starting. You paid the $12.00 start charge. The hourly price begins when the machine is up.",
+        "$31.60/hr from when the machine is up. It stops about 2026-12-25T16:13:21Z."]),
+    # The site has not counted the charge yet.
+    ({"phase": "waiting_for_unlock"}, {"has_machine": True}, [
+        "It waits for your unlock. You are charged while it waits. If nobody unlocks it by 2026-12-25T14:46:41Z, it stops.",
+        "$31.60/hr from when the machine is up. It stops about 2026-12-25T16:13:21Z."]),
+    ({"phase": "waiting_for_unlock", "charged_from": "T", "charged_now": True, "ends_at_estimated": False}, {
+        "has_machine": True, "back_at": "2026-12-25T17:00:00Z"}, [
+        "It waits for your unlock. You are charged while it waits. If nobody unlocks it by 2026-12-25T14:46:41Z, it stops.",
+        "$31.60/hr since T. It stops at 2026-12-25T16:13:21Z.",
+        "It ends before 2026-12-25T17:00:00Z, when you would get the $12.00 start charge back."]),
+    ({"phase": "restarting", "charged_from": "T", "charged_now": True, "ends_at_estimated": False, "new_disk": False}, {"has_machine": True}, [
+        "It is restarting. It gets the GPUs back. You pay the hourly price for this time. With eight GPUs the whole machine restarts, "
+        "which takes longer. Then unlock it again.",
+        "Its end stays: at 2026-12-25T16:13:21Z."]),
+    ({"ended_at": "T", "phase": "stopped", "end_reason": "stopped", "message": "You stopped this VM.", "new_disk": False}, {"outcome": "kept"},
+     ["You stopped this VM."]),
+])
+def test_what_a_vm_with_a_start_charge_says_of_itself(site, run_, charge, lines):
+    site.charge_starts()
+    vm_id = rented_vm(site, 8)
+    site.vms[vm_id]["rental"] = site._vm_rental(8, 100, run_["phase"], **{name: value for name, value in run_.items() if name != "phase"})
+    site.vms[vm_id]["rental"]["run"]["start_charge"] = paid_start(8, "vm", **charge)
+    found = vms_gpus.vm_lines(vms_vms.vm_view(site.vms[vm_id]))
+    assert found == lines and WITHOUT.search(" ".join(found)) is None
+
+
+def test_the_new_disk_and_a_machine_that_restarts_by_itself(site):
+    site.charge_starts()
+    vm_id = rented_vm(site, 8)
+    for own, image in ((True, "image"), (False, "seed")):
+        site.vms[vm_id].update(source={"type": image}, access="client", rental=site._vm_rental(8, 100, "preparing_disk", charged_from="T", charged_now=True))
+        first = vms_gpus.vm_lines(vms_vms.vm_view(site.vms[vm_id]))[0]
+        assert first.startswith("Its new disk is being prepared. You are charged for this time. Leave the terminal open")
+        assert first.endswith("Otherwise the VM stops an hour after the disk is ready, and that hour is charged.") and vms_gpus.OWN_IMAGE not in first
+    # A restart that the machine caused is a pause.
+    site.vms[vm_id]["rental"] = site._vm_rental(8, 100, "restarting", charged_from="T", charged_now=False, new_disk=False)
+    assert "you are not charged until it is back" in vms_gpus.vm_lines(vms_vms.vm_view(site.vms[vm_id]))[0]
+
+
+def test_a_rental_keeps_the_terms_that_it_was_ordered_with(site):
+    """Ordered before a start cost something and shown after it: its own ``start_charge`` is null, the next start's isn't."""
+    site.charge_starts()
+    vm_id = rented_vm(site, new_disk=False, state="waiting_for_unlock")
+    site.vms[vm_id]["rental"].update(start_charge=start_charge(1, "vm"), notice=" ".join(start_charge(1, "vm")["lines"]))
+    site.vms[vm_id]["rental"]["run"]["start_charge"] = None
+    view = vms_vms.vm_view(site.vms[vm_id])
+    assert view["rental"]["start_charge"] == {"amount_usd": 2.0, "back_hours": 4} and view["rental"]["run"]["start_charge"] is None
+    assert vms_gpus.vm_lines(view)[0].startswith("It waits for your unlock. You pay from when it waits")
+    # An order that an older version of the program kept names no start charge at all.
+    kept = {name: value for name, value in container_rental(8, 3600).items()}
+    assert vms_gpus.container_lines({"phase": "starting", "rental": {**kept, "step": None}})[0].startswith("Starting. Starting is free.")
+
+
+def test_a_start_charge_belongs_to_the_price_an_agents_user_confirms(site, saved, monkeypatch):
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    saved.count = 1
+    one, yes = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}, {"confirm": True}
+    answers = [document for _failed, document in calls(
+        ("container_create", one), site.charge_starts, ("container_create", {**one, **yes}),     # it costs something since the price
+        ("container_create", one), ("container_create", {**one, **yes}),
+    )]
+    assert [answer.get("error", {}).get("code") for answer in answers] == [*["confirmation_required"] * 3, None]
+    before, told = answers[0]["error"]["details"]["quote"], answers[2]["error"]["details"]["quote"]
+    assert before["start_charge"] is None and before["at_most_usd"] == 7.9
+    assert told["start_charge"] == {"amount_usd": 1.0, "back_hours": 4} and told["at_most_usd"] == 8.9
+    assert "$3.95/hr for 2 hours and $1.00 for the start: $8.90 at most." in answers[2]["error"]["message"]
+    assert start_charge(1, "container")["lines"][0] in told["notice"] and len(site.containers) == 1
+
+
+@pytest.mark.parametrize("change", ["start", "price"])
+def test_an_order_that_got_dearer_since_it_was_confirmed_is_not_sent(site, saved, monkeypatch, change):
+    """The list is read, then the review: between the two the price can change."""
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    reviewed = site.op_container_review
+
+    def review(args, params, body, headers):
+        status, answer = reviewed(args, params, body, headers)
+        if change == "price":
+            answer["pricing"]["amount"] = 4.95
+        else:
+            answer["rental"]["start_charge"] = start_charge(1, "container")
+        return status, answer
+
+    site.op_container_review = review
+    one = {"image": "pytorch", "gpu": "h200", "ttl": "2h"}
+    _told, (failed, answered) = calls(("container_create", one), ("container_create", {**one, "confirm": True}))
+    assert failed and answered["error"]["code"] == "gpu_price_changed" and "Nothing was ordered." in answered["error"]["message"]
+    assert site.containers == {} and answered["error"]["exit_code"] == 6
+
+
+@pytest.mark.parametrize("status, code, exit_code", [
+    (409, "gpu_start_charge_unconfirmed", 6), (503, "gpu_start_charge_unconfirmed", 6), (500, "gpu_start_charge_of_a_later_site", 6),
+    (503, "gpu_start_charge_missing", 9), (409, "gpu_start_charge_changed", 6),
+])
+def test_one_start_of_a_vm_makes_one_try_of_its_charge(site, status, code, exit_code):
+    """A new try is a new charge. So a refused one is never sent again, whatever its status, and no script is told to do it. What is said
+    of the charge is the site's sentence alone. Orders: test_vms_orders.py."""
+    where = "/api/v1/vms/{vm_id}/{action}"
+    site.charge_starts()
+    vm_id = rented_vm(site)
+    site.vms[vm_id]["rental"] = site._vm_rental(1, 100, "stopped", ended_at="x", end_reason="stopped", message="You stopped this VM.")
+    # Each further try would be answered the same way.
+    site.answers += [("POST", where, Refusal(status, code, "The site's own sentence.")) for _ in range(6)]
+    outcome = run("vm", "start", vm_id, "--ttl", "2h", "--profile", "vms", "--json")
+    found = error(outcome)
+    assert (outcome.exit_code, found["code"], found["message"]) == (exit_code, code, "The site's own sentence.")
+    assert found["retryable"] is False and site.calls().count(("POST", where)) == 1 and "sending the same order again" not in outcome.stderr
+
+
+def test_what_is_said_of_a_start_charge_that_was_not_confirmed():
+    """It may have been taken: nothing says that it wasn't, that an account is locked, or that a script can go on by itself."""
+    from chutes.entrypoint import vms_docs, vms_mcp
+    from chutes.entrypoint import website_auth as auth
+
+    said = "Chutes didn't confirm the start charge, so nothing was started. If it was taken, you get it back. You can try again."
+    assert str(auth.BrokerRefusal(auth.OWNER_VM_PATH, 409, "gpu_start_charge_unconfirmed")).endswith(f": {said}")
+    guides = " ".join(" ".join(vms_docs.markdown(entry).split()) for entry in vms_docs.topics())
+    texts = [guides, vms_mcp.INSTRUCTIONS, *cli_contract._CODE_HINTS.values(), *auth.OWNER_VM_PROBLEMS.values()]
+    assert said.rstrip(".") in guides
+    assert not [text for text in texts if re.search(r"could not (?:be taken|take)|account is locked|wait for staff", text)]
+
+
+def test_the_usage_says_what_the_starts_cost(site):
+    site.usage[:] = [{"name": "trainer", "id": "x", "runtime": "owner-vm", "destination": "bare_metal", "hours": 4.0, "cost": 126.4, "started_at": 0,
+                      "start_charges": [{"started_at": "T", "amount": 12.0, "returned": True, "text": "The site says that it came back."}]}]
+    lines = vms_account.usage_lines({"month": "2026-12", "month_to_date": 126.4, "items": site.usage})
+    assert lines[-1] == "trainer: The site says that it came back."
+
+
+def test_the_most_a_rental_with_a_start_charge_can_cost():
+    start = {"amount_usd": 5.25, "back_hours": 4}
+    # It comes back after four hours: stopping just before that costs more than those four hours alone.
+    assert [vms_gpus.at_most(10.0, hours * 3600, start) for hours in (1, 2, 4, 5, 24)] == [15.25, 25.25, 45.25, 50.0, 240.0]
+    assert vms_gpus.at_most(10.0, 86400, {"amount_usd": 5.25, "back_hours": None}) == 245.25
+    assert vms_gpus.cost_line(10.0, 86400, start=start, vm=True) == (
+        "$10.00/hr for 24 hours and $5.25 for the start, which you get back after 4 hours: $240.00 at most, and its disk after the stop. "
+        "If you stop it earlier, you pay until then.")
+    assert vms_gpus.start_charge(None) is vms_gpus.start_charge({"amount": None}) is vms_gpus.start_charge({"container": None}) is None
 
 
 def test_the_lines_say_nothing_the_site_did_not():

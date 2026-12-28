@@ -174,6 +174,12 @@ This client adds:
 | `gpu_machine_freeing` | 9 | The last rental has ended, and the machine is being made ready; `retryable` |
 | `gpu_size_unavailable` | 9 | The site doesn't offer this size now; the message says why, or names the sizes it offers with their price |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
+| `gpu_price_changed` | 6 | The price changed between the list and the order; nothing was ordered |
+| `gpu_start_charge_changed` | 6 | A start costs something else than the command named; nothing was started |
+| `gpu_start_charge_unconfirmed` | 6 | Chutes didn't confirm the start charge, so nothing was started. If it was taken, you get it back. You can try again: that is a new start charge |
+| `gpu_start_charge_waiting` | 6 | Earlier start charges are still unconfirmed, so nothing was started |
+| `gpu_start_charge_not_taken` | 6 | Chutes refused the start charge: nothing was started, and nothing was taken |
+| `gpu_start_charge_missing` | 9 | The site can't say what a start costs, so these GPUs can't be rented now |
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
 | `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
 | `gpu_count_mismatch` | 6 | The site's review names another number of GPUs than you ordered; nothing was launched |
@@ -294,7 +300,7 @@ trust file (its keys are made on this computer), writes and verifies the key bac
 launches, waits and unlocks it (the backup the first unlock asks for goes into `DIR` too). The first
 unlock prepares the whole new disk, which takes minutes and grows with its size. The command says how
 long the site expects it to take, and once a minute that it goes on: don't stop the VM meanwhile. The
-site says whether that time is free, and the command passes it on, before the order and while it waits.
+site says whether that time is charged, and the command passes it on, before the order and while it waits.
 `vms volume create` uses a Chutes-managed key by default (`--key owner` to hold it yourself).
 
 `vms container ttl ID 2h` and `vms vm ttl ID 2h` move the end: from now, instead of when it would.
@@ -305,7 +311,7 @@ site says whether that time is free, and the command passes it on, before the or
 whether they are free:
 
 ```sh
-vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, available, reason}'
+vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, start_charge, available, reason}'
 vms run pytorch --gpu h200:8 --ttl 3h --root --egress --json # a container on all eight GPUs of a machine
 vms vm create --gpu h200:8 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
@@ -318,48 +324,52 @@ exits 9 and orders nothing.
   than you name. If the user wants fewer GPUs than the smallest size, say so and name its price before you order. Without `--gpu` no order takes a machine
   with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
-- **A notice:** `notice` on a size is what the site wants you to know before you order it, else null. The
-  commands print it before the order, and the result has it too. An agent tells its user.
-- **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. To start,
-  the balance has to cover an hour and the site's minimum (`balance_needed_usd`); below it the
+- **A notice:** `notice` on a size is what the site wants you to know before you order it, else null: also what a start
+  costs and from when you pay, where a start costs something. The commands print it before the order, and the result has it too. An
+  agent tells its user.
+- **The price** is `hourly_usd` for the whole size, with the vCPUs, memory and disk in it. Where a start costs something too,
+  `start_charge` names it (`amount_usd`), and after how many paid hours of the same rental you get it back (`back_hours`); else it is
+  null. To start, the balance has to cover `balance_needed_usd`; below it the
   command exits 7. Before it orders, the command says the most the chosen time can cost, on standard
   error; the result names it too (`price.at_most_usd`). A VM's disk costs on its own after the stop.
-- **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
+- **The time:** `--ttl` is 1h to 24h, counted from when the hourly price begins, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
-  it started running. You pay until you stop it.
-- **A container** is charged from when it runs. Starting takes a few minutes with one GPU and longer with eight (`start_seconds` in the
-  list). When it ends, everything on it is erased: copy the results out before (`vms cp`). If you end it before it runs, you can't rent
-  GPUs again for `rental.early_end_wait_seconds`: an hour, or 0 when you don't have to wait.
+  the hourly price began. You pay until you stop it.
+- **A container** takes a few minutes to start with one GPU and longer with eight (`start_seconds` in the
+  list). Before it orders, and in `vms get ID`, the command says from when you pay. When it ends, everything on it is erased: copy the
+  results out before (`vms cp`). If you end it before it runs, `rental.early_end_wait_seconds` says how long you can't rent GPUs again:
+  0 when you don't have to wait.
 - **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
   the size's disk unless you name less.
 - **Root and internet access** are as for every container: installing system packages needs root, downloading
   models needs internet access. Over MCP the price that you confirm names both.
-- **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
-  disk cost nothing. Before it orders, the command says how long the disk takes. With your own image, you also pay while the image is written to the
-  disk. Only after five starts in 24 hours that ended before their
-  disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again
-  (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock. Let the command that unlocks
+- **A VM** starts, waits for its first unlock and prepares its new disk; `vms vm create` does all of that. Before it orders, the
+  command says how long the disk takes and from when you pay. `vms vm get ID` says it too, and whether you are charged now
+  (`rental.run.charged_from`, `charged_now`). When you start it again
+  (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), unlock it as soon as it waits. Let the command that unlocks
   run until it ends, also while `rental.run.phase` is `preparing_disk` or `unlocked`. If it was interrupted, run it again on the same computer;
   otherwise the VM stops after an hour, and that hour is charged.
-  If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the
-  charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
+  If nobody unlocks it within an hour, it stops, and that hour is charged. `disk_keep_hours` after a stop, the VM and everything
   on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
   costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
 - **All eight** can be ordered only while nobody uses a GPU of the machine. Starting takes longer than with one, and
   the machine restarts after each run. `start_seconds` in the list says how long a start takes. When a VM with eight GPUs
-  restarts from inside, the whole machine restarts, which takes about 20 minutes. With one GPU a restart takes 3 to 4 minutes.
-- **A restart from inside a VM** keeps its disk. Then the VM has its GPUs back and waits for your unlock. You are not charged until it waits
-  for your unlock again. Its end stays, so that time is missing from the rental unless you move the end. At the sixth restart within an hour the VM is stopped.
+  restarts from inside, the whole machine restarts, which takes longer than with one.
+- **A restart from inside a VM** keeps its disk. Then the VM has its GPUs back and waits for your unlock. `vms vm get ID` says
+  whether you are charged meanwhile. Its end stays, so that time is missing from the rental unless you move the end. At the sixth restart within an hour the VM is stopped.
 - **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it says when
   GPUs are free again, run the same command again then, not before. Otherwise only when `retryable` is true, in a few minutes.
-- **When the machine fails** before a container runs (`rental.end_reason` is `machine_not_ready`), you are not charged. Once
+- **When the machine fails** before a container runs (`rental.end_reason` is `machine_not_ready`), the message says what you pay. Once
   the list says that the size is free, order it again: with a new idempotency key if you named one, else with the same command (`retryable` is true then).
-- **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and longer with eight (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
+- **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and longer with eight (a VM's disk adds to it). Exit 8 means that it is still starting: wait again. The hint says what that costs.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and
   `vms vm unlock ID --backup-dir DIR --passphrase-file FILE` with a new VM.
-- **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `at_most_usd`) and `rental`: a
+- **What becomes of a start charge:** `start_charge` in a container's `rental` and in a VM's `rental.run`, null where the start cost
+  nothing: `amount_usd`, `returned`, `back_at` (when you get it back if it runs until then), `has_machine` (stopped before that, you get
+  it back). `message` says it once the rental has ended.
+- **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `start_charge`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
   `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`, and once it
   ended `end_reason` with `message`) and `disk`. `vms vm wait ID` exits 1 when that run ends first.

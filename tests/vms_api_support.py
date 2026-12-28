@@ -249,6 +249,29 @@ def gpu_model(count):
     return {"count": count, "model": "NVIDIA H200", "vram_gb": 141}
 
 
+# Invented, like the sentences: a test's own amounts and hours.
+START_CHARGES = {("container", 1): 1.0, ("container", 8): 10.0, ("vm", 1): 2.0, ("vm", 8): 12.0}
+BACK_HOURS = 4
+
+
+def start_charge(count, workload):
+    """What a start costs, in the site's shape (``start_charge`` of a size, a review or a VM)."""
+    amount = START_CHARGES[workload, count]
+    return {
+        "amount": amount, "back_hours": BACK_HOURS,
+        "lines": [f"A start costs ${amount:.2f}.", f"You get it back after {BACK_HOURS} paid hours.", "The site's third sentence."],
+    }
+
+
+def paid_start(count, workload, **changes):
+    """The same of a rental, with what became of it."""
+    offer = start_charge(count, workload)
+    return {
+        **{name: offer[name] for name in ("amount", "back_hours")}, "outcome": "open", "returned": False, "returned_at": None,
+        "back_at": None, "back_in_time": False, "has_machine": False, "text": None, **changes,
+    }
+
+
 def gpu_rental():
     """The catalog's sizes with GPUs for a container (``/offers``: ``gpu_rental``), in the site's shape."""
     machines = {1: {"vcpus": 12, "memory_gib": 200, "cache_gib": 192}, 8: {"vcpus": 116, "memory_gib": 1684, "cache_gib": 1536}}
@@ -423,6 +446,8 @@ class ApiV1:
         self.operations = OPERATIONS
         # A plain container on GPUs; an encrypted image's review names a trust file's mode.
         self.gpu_trust_mode = "catalog-manifest"
+        # Whether a start of rented GPUs costs something (``charge_starts``).
+        self.starts_charged = False
 
     def offer_gpus(self):
         """This account may order GPUs: the catalog lists them and the document takes them."""
@@ -430,6 +455,32 @@ class ApiV1:
         self.operations = _operations(self.document)
         self.offers["gpu_rental"], self.offers["owner_vm"]["gpu"] = gpu_rental(), owner_vm_gpu()
         return self
+
+    def charge_starts(self):
+        """From now on each start of rented GPUs costs something, and nobody has to wait after an early stop."""
+        self.starts_charged = True
+        containers, vms = self.offers["gpu_rental"], self.offers["owner_vm"]["gpu"]
+        for block in (containers, vms):
+            block["limits"]["early_end_wait_seconds"] = 0
+        for size in containers["sizes"]:
+            count = size["gpu_count"]
+            size["start_charge"] = {workload: start_charge(count, workload) for workload in ("container", "vm")}
+            size["balance_needed"] = round(5 + gpu_price(count)["hourly"] + size["start_charge"]["container"]["amount"], 2)
+        for size in vms["sizes"]:
+            size["start_charge"] = start_charge(size["gpu"]["count"], "vm")
+            size["balance_needed"] = round(5 + size["price"]["hourly"] + size["start_charge"]["amount"], 2)
+        self.document["components"]["schemas"]["StartOptions"]["properties"]["start_charge_usd"] = {
+            "anyOf": [{"type": "number"}, {"type": "null"}]}
+        self.operations = _operations(self.document)
+        return self
+
+    def _vm_rental(self, count, disk_gb, phase, **run):
+        rental = vm_rental(count, disk_gb, phase, **run)
+        if self.starts_charged:
+            offer = start_charge(count, "vm")
+            rental.update(start_charge=offer, notice=" ".join(offer["lines"]), limits={**GPU_LIMITS, "early_end_wait_seconds": 0})
+            rental["run"].update(start_charge=paid_start(count, "vm"), balance_until=None)
+        return rental
 
     # -- transport ---------------------------------------------------------------------------
 
@@ -668,6 +719,9 @@ class ApiV1:
                 rental={**GPU_LIMITS, "balance_needed": round(3.95 * count + 5, 2)},
                 warnings=["The rental ends by itself after the time you choose."],
             )
+            if self.starts_charged:
+                answer["rental"].update(start_charge=start_charge(count, "container"), early_end_wait_seconds=0)
+                answer["warnings"] = [*answer["rental"]["start_charge"]["lines"], *answer["warnings"]]
         else:
             if body.get("tee_type") == "automatic" and len(self.offers["pool"]["tee_types"]) > 1:
                 raise Refusal(422, "pool_tee_ambiguous", "More than one bare-metal pool is offered. Choose one by "
@@ -698,6 +752,8 @@ class ApiV1:
         if count is not None:
             container.update(gpu=gpu_model(count), vcpus=None, memory_mib=None, phase_label="Getting a GPU",
                              rental=container_rental(count, (body or {}).get("ttl_seconds") or 86400))
+            if self.starts_charged:
+                container["rental"].update(start_charge=paid_start(count, "container"), balance_until=None, early_end_wait_seconds=0)
         self.containers[job_id] = container
         return 200, {"operation_id": review_id, "state": "completed", "deployment": copy.deepcopy(container),
                      "message": None}
@@ -713,7 +769,8 @@ class ApiV1:
             else:
                 item["server_id"] = "chute-1"
                 if item.get("rental"):
-                    item["rental"] = container_rental(item["gpu"]["count"], item["rental"]["seconds"], running=True)
+                    kept = {name: item["rental"][name] for name in ("start_charge", "balance_until", "early_end_wait_seconds") if name in item["rental"]}
+                    item["rental"] = {**container_rental(item["gpu"]["count"], item["rental"]["seconds"], running=True), **kept}
         return item
 
     def op_containers(self, args, params, body, headers):
@@ -866,6 +923,10 @@ class ApiV1:
             answer["rental"] = {"gpu": gpu_model(count), "price": gpu_price(count), "limits": dict(GPU_LIMITS),
                                 "balance_needed": round(3.95 * count + 5, 2), "start_seconds": START_SECONDS[count],
                                 "format_seconds": body["os_volume_gb"], "disk_day": 0.1, "disk_keep_hours": 24}
+            if self.starts_charged:
+                offer = start_charge(count, "vm")
+                answer["rental"].update(start_charge=offer, limits={**GPU_LIMITS, "early_end_wait_seconds": 0}, notice=" ".join(
+                    [*offer["lines"], "The site's sentence on a new disk."]))
         self.vm_reviews[review_id] = answer
         return 200, answer
 
@@ -876,7 +937,7 @@ class ApiV1:
               "os_volume_gb": review["os_volume_gb"], "release": review["release"], "state": "creating",
               "actions": ["stop"], **_options(body)}
         if review.get("gpu"):
-            vm.update(gpu=dict(review["gpu"]), rental=vm_rental(review["gpu"]["count"], review["os_volume_gb"], "waiting_for_gpu"))
+            vm.update(gpu=dict(review["gpu"]), rental=self._vm_rental(review["gpu"]["count"], review["os_volume_gb"], "waiting_for_gpu"))
         self.vms[review["vm_id"]] = vm
         return 200, {"vm": copy.deepcopy(vm)}
 
@@ -897,7 +958,7 @@ class ApiV1:
         if vm is None:
             raise Refusal(404, "not_found", "This VM was not found.")
         assert args["action"] == "start", "the program stops and deletes through its broker"
-        vm.update(state="starting", rental=vm_rental(vm["gpu"]["count"], vm["os_volume_gb"], "waiting_for_gpu", new_disk=False))
+        vm.update(state="starting", rental=self._vm_rental(vm["gpu"]["count"], vm["os_volume_gb"], "waiting_for_gpu", new_disk=False))
         return 200, copy.deepcopy(vm)
 
     # -- keys and device login --------------------------------------------------------------------

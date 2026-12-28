@@ -10,21 +10,21 @@
       "title": "Scripts and agents",
       "file": "agents.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/agents.md",
-      "sha256": "8d8349543e75153961c0901357e103bd28c7b2e0d9d15ce1c6240292849c4f39"
+      "sha256": "8d0bca3d101a58a7b91ab53ccd7d6f13c1b5531dfa9293fe4e791ede0e19c6d1"
     },
     {
       "id": "mcp",
       "title": "MCP server, skill and offline docs",
       "file": "mcp.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/mcp.md",
-      "sha256": "87823055fd7cbfb96152e3b01f22073118ebb6e4ca40d5ec91e09920df8df098"
+      "sha256": "500f375dd74c50fd8335cee359273d68acfd64528bfb6f30bd5dc436ad303708"
     },
     {
       "id": "skill",
       "title": "vms.chutes.ai with the `vms` command",
       "file": "SKILL.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/chutes/entrypoint/vms_docs/SKILL.md",
-      "sha256": "904e435335b1bca6356503c491c51f7f4bb40839b74bbaa71d609d05f27fc3d3"
+      "sha256": "0cb86babe921dbeec91e630e4069f873ffca9f3236448e57c3c57f9cda8deb57"
     },
     {
       "id": "start",
@@ -80,7 +80,7 @@
       "title": "Limits and billing",
       "file": "limits.md",
       "source": "https://vms.chutes.ai/docs/limits.md",
-      "sha256": "6b44c802841ab25b8908d70d6aa00238f444189ca4cf6b11195c8334ce12e3c6"
+      "sha256": "9a25e5d5ebd8d0e98c20ed43cf5deb9dd425fa77d8fc25785cc58a0fca66eb85"
     },
     {
       "id": "sandboxes",
@@ -122,7 +122,7 @@
       "title": "Owner VM commands",
       "file": "vm-commands.md",
       "source": "https://github.com/chutesai/chutes-vm-sdk/blob/main/docs/vm.md",
-      "sha256": "96166620628dc27cbe52a703ee526e5b2414cba2f49e8f2cb83e868862445f91"
+      "sha256": "fc7877f3d56cdac49c687a3b7fbeccbe212a636a0c3b7116bf64ad6985cfbea8"
     },
     {
       "id": "endpoint-commands",

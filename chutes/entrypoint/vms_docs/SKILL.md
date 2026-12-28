@@ -109,7 +109,9 @@ without.
 
 GPUs cost dollars per GPU and hour. Take them only when the user asked for GPUs, and name the price
 and the length first (`hourly_usd` times the hours). When the size in `vms offers --kind gpu --json` has a
-`notice`, tell the user that too, in full, before you order.
+`notice`, tell the user that too, in full, before you order. When it has a `start_charge`, each start costs
+its `amount_usd` at once, and that comes back once the same rental has had `back_hours` paid hours: name it too.
+To save it, run the next test in the rental that is already running.
 
 ```sh
 vms offers --kind gpu --json            # sizes: workload (container or vm), hourly_usd, available, reason
@@ -128,10 +130,12 @@ vms rm ID --yes --json                  # done: this ends the charge
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
   `--command "sleep infinity"` keeps it up. With `--no-egress` it can't download models or packages, and
   a container without root can't install system packages.
-- Starting takes a few minutes with one GPU and longer with eight (`start_seconds` in the list), and costs nothing.
+- Starting takes a few minutes with one GPU and longer with eight (`start_seconds` in the list).
   Give the command 30 minutes, 70 with eight, or use `--no-wait` and then
   `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
-  it before it runs means an hour's wait before the next rental.
+  it before it runs costs the start charge, or without one you may have to wait before the next rental.
+- With a `start_charge` the hourly price begins when the machine is up, so the image's download counts too, and the
+  rental ends when the balance is used up. Without one it begins when the container runs.
 - An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look
   at it, and end it with `vms rm ID --yes` or `vms vm stop ID`.
 - `order_unconfirmed` (exit 12): run the very same command again within 15 minutes. It goes on with that
@@ -140,13 +144,13 @@ vms rm ID --yes --json                  # done: this ends the charge
   wait ID --for locked` and `vms vm unlock ID --backup-dir vm-keys --passphrase-file pass.txt`. Without the id,
   run the same command again: with its `--idempotency-key` it goes on with that order, without one it orders nothing, exits
   6 (`order_unfinished`) and names it.
-- Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
-  and the site's minimum.
+- Exit 9: no GPU is free; the message says until about when. Exit 7: the balance is below what a start needs
+  (`balance_needed_usd` of the size).
 - A VM can have GPUs only while `vms offers --kind gpu --json` lists a size with `"workload": "vm"`. Without one, the
   order ends with exit 9 and nothing is made. With one: `vms vm create --gpu h200:8 --os-volume 300 --ttl 8h
-  --backup-dir vm-keys --passphrase-file pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
-  before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). With your own image, you
-  also pay while the image is written to the disk. A day after the stop the
+  --backup-dir vm-keys --passphrase-file pass.txt --json`. With a `start_charge`, the hourly price begins when the machine
+  is up: unlock the VM at once, because its wait for you and preparing its new disk are charged. Without one, it begins when
+  the new disk is ready. It ends when you stop the VM (`vms vm stop ID`), and the next start costs the `start_charge` again. A day after the stop the
   VM and everything on its disk are deleted for good (`rental.disk.erased_at` in `vms vm get`); starting it before that needs a free GPU.
   After `vms vm start ID --ttl 4h`, unlock it at once (`vms vm wait ID --for locked`, then
   `vms vm unlock ID`): the wait for an unlock is charged.

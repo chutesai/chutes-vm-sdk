@@ -1354,7 +1354,7 @@ def start(
     vm_id: str,
     profile: Optional[str] = typer.Option(None, help=_OWNER_PROFILE_HELP),
     ttl: Optional[str] = typer.Option(
-        None, "--ttl", help="A VM with GPUs: stop it this long after its charge starts, 1h to 24h (default 24h)."
+        None, "--ttl", help="A VM with GPUs: stop it this long after its hourly price begins, 1h to 24h (default 24h)."
     ),
 ):
     """Start a stopped owner-administered VM (it then waits for your unlock). One with GPUs starts when

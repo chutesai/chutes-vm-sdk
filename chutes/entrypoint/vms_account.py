@@ -471,6 +471,11 @@ def usage_lines(answer: dict, *, everything: bool = False) -> list:
             "  ".join(cell.rjust(width) if column > 3 else cell.ljust(width) for column, (cell, width) in enumerate(zip(row, widths)))
             for row in table
         ]
+    # What each start of rented GPUs cost, or that it came back: in the amounts above.
+    lines += [
+        f"{_inert(item.get('name') or item.get('id'))}: {_inert(start['text'])}" for item in rows
+        for start in item.get("start_charges") or () if isinstance(start, dict) and start.get("text")
+    ]
     other = None if total is None else total - sum(_number(item.get("cost")) or 0.0 for item in rows)
     if other is not None and not everything and other > 0.0001 * (len(rows) + 1):
         lines.append(f"The month's sum also has ${other:.4f} for endpoint traffic and sandbox VM time: --all lists them.")

@@ -155,6 +155,9 @@ def launch_body(profile: str, kind: str, ttl, labels) -> Optional[dict]:
 def _lost(exc) -> bool:
     """Whether the site may have done what this request asked for, although no answer says so."""
     if isinstance(exc, vms_api.ApiError):
+        if exc.code.startswith(cli_contract.START_CHARGE):
+            # The site says itself that nothing was started, and sending it again would be charged again.
+            return False
         return (exc.http_status or 0) >= 500 or exc.code in ("idempotency_in_progress", "idempotency_unresolved")
     return isinstance(exc, requests.RequestException)
 
@@ -200,7 +203,8 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
         pass
     if refused and absent:
         order.forget()
-        error.hint = "The order before this one was never taken. Run the command again for a new one."
+        if not error.code.startswith(cli_contract.START_CHARGE):
+            error.hint = "The order before this one was never taken. Run the command again for a new one."
         raise error
     if absent and error.http_status == 503 and _own_words(error) and not error.code.startswith("upstream_"):
         # The site answers for itself, and nothing came of the order.
@@ -226,7 +230,7 @@ def go_on(order, *, look, send, over, ask) -> bool:
     """Whether to go on with the kept order of an earlier command with the same choices
     (``vms_orders.order``). After a lost answer, or with the same named key, it is that order again: what came
     of it is there (``look``), or its very launch goes out once more (``send``). Not when it is ``over``, was
-    never taken, or is gone: then the command makes a new order. Any other kept order is one of GPUs whose
+    never taken, or is gone: then the command makes a new order, except after a refused start charge. Any other kept order is one of GPUs whose
     command didn't finish; while they are there nothing is ordered (``order_unfinished``). ``ask``: over MCP,
     whether the user agreed."""
     record = order.record
@@ -254,8 +258,9 @@ def go_on(order, *, look, send, over, ask) -> bool:
         _echo(f"{earlier} Sending that order again, not a second one.")
         try:
             launch = send_order(send, look, order)
-        except ERRORS:
-            if order.record is not None:
+        except ERRORS as exc:
+            if order.record is not None or cli_contract.classify(exc).code.startswith(cli_contract.START_CHARGE):
+                # A new order would be a new start charge: that takes a new command.
                 raise
             _echo("The site never took it, so this is a new order.")
             return False
@@ -353,7 +358,8 @@ def ordering(profile: str, kind: str, told: dict, key: Optional[str], goes_on, *
 def _interrupted(order, exit_code: int) -> cli_contract.CliError:
     kind, identifier, result = order.record["kind"], order.record["id"], order.record["result"]
     gpus = result.get("gpu") is not None
-    costs = f", and costs {vms_gpus.hourly_text(result['price']['hourly_usd'])} once it runs" if gpus else ""
+    during = "until it ends" if gpus and result["price"].get("start_charge") else "once it runs"
+    costs = f", and costs {vms_gpus.hourly_text(result['price']['hourly_usd'])} {during}" if gpus else ""
     return cli_contract.CliError(
         "interrupted",
         f"Stopped before the end. {KINDS[kind]} {identifier} {'was' if order.record['known'] else 'may have been'} ordered{costs}. "
@@ -391,7 +397,7 @@ def after_order(order, *, costs: Optional[str] = None):
         elif error.code == "gamma_stale":
             error.retryable, error.hint = False, f"Check this computer's clock. It still exists: {by_hand(kind, identifier)}."
         ended = found.get("phase") in STOPPED_PHASES or found.get("state") in ("stopping", "stopped", "failed", "deleted")
-        # A wait that timed out has a hint of its own: a start costs nothing, and ending it early has a price.
+        # A wait that timed out has a hint of its own, with what the start costs and what ending it early means.
         if costs and not ended and error.code != "wait_timeout":
             error.hint = f"{costs} {error.hint}" if error.hint else costs
             if cli_contract.json_mode():
@@ -636,7 +642,7 @@ def _failure(resource: dict, key: Optional[str] = None, orders_again: bool = Fal
     code = resource.get("failure_code") or "deployment_failed"
     capacity = "capacity" in str(code)
     rental = resource.get("rental") or {}
-    # The same order again can work: our machine failed before this one ran, and it wasn't charged.
+    # The same order again can work: our machine failed before this one ran, and it cost nothing.
     again = rental.get("end_reason") == vms_gpus.MACHINE_NOT_READY
     message = resource.get("message") or rental.get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
     return cli_contract.CliError(
@@ -1345,7 +1351,7 @@ def _order_container(
         has = access(size["defaults"], endpoint, root, egress)
         vms_gpus.ask(profile, "container_create", wanted, ttl, lambda: vms_gpus.quote(
             f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0,
-            notice=size["notice"], access=has, access_text=access_line(has, root, egress, endpoint),
+            notice=size["notice"], access=has, access_text=access_line(has, root, egress, endpoint), start=size["start_charge"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size)
     deadline = began + (timeout or wait_seconds)
@@ -1409,6 +1415,8 @@ def _order_container(
         raise vms_gpus.count_mismatch(size["gpu"], reviewed.get("gpu_count"))
     if size is not None:
         hourly = vms_gpus._number((review.get("pricing") or {}).get("amount")) or size["hourly_usd"]
+        start = vms_gpus.reviewed_start(review, size)
+        vms_gpus.check_price(size, hourly, start)
     elif place["where"] == "cloud":
         hourly = vms_account.cloud_hourly(pricing, place["offer"])
     else:
@@ -1435,9 +1443,10 @@ def _order_container(
             _echo(vms_gpus.notice_line(size["notice"]))
         # The site's own words on a rental: when it is charged, when it ends and what is erased then.
         for warning in review.get("warnings") or ():
-            _echo(warning)
+            if str(warning) not in (size["notice"] or ""):
+                _echo(warning)
         length = (options or {}).get("ttl_seconds") or size["seconds"]["default"]
-        _echo(vms_gpus.cost_line(hourly, length))
+        _echo(vms_gpus.cost_line(hourly, length, start=start))
     # A volume with a Chutes-managed key opens only for the images (and SSH keys) its approval
     # names: --volume with this image is the owner's choice of both, so the save signs that
     # approval (the reviewed digest and this client's key) before the launch, as `trust save --yes`.
@@ -1501,7 +1510,7 @@ def _order_container(
         result.update(gpu=size["gpu"], rental=None, ttl_seconds=length, notice=size["notice"])
         result["price"].update(
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
-            at_most_usd=vms_gpus.at_most(hourly, length),
+            start_charge=start, at_most_usd=vms_gpus.at_most(hourly, length, start),
         )
     if easy is not None:
         result["easy_connect"] = {"ssh_key_id": easy["id"], "ssh_key_name": easy["name"],
@@ -1535,7 +1544,8 @@ def _finish_container(profile: str, order, *, wait: bool, deadline: float, openi
     deployment_id, job_id, runtime = result["id"], result["job_id"], result["runtime"]
     gpu, easy = result.get("gpu"), result.get("easy_connect")
     owner_volume, phrase = opening
-    costs = vms_gpus.goes_on("container", deployment_id, result["price"]["hourly_usd"]) if gpu is not None else None
+    costs = vms_gpus.goes_on(
+        "container", deployment_id, result["price"]["hourly_usd"], result["price"].get("start_charge")) if gpu is not None else None
     if not wait:
         if not fresh:
             with contextlib.suppress(*ERRORS):

@@ -13,6 +13,7 @@ import os
 import signal
 import time
 import types
+import uuid
 
 import pytest
 import requests
@@ -165,6 +166,35 @@ def test_a_named_key_wants_its_own_answer_also_when_that_has_ended(shop, monkeyp
     shop.site.containers[identifier]["state"] = "stopped"
     outcome = shop.order("container", *named)
     assert document(outcome)["id"] == identifier and len(shop.made("container")) == 1 and kept() == []
+
+
+@pytest.mark.parametrize("lost_first", [False, True])
+@pytest.mark.parametrize("status, code, exit_code", [
+    (409, "gpu_start_charge_unconfirmed", 6), (503, "gpu_start_charge_unconfirmed", 6), (500, "gpu_start_charge_of_a_later_site", 6),
+    (503, "gpu_start_charge_missing", 9),
+])
+@pytest.mark.parametrize("what", ["container with GPUs", "VM with GPUs"])
+def test_one_command_makes_one_try_of_a_start_charge(shop, what, status, code, exit_code, lost_first):
+    """A new try is a new charge. So a refused one is never sent again, whatever its status, and no script is told to do it. What is said
+    of the charge is the site's sentence alone. Only a request without any answer goes out again, as the same one: with its own key."""
+    shop.site.charge_starts()
+    keys, answers = [], [requests.ConnectionError("lost")] if lost_first else []
+
+    def launch(args, params, body, headers):
+        keys.append(headers["Idempotency-Key"])
+        raise answers.pop(0) if answers else Refusal(status, code, "The site's own sentence.")
+
+    shop.site.op_container_launch = shop.site.op_vm_launch = launch
+    outcome = shop.order(what)
+    found = error(outcome)
+    assert (outcome.exit_code, found["code"], found["message"]) == (exit_code, code, "The site's own sentence.")
+    assert len(keys) == 1 + lost_first and len(set(keys)) == 1 and shop.made(what) == [] == kept()
+    assert found["retryable"] is False and outcome.stderr.count("sending the same order again") == lost_first
+    if code == "gpu_start_charge_unconfirmed":
+        assert found["hint"] == "If you name an idempotency key, take a new one for the next try."
+    # The next command is a try of its own.
+    shop.order(what)
+    assert len(set(keys)) == 2
 
 
 def test_after_an_answer_the_same_command_is_a_new_order(shop):
@@ -443,6 +473,48 @@ def test_an_order_that_never_arrived_is_forgotten(shop, monkeypatch):
     assert "The site never took it, so this is a new order." in outcome.stderr
 
 
+@pytest.mark.parametrize("named", [False, True])
+@pytest.mark.parametrize("status, code, sent", [
+    (409, "gpu_start_charge_unconfirmed", 1), (503, "gpu_start_charge_unconfirmed", 1), (409, "gpu_start_charge_waiting", 1),
+    (409, "gpu_start_charge_not_taken", 1), (409, "gpu_start_charge_changed", 1), (503, "gpu_start_charge_missing", 1),
+    (409, "gpu_machine_taken", 2),
+])
+@pytest.mark.parametrize("what", ["container with GPUs", "VM with GPUs"])
+def test_the_same_command_after_a_lost_order_makes_one_try_of_a_start_charge(shop, monkeypatch, what, status, code, sent, named):
+    """The first command got no answer at all, and the second one is refused: with any other refusal it makes
+    a new order, but a new start charge takes a new command."""
+    shop.site.charge_starts()
+    keys, silent = [], [True]
+
+    def launch(args, params, body, headers):
+        keys.append(headers["Idempotency-Key"])
+        raise requests.ConnectionError("lost") if silent[0] else Refusal(status, code, "The site's own sentence.")
+
+    def read(name):
+        now = getattr(shop.site, name)
+
+        def step(*args):
+            if silent[0]:
+                raise requests.ConnectionError("lost")
+            return now(*args)
+        return step
+
+    for name in ("op_container", "op_vm"):
+        monkeypatch.setattr(shop.site, name, read(name))
+    for name in ("op_container_launch", "op_vm_launch"):
+        monkeypatch.setattr(shop.site, name, launch)
+    more = ["--idempotency-key", str(uuid.uuid4())] if named else []
+    assert error(shop.order(what, *more))["code"] == "order_unconfirmed" and len(kept()) == 1
+    silent[0], before = False, len(keys)
+    outcome = shop.order(what, *more)
+    found = error(outcome)
+    assert found["code"] == code and "The site's own sentence." in found["message"] and shop.made(what) == []
+    assert len(keys) - before == sent and keys[before] == keys[0] and kept() == []
+    assert ("so this is a new order" in outcome.stderr) == (sent == 2)
+    if sent == 1:
+        assert found["retryable"] is False
+
+
 def test_an_order_that_never_arrived_goes_out_again_as_it_was(shop, monkeypatch):
     """Within its review's time: the very same launch, whatever the site offers by now."""
     launch = shop.site.op_container_launch
@@ -478,15 +550,17 @@ def test_the_site_offers_something_else_by_now(shop, monkeypatch, what, change):
 
 
 @pytest.mark.parametrize("what", ["container", "container with GPUs", "VM", "VM with GPUs"])
-@pytest.mark.parametrize("how", ["Ctrl+C", "told to end"])
-def test_a_command_stopped_while_it_waits_names_what_it_ordered(shop, monkeypatch, what, how):
-    """By hand, or by the time limit of an agent's shell."""
+@pytest.mark.parametrize("how, paid", [("Ctrl+C", False), ("told to end", False), ("Ctrl+C", True)])
+def test_a_command_stopped_while_it_waits_names_what_it_ordered(shop, monkeypatch, what, how, paid):
+    """By hand, or by the time limit of an agent's shell. With a start charge GPUs cost before they run too."""
+    if paid:
+        shop.site.charge_starts()
     stopped(monkeypatch, what, how)
     outcome = shop.order(what, "--wait")
     found, (identifier,) = error(outcome), shop.made(what)
     assert (outcome.exit_code, found["code"], found["retryable"]) == (130 if how == "Ctrl+C" else 143, "interrupted", False)
     assert found["details"]["resource"]["id"] == identifier and f"{identifier} was ordered" in found["message"]
-    assert ("and costs $31.60/hr once it runs" in found["message"]) is ("GPUs" in what)
+    assert (f"and costs $31.60/hr {'until it ends' if paid else 'once it runs'}" in found["message"]) is ("GPUs" in what)
     ends = {"VM": f"vms vm delete {identifier} --yes", "VM with GPUs": f"vms vm stop {identifier}"}
     assert f"go on with it, {ends[what]} ends it." in found["message"] if what in ends else (
         f"vms wait {identifier} --for verified goes on with it, vms rm {identifier} --yes ends it." in found["message"])
@@ -680,13 +754,16 @@ def test_a_review_of_other_gpus_is_not_launched(shop, monkeypatch, what):
     assert "You ordered 8 ×" in error(outcome)["message"] and "names 1. Nothing was launched." in error(outcome)["message"]
 
 
-def test_a_container_that_does_not_verify_goes_on_costing_and_the_error_says_so(site, saved):  # noqa: F811
+@pytest.mark.parametrize("paid, during", [(False, "while it runs"), (True, "until it ends")])
+def test_a_container_that_does_not_verify_goes_on_costing_and_the_error_says_so(site, saved, paid, during):  # noqa: F811
+    if paid:
+        site.charge_starts()
     saved.count = 1
     outcome = run("container", "create", "pytorch", "--gpu", "h200:8", "--profile", "vms", "--json")
     found = error(outcome)
     (identifier,) = site.containers
     assert outcome.exit_code == 10 and found["details"]["resource"]["id"] == identifier and found["details"]["idempotency_key"]
-    words = f"Container {identifier} still exists and costs $31.60/hr while it runs. vms rm {identifier} --yes ends it."
+    words = f"Container {identifier} still exists and costs $31.60/hr {during}. vms rm {identifier} --yes ends it."
     assert words in found["hint"] and words in outcome.stderr
     for command in (["verify", identifier], ["wait", identifier, "--for", "verified"]):
         assert run(*command, "--profile", "vms").exit_code == 10

@@ -18,6 +18,7 @@ Usage is charged to your Chutes balance every 5 minutes, at the prices in Billin
 - Importing a public image needs at least $5 available too.
 - Add credits on chutes.ai, under Settings, Billing. [Billing](https://vms.chutes.ai/billing/) shows your balance, your charges per day and a line per instance.
 - When your balance runs out, new launches are refused at once, and running containers, VMs, endpoints and sandboxes stop one hour later unless credits arrive. On an account whose balance has never paid a charge, they stop ten minutes later. Volumes, VM disks and images are kept and still charged. Nothing is deleted.
+- A container or VM with GPUs can end as soon as your balance is used up, without that hour. What is on such a container is erased then. When your balance gets low, its page says which applies.
 
 ## What is charged
 

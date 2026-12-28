@@ -341,7 +341,8 @@ def error_from(status: int, headers, body, *, method: str, path: str) -> ApiErro
         _inert(message),
         exit_code=exit_code,
         http_status=status,
-        retryable=retryable or exit_code in (cli_contract.EXIT_RATE_LIMITED, cli_contract.EXIT_PLATFORM),
+        retryable=not code.startswith(cli_contract.START_CHARGE)
+        and (retryable or exit_code in (cli_contract.EXIT_RATE_LIMITED, cli_contract.EXIT_PLATFORM)),
         retry_after=retry_after,
         hint=cli_contract._CODE_HINTS.get(code) or cli_contract._HINTS.get(exit_code),
         request_id=request_id,

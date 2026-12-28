@@ -119,8 +119,8 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 ### GPUs
 
 `offers` with `kind: "gpu"` lists the GPU sizes, their price per hour and whether they are free.
-`container_create` and `vm_create` take one with `gpu: "h200"`, and only then: no tool chooses GPUs by
-itself. A VM can have GPUs only while the list has a size with `workload: "vm"`. `ttl` is required with
+`container_create` and `vm_create` take one with `gpu: "h200"`, or `gpu: "h200:8"` for all eight of a machine, and
+only then: no tool chooses GPUs by itself. A VM can have GPUs only while the list has a size with `workload: "vm"`. `ttl` is required with
 them: without it nothing is ordered (`gpu_length_required`). `container_create` gives a container
 internet access unless `egress` is false, and root as the site says for the place (`defaults` in `offers`)
 unless `root` is set. The answer that you confirm names both.

@@ -34,7 +34,7 @@ READ_TRIES = 4
 ASIDE_SECONDS = 5
 DEFAULT_TIMEOUT = 1800
 CREATE_TIMEOUT_HELP = (
-    "How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs longer for a "
+    "How long to wait: seconds, or 90s, 10m, 1h (default 30m; longer with eight GPUs and, with GPUs, for a "
     "large disk)."
 )
 NAME = re.compile(r"[a-z][a-z0-9-]{2,63}")
@@ -450,6 +450,9 @@ def _order_vm(
         notice = vms_gpus.notice(review.get("rental"), size)
         if notice:
             _echo(vms_gpus.notice_line(notice))
+        prepares = first_unlock.before_gpu_order(review.get("rental"), disk, ordered["count"])
+        if prepares:
+            _echo(prepares)
         for line in (*vms_gpus.review_lines(review.get("rental"), length, own_image=image_id is not None),
                      vms_gpus.cost_line(size["hourly_usd"], length, vm=True)):
             _echo(line)

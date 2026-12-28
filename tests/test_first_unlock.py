@@ -43,6 +43,22 @@ def test_no_number_without_a_usable_one(numbers):
                     "Writing your image comes on top. Leave this command running.")
 
 
+@pytest.mark.parametrize("seconds, disk, count, words", [
+    (1223, 1800, 8, "about 20 minutes for 1800 GiB"),
+    (1260.4, 1800, 8, "about 21 minutes for 1800 GiB"),
+    (72, 100, 1, "about 2 minutes for 100 GiB, longer when other VMs prepare theirs at the same time"),
+    (0, 20, 1, "about 2 minutes for 20 GiB, longer when other VMs prepare theirs at the same time"),
+])
+def test_before_an_order_with_gpus(seconds, disk, count, words):
+    assert first_unlock.before_gpu_order({"format_seconds": seconds}, disk, count) == (
+        f"The first unlock prepares the whole disk: {words}. A larger disk takes longer, and this time is free.")
+
+
+@pytest.mark.parametrize("rental", [None, {}, [], *({"format_seconds": value} for value in (None, "72", True, -1, float("nan"), 10**400))])
+def test_nothing_before_an_order_with_gpus_without_a_usable_number(rental):
+    assert first_unlock.before_gpu_order(rental, 100, 1) is None
+
+
 FREE = {"minutes": 60, "starts": 5, "hours": 5}
 UNTIL = "This is free until the disk is ready, at the latest until Dec 27, 15:20 UTC. Then you are charged."
 

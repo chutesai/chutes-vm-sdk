@@ -269,7 +269,7 @@ Ttl = Annotated[
 ]
 Gpu = Annotated[
     Optional[str],
-    Field(description="GPUs by the hour, only when the user asked for them: h200 is one, "
+    Field(description="GPUs by the hour, only when the user asked for them: h200 (one) or h200:8 (all eight of a machine), "
                       "as offers with kind gpu lists them with their price and whether they are free."),
 ]
 Length = Annotated[
@@ -422,7 +422,7 @@ def build_server(profile: Optional[str] = None):
         labels: Labels = None,
         confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until it runs and is verified.")] = True,
-        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m).")] = None,
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m, with eight longer).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):
@@ -631,7 +631,7 @@ def build_server(profile: Optional[str] = None):
         confirm: ConfirmPrice = False,
         wait: Annotated[bool, Field(description="Wait until the VM waits for its unlock.")] = True,
         unlock: Annotated[bool, Field(description="Unlock it once it waits.")] = True,
-        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; with GPUs longer for a large disk).")] = None,
+        timeout: Annotated[Optional[str], Field(description="How long to wait: seconds, or 90s, 10m, 1h (default 30m; longer with eight GPUs and, with GPUs, for a large disk).")] = None,
         idempotency_key: IdempotencyKey = None,
     ):
         def order(**given):

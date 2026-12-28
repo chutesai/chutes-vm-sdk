@@ -33,7 +33,7 @@ LISTED = "GPUs by the hour: vms offers --kind gpu."
 # the same command must ask for the same disk again.
 VM_DISK_GB = 100
 GPU_HELP = (
-    "GPUs by the hour: h200 is one, as vms offers --kind gpu lists them. "
+    "GPUs by the hour: h200 (one) or h200:8 (all eight of a machine), as vms offers --kind gpu lists them. "
     "Without it, never a machine with GPUs."
 )
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
@@ -754,6 +754,10 @@ def kept_line(resource: dict) -> Optional[str]:
     return f"{gone(f'{keep} hours after the stop')}{until(day)} {NEEDS_GPU} vms vm get {resource.get('id')} says when."
 
 
+# As the website says it.
+WHOLE_RESTART = "With eight GPUs the whole machine restarts, which takes about 20 minutes."
+
+
 def _unlock_wait(run: dict) -> str:
     """The wait for the owner's unlock. After a restart the rental can end first: then its end, which stands
     beside the price, is the only one."""
@@ -779,8 +783,9 @@ def vm_lines(resource: dict) -> list:
         elif run["phase"] == "waiting_for_unlock":
             lines.append(_unlock_wait(run))
         elif restarting:
-            gpus = "the GPU" if _dict(resource.get("gpu")).get("count") == 1 else "the GPUs"
-            lines.append(f"It is restarting. It gets {gpus} back, and you are not charged until it is back. Then unlock it again.")
+            count = _dict(resource.get("gpu")).get("count")
+            gpus, whole = "the GPU" if count == 1 else "the GPUs", f" {WHOLE_RESTART}" if count == 8 else ""
+            lines.append(f"It is restarting. It gets {gpus} back, and you are not charged until it is back.{whole} Then unlock it again.")
         elif run["phase"] == "preparing_disk":
             lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else ""))
         if run["charged_from"]:

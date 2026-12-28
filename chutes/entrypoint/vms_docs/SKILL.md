@@ -119,14 +119,15 @@ vms cp ID:/tmp/results ./results        # before it ends: everything on it is er
 vms rm ID --yes --json                  # done: this ends the charge
 ```
 
-- `--gpu h200` is one GPU. Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
+- `--gpu h200` is one GPU, `--gpu h200:8` all eight of a machine. Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
   again. `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:
   `--command "sleep infinity"` keeps it up. With `--no-egress` it can't download models or packages, and
   a container without root can't install system packages.
-- Starting takes a few minutes and costs nothing. Give the command 30 minutes, or use `--no-wait` and then
+- Starting takes a few minutes with one GPU and longer with eight (`start_seconds` in the list), and costs nothing.
+  Give the command 30 minutes, 70 with eight, or use `--no-wait` and then
   `vms wait ID --for verified --json`. Exit 8: it is still starting, so wait again. Don't remove it: ending
   it before it runs means an hour's wait before the next rental.
 - An error after the order names the container or VM in `error.details.resource`: it goes on costing. Look

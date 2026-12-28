@@ -54,7 +54,7 @@ _sleep = time.sleep
 _monotonic = time.monotonic
 
 TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m)."
-CREATE_TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m)."
+CREATE_TIMEOUT_HELP = "How long to wait: seconds, or 90s, 10m, 1h (default 10m; with a GPU 30m, with eight longer)."
 IDEMPOTENCY_HELP = (
     "Send the same key to retry safely: a replay returns the first result (default: a new key, "
     "printed in the result and in a failure's details). Also CHUTES_VMS_IDEMPOTENCY_KEY."

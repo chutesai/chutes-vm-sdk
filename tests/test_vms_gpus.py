@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import copy
 import json
+import re
 import time
 import types
 import uuid
@@ -15,7 +16,7 @@ import pytest
 import requests
 
 from chutes import cli_contract
-from chutes.entrypoint import vms_containers, vms_gpus, vms_vms
+from chutes.entrypoint import vms_containers, vms_docs, vms_gpus, vms_vms
 from test_owner_vm_gpu import gpus
 from test_vms_api_cli import Saved, api, document, error, no_terminal, run  # noqa: F401 - fixtures
 from vms_api_support import (
@@ -470,7 +471,10 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
                       "since 2026-12-25T14:00:00Z. It stops at 2026-12-25T19:00:00Z."):
             assert words in outcome.stderr
         assert result["notice"] == NOTICE and outcome.stderr.count(f"Please note: {NOTICE}") == 1
-        assert outcome.stderr.index(NOTICE) < outcome.stderr.index("The charge starts when")
+        prepares = "The first unlock prepares the whole disk: about 5 minutes for 300 GiB"
+        prepares += "" if count == 8 else ", longer when other VMs prepare theirs at the same time"
+        prepares += ". A larger disk takes longer, and this time is free.\n"
+        assert outcome.stderr.index(NOTICE) < outcome.stderr.index(prepares) < outcome.stderr.index("The charge starts when")
         assert "With your own image" not in outcome.stderr
         # The command launches the VM and writes the backups itself: no next step of the website's.
         assert "Your client created this VM's keys; they never leave this computer" in outcome.stderr
@@ -566,7 +570,23 @@ def test_a_restart_says_that_it_costs_nothing(site):
         "Its end stays: at 2026-12-28T08:25:18Z.",
     ]
     several = {**vms_vms.vm_view(site.vms[vm_id]), "gpu": {"identifier": "h200", "count": 2}}
-    assert vms_gpus.vm_lines(several)[0].startswith("It is restarting. It gets the GPUs back, and you are not charged until")
+    assert vms_gpus.vm_lines(several)[0] == (
+        "It is restarting. It gets the GPUs back, and you are not charged until it is back. Then unlock it again.")
+
+
+def test_a_restart_with_eight_gpus_says_how_long_the_machine_takes(site):
+    # The run says "restarting" the whole time, also once the VM's own state is "starting".
+    vm_id = rented_vm(site, 8, state="starting", phase="restarting", new_disk=False, charged_from="2026-12-28T07:25:18Z",
+                      ends_at="2026-12-28T11:25:18Z", ends_at_estimated=False, wait_until=None)
+    site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
+    first, end = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
+    minutes = re.fullmatch(
+        "It is restarting. It gets the GPUs back, and you are not charged until it is back. With eight GPUs the whole machine "
+        "restarts, which takes about ([1-9][0-9]) minutes. Then unlock it again.", first)
+    assert minutes and end == "Its end stays: at 2026-12-28T11:25:18Z."
+    # The guide for agents names the same time.
+    guide = " ".join(vms_docs.markdown(vms_docs.find("agents")).split())
+    assert f"restarts from inside, the whole machine restarts, which takes about {minutes[1]} minutes." in guide
 
 
 def test_the_wait_for_a_deletion_goes_on_while_it_is_deleted(site, monkeypatch):

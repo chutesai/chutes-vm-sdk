@@ -300,19 +300,20 @@ site says whether that time is free, and the command passes it on, before the or
 
 ## GPUs by the hour
 
-`vms offers --kind gpu` lists the GPU sizes for containers and VMs with the price per hour, the machine,
-and whether they are free:
+`vms offers --kind gpu` lists the GPU sizes for containers and VMs, one GPU or all eight of a machine, with the
+price per hour, the machine, and whether they are free:
 
 ```sh
 vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, available, reason}'
 vms run pytorch --gpu h200 --ttl 3h --root --egress --json   # one GPU in a container
+vms run pytorch --gpu h200:8 --ttl 6h --root --egress --json # all eight of a machine
 vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
 
 A VM can have GPUs only while the list has a size with `"workload": "vm"`. Without one, `vms vm create --gpu`
 exits 9 and orders nothing.
 
-- **The size:** `--gpu h200` is one GPU, `h200:1` in the list. Without `--gpu` no order takes a machine
+- **The size:** `--gpu h200` is one GPU, `h200:1` in the list, and `--gpu h200:8` all eight of a machine. Without `--gpu` no order takes a machine
   with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
 - **A notice:** `notice` on a size is what the site wants you to know before you order it, else null. The
@@ -340,9 +341,13 @@ exits 9 and orders nothing.
   charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
   on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
   costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
+- **All eight** can be ordered only while nobody uses a GPU of the machine. Starting takes longer than with one, and
+  the machine restarts after each run. `start_seconds` in the list says how long a start takes. When a VM with eight GPUs
+  restarts from inside, the whole machine restarts, which takes about 20 minutes. The user is not charged in between, and
+  the VM's end stays.
 - **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it says when
   GPUs are free again, run the same command again then, not before. Otherwise only when `retryable` is true, in a few minutes.
-- **The wait:** without `--timeout` the commands wait 30 minutes (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
+- **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and longer with eight (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and
   `vms vm unlock ID --backup-dir DIR --passphrase-file FILE` with a new VM.

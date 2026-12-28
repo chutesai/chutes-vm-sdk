@@ -2,6 +2,8 @@
 makes vms its default profile lists only the site's commands and no ``--profile`` option; every
 hidden command and option still works. Without the marker everything is listed."""
 
+import json
+
 import pytest
 import typer
 from typer.testing import CliRunner
@@ -87,6 +89,17 @@ def test_the_site_s_help_texts():
     assert root.commands["vm"].help == (
         "Owner VMs: unlock, key backups, Stop, Start, images and data volumes."
     )
+
+
+def test_the_version_is_doctor_s(vms_bundle):
+    from chutes.entrypoint import doctor
+
+    shown = CliRunner().invoke(cli.app, ["--version"])
+    assert shown.exit_code == 0 and shown.output.strip() == doctor.check_client()["detail"] == f"chutes {doctor.client_version()}"
+    answer = json.loads(CliRunner().invoke(cli.app, ["--version", "--json"]).stdout)
+    assert answer["ok"] is True and answer["name"] == "chutes" and answer["version"] == doctor.client_version()
+    # Without anything the help is shown, as before.
+    assert "Usage" in CliRunner().invoke(cli.app, []).output
 
 
 def test_a_site_s_run_is_container_create(vms_bundle):

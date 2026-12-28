@@ -1168,14 +1168,19 @@ GPU_FAILURES = {
     "vm_gpu_not_offered": "VMs of this size are not open to your account, so it did not start.",
     "vm_gpu_release_changed": "The system of its machine was changed, so the VM was stopped. Start it again.",
     "vm_gpu_launch_failed": "Its machine could not start the VM. Start it again.",
+    **dict.fromkeys(
+        ("vm_gpu_single_rented", "vm_gpu_board_rented", "vm_gpu_board_restarts", "vm_gpu_freeing"),
+        "Another rental took the server at the same moment, so the VM did not start. Start it later.",
+    ),
+    "vm_gpu_size_closed": "The machine with this VM's disk is not rented in this size any more, so the VM did not start.",
 }
 _STOP_DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}(?::[A-Za-z0-9_]{1,128})?")
 
 
 def stop_line(answer) -> Optional[str]:
     """The sentence for a stopped VM's ``stop_cause`` (and, for ``start_failed``, its
-    ``stop_detail`` code) or for the ``failure_code`` of a VM with GPUs, or None when the answer names
-    none. Codes only, never free text."""
+    ``stop_detail`` code) or for its ``failure_code``, or None when the answer names
+    neither. Codes only, never free text."""
     if not isinstance(answer, dict) or answer.get("state") not in ("stopped", "failed"):
         return None
     failure = answer.get("failure_code")
@@ -1185,7 +1190,7 @@ def stop_line(answer) -> Optional[str]:
         return None
     cause, detail = answer.get("stop_cause"), answer.get("stop_detail")
     if not isinstance(cause, str) or not _CODE.fullmatch(cause):
-        return None
+        return f"Stopped: the VM failed ({failure})." if isinstance(failure, str) and _CODE.fullmatch(failure) else None
     if cause == "start_failed" and isinstance(detail, str) and _STOP_DETAIL.fullmatch(detail):
         return START_DETAILS.get(detail, f"Stopped: Start did not complete ({detail}). Start it again.")
     return STOP_CAUSES.get(cause, f"Stopped ({cause}).")

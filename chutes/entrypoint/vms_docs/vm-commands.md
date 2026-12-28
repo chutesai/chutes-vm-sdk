@@ -40,12 +40,12 @@ the file and at a boot update. The check asks NVIDIA's attestation service, so y
 reach `nras.attestation.nvidia.com`. `vms vm get VM_ID` says why such a VM ended when you did not
 stop it.
 
-`vms vm create --gpu h200` (`h200:8` for all eight of a machine) orders a VM with GPUs by the hour, while `vms offers --kind gpu`
-lists a size for a VM:
+`vms vm create --gpu h200:8` orders a VM with all eight GPUs of a machine by the hour, while `vms offers --kind gpu` lists that size
+for a VM:
 
 | Command | What it does with GPUs |
 |---|---|
-| `vms vm create --gpu h200 --ttl 8h --backup-dir DIR --passphrase-file FILE` | Orders it, unlocks it and prepares its disk (`--os-volume`, 100 GiB without it). It stops 8 hours after its charge started; `--ttl` is 1h to 24h, 24h without it. |
+| `vms vm create --gpu h200:8 --ttl 8h --backup-dir DIR --passphrase-file FILE` | Orders it, unlocks it and prepares its disk (`--os-volume`, 100 GiB without it). It stops 8 hours after its charge started; `--ttl` is 1h to 24h, 24h without it. |
 | `vms vm ttl VM_ID 3h` | Moves the end: 3 hours from now, at most 24 hours after the charge started. |
 | `vms vm stop VM_ID` | Ends the charge. A day later the VM and everything on its disk are deleted for good; `vms vm get VM_ID` says when. |
 | `vms vm start VM_ID --ttl 4h` | Starts it for a new time of its own, when a GPU is free. Then `vms vm unlock VM_ID`: the charge begins once it waits for your unlock, and it stops after an hour without one. |

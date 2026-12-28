@@ -64,6 +64,7 @@ def vm_view(raw) -> dict:
         "release": raw.get("release"),
         "zone": raw.get("zone"),
         "source": raw.get("source"),
+        "access": raw.get("access"),
         "unlocked_at": raw.get("unlocked_at"),
         "failure_code": raw.get("failure_code"),
         "stop_cause": raw.get("stop_cause"),
@@ -85,6 +86,26 @@ def ended_line(current: dict) -> Optional[str]:
     if run.get("ended_at") is not None and run.get("message"):
         return _inert(run["message"])
     return stop_line(current)
+
+
+def _run(current: dict) -> dict:
+    """The last run of a VM with GPUs, from a Start to the stop."""
+    return (current.get("rental") or {}).get("run") or {}
+
+
+def gave_up(current: dict, seen) -> bool:
+    """Whether a stopped VM with GPUs won't get to what is waited for: its run failed, or it ended while this was waiting
+    (``seen``: ``launched_at`` of the run that was still going on). One that its owner, its time or its balance ended before that
+    may be started from elsewhere, so the wait for it goes on. Told by the run's own end: the VM's ``failure_code`` can be left
+    from before its owner's Stop, and a refused Start shows the run before it again."""
+    from chutes.entrypoint.owner_vm import GPU_FAILURES
+
+    run = _run(current)
+    if current["state"] != "stopped":
+        return False
+    if not run:
+        return current.get("failure_code") in GPU_FAILURES
+    return run["ended_at"] is not None and (run["end_reason"] not in vms_gpus.ORDINARY_ENDS or run["launched_at"] == seen is not None)
 
 
 def read_vm(profile: str, vm_id: str) -> dict:
@@ -109,13 +130,11 @@ def shown_by_site(profile: Optional[str], vm_id: str) -> Optional[dict]:
 
 def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gpus: bool = False) -> dict:
     """Read the VM until its state is one of ``want``; a VM that fails or is deleted first is
-    exit 1, also a VM with GPUs that was stopped before it got there; the deadline is exit 8 with the
+    exit 1, also a VM with GPUs whose run ended before it got there (:func:`gave_up`); the deadline is exit 8 with the
     last state in the details. ``gpus``: a VM with GPUs, also once a read has shown it: its wait goes on
     while the site is out of reach, because without its unlock it costs an hour and stops."""
-    from chutes.entrypoint.owner_vm import GPU_FAILURES
-
     deadline = _monotonic() + timeout
-    last, current = None, None
+    last, current, seen = None, None, None
     while True:
         try:
             current = read_vm(profile, vm_id)
@@ -134,15 +153,19 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gp
                 last = current["state"]
             if current["state"] in want:
                 return current
-            ended = current["state"] == "stopped" and current.get("failure_code") in GPU_FAILURES
-            # On its way to what is waited for.
+            run = _run(current)
+            if run and run["ended_at"] is None:
+                seen = run["launched_at"]
+            # On its way to what is waited for. A stopped VM can still be deleted.
             deleting = "deleted" in want and current["state"] in ("deleting", "delete_waiting_host")
-            if (current["state"] in VM_FAILED and not deleting) or ended:
-                why = ended_line(current)
+            if (current["state"] in VM_FAILED and not deleting) or ("deleted" not in want and gave_up(current, seen)):
+                why, reason = ended_line(current), run.get("end_reason") if run.get("ended_at") else None
                 raise cli_contract.CliError(
-                    current.get("failure_code") or "vm_failed",
+                    "vm_stopped" if reason in vms_gpus.ORDINARY_ENDS else current.get("failure_code") or "vm_failed",
                     f"VM {current['id']} is {current['state']}." + (f" {why}" if why else ""),
                     exit_code=cli_contract.EXIT_ERROR,
+                    hint=f"Once vms offers --kind gpu lists the size as free, start it again: vms vm start {current['id']} --ttl 4h."
+                    if reason in vms_gpus.AGAIN and "start" in current["actions"] else None,
                     details={"resource": current, **({"idempotency_key": key} if key else {})},
                 )
         if _monotonic() + POLL_SECONDS > deadline:
@@ -393,7 +416,7 @@ def _order_vm(
         vms_gpus.require_verifier()
         vms_gpus.ask(profile, "vm_create", wanted, ttl, lambda: vms_gpus.quote(
             f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], ttl,
-            (size["start_seconds"] or 0) + disk * (size["format_seconds_per_gb"] or 0), vm=True, notice=size["notice"],
+            (size["start_seconds"] or 0) + vms_gpus.prepare_seconds(size, disk), vm=True, notice=size["notice"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size, disk)
     else:
@@ -495,6 +518,8 @@ def _order_vm(
     }
     if ordered is not None:
         result["gpu"], result["rental"], result["notice"] = size["gpu"], None, notice
+        # What is said about the time after its unlock depends on them.
+        result["source"], result["access"] = body["source"], body["access"]
         result["ttl_seconds"] = length
         result["price"].update(
             at_most_usd=vms_gpus.at_most(size["hourly_usd"], length),

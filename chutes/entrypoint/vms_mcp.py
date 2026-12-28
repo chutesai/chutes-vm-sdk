@@ -269,8 +269,8 @@ Ttl = Annotated[
 ]
 Gpu = Annotated[
     Optional[str],
-    Field(description="GPUs by the hour, only when the user asked for them: h200 (one) or h200:8 (all eight of a machine), "
-                      "as offers with kind gpu lists them with their price and whether they are free."),
+    Field(description="GPUs by the hour, only when the user asked for them: a size that offers with kind gpu lists, with its price "
+                      "and whether it is free. h200:8 is all eight of a machine, h200 one GPU."),
 ]
 Length = Annotated[
     str,

@@ -113,13 +113,15 @@ and the length first (`hourly_usd` times the hours). When the size in `vms offer
 
 ```sh
 vms offers --kind gpu --json            # sizes: workload (container or vm), hourly_usd, available, reason
-vms run pytorch --gpu h200 --ttl 3h --root --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
+vms run pytorch --gpu h200:8 --ttl 3h --root --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
 vms exec ID --json -- nvidia-smi
 vms cp ID:/tmp/results ./results        # before it ends: everything on it is erased then
 vms rm ID --yes --json                  # done: this ends the charge
 ```
 
-- `--gpu h200` is one GPU, `--gpu h200:8` all eight of a machine. Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
+- `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU. If the user wants
+  fewer GPUs than the smallest size there, say so and name its price before you order.
+  Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
   again. `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
@@ -141,7 +143,7 @@ vms rm ID --yes --json                  # done: this ends the charge
 - Exit 9: no GPU is free; the message says until about when. Exit 7: the balance has to cover an hour
   and the site's minimum.
 - A VM can have GPUs only while `vms offers --kind gpu --json` lists a size with `"workload": "vm"`. Without one, the
-  order ends with exit 9 and nothing is made. With one: `vms vm create --gpu h200 --os-volume 300 --ttl 8h
+  order ends with exit 9 and nothing is made. With one: `vms vm create --gpu h200:8 --os-volume 300 --ttl 8h
   --backup-dir vm-keys --passphrase-file pass.txt --json`. The charge begins when its new disk is ready (after five starts in 24 hours that ended
   before that, once it waits for the unlock) and ends when you stop it (`vms vm stop ID`). With your own image, you
   also pay while the image is written to the disk. A day after the stop the

@@ -81,14 +81,17 @@ def check_platform(system=None, machine=None, libc=None) -> dict:
     return _check("platform", "ok", f"{text} ({bundle}, glibc {version})")
 
 
-def check_client() -> dict:
+def client_version() -> str:
     try:
-        version = importlib.metadata.version("chutes")
+        return importlib.metadata.version("chutes")
     except importlib.metadata.PackageNotFoundError:
         from chutes import _version
 
-        version = f"{_version.version} (a source tree, not an installed package)"
-    return _check("client", "ok", f"chutes {version}")
+        return f"{_version.version} (a source tree, not an installed package)"
+
+
+def check_client() -> dict:
+    return _check("client", "ok", f"chutes {client_version()}")
 
 
 def check_verifier() -> dict:

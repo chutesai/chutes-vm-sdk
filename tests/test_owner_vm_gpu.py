@@ -148,10 +148,16 @@ def test_the_capability_stands_for_all_that_a_vm_with_gpus_needs(vm):
         unlock(vm)
     assert vm.asked and sent(vm) == []
     # A VM that ended without its owner's Stop says why, in a sentence.
-    for code in ("no_capacity", "unlock_timeout", "not_offered", "release_changed", "launch_failed"):
+    for code in ("no_capacity", "unlock_timeout", "not_offered", "release_changed", "launch_failed", "single_rented",
+                 "board_rented", "board_restarts", "freeing", "size_closed"):
         for state in ("stopped", "failed"):
             line = ovm.stop_line({"state": state, "failure_code": f"vm_gpu_{code}"})
             assert line and line.endswith(".") and "vm_gpu" not in line
+    # One that this program doesn't know is named, unless the answer has a cause that says more. Never text of its own.
+    assert ovm.stop_line({"state": "stopped", "failure_code": "vm_host_disk_full"}) == "Stopped: the VM failed (vm_host_disk_full)."
+    assert ovm.stop_line({"state": "stopped", "failure_code": "vm_host_disk_full", "stop_cause": "owner"}) == "Stopped by you."
+    assert ovm.stop_line({"state": "stopped", "failure_code": "Free text."}) is None
+    assert ovm.stop_line({"state": "running", "failure_code": "vm_host_disk_full"}) is None
     assert "end time" in ovm.stop_line({"state": "stopped", "stop_cause": "time_limit"})
 
 

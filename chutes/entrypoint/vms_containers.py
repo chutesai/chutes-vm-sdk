@@ -635,11 +635,18 @@ def listed(profile: str, labels=None, *, ended: bool = False) -> tuple:
 def _failure(resource: dict, key: Optional[str] = None) -> cli_contract.CliError:
     code = resource.get("failure_code") or "deployment_failed"
     capacity = "capacity" in str(code)
-    message = resource.get("message") or (resource.get("rental") or {}).get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
+    rental = resource.get("rental") or {}
+    # The same order again can work: our machine failed before this one ran, and it wasn't charged.
+    again = rental.get("end_reason") == vms_gpus.MACHINE_NOT_READY
+    message = resource.get("message") or rental.get("message") or f"Container {resource.get('id')} {resource.get('phase')} ({resource.get('state')})."
     return cli_contract.CliError(
         str(code) if re.fullmatch(r"[A-Za-z0-9_.-]{1,64}", str(code)) else "deployment_failed",
         _inert(message),
         exit_code=cli_contract.EXIT_CAPACITY if capacity else cli_contract.EXIT_ERROR,
+        # ``key``: of the command that ordered it, which can order again. A wait for this container can't.
+        retryable=again and key is not None,
+        hint="Once vms offers --kind gpu lists the size as free, order it again (with a new idempotency key, if you name one)."
+        if again else None,
         details={"resource": resource, **({"idempotency_key": key} if key else {})},
     )
 
@@ -699,8 +706,7 @@ def wait_for(
                 + "; it still exists.",
                 exit_code=cli_contract.EXIT_TIMEOUT,
                 hint=cli_contract._CODE_HINTS["wait_timeout"]
-                + (" Its start is free; ending it before it runs means an hour's wait before you can rent GPUs again."
-                   if want == "running" and (resource or {}).get("rental") else ""),
+                + (f" {vms_gpus.early_stop(resource['rental'])}" if want == "running" and (resource or {}).get("rental") else ""),
                 details={"resource": resource, **({"idempotency_key": key} if key else {})},
             )
         _sleep(delay)

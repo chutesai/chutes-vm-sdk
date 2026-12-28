@@ -163,6 +163,7 @@ This client adds:
 | `gamma_wallet_not_found`, `gamma_hotkey_unsupported`, `gamma_config_invalid` | 3 | The hotkey file is missing, encrypted or not sr25519, or the saved hotkey config is not usable |
 | `access_denied` | 4 | The device login was denied in the browser |
 | `wait_timeout` | 8 | A wait's deadline passed; `details.resource` is the last state |
+| `vm_stopped` | 1 | A VM with GPUs was stopped, or its time ended, while a command waited for it |
 | `deployment_failed` (or the site's failure code) | 1 (9 for capacity) | The container ended before it ran |
 | `order_unconfirmed` | 12 | The answer to an order got lost; what it names may exist. Within 15 minutes the same command goes on with that order |
 | `order_unfinished` | 6 | GPUs that an earlier run of the same command ordered are still there; nothing was ordered now |
@@ -171,7 +172,7 @@ This client adds:
 | `not_restartable` | 6 | `start` of a container whose machine was deleted at Stop |
 | `gpu_machine_taken` | 9 | GPUs of this size can't be had now; the message says why, and until about when if the site knows it |
 | `gpu_machine_freeing` | 9 | The last rental has ended, and the machine is being made ready; `retryable` |
-| `gpu_size_unavailable` | 9 | The site doesn't offer this size now; the message says why |
+| `gpu_size_unavailable` | 9 | The site doesn't offer this size now; the message says why, or names the sizes it offers with their price |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
 | `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
@@ -300,20 +301,21 @@ site says whether that time is free, and the command passes it on, before the or
 
 ## GPUs by the hour
 
-`vms offers --kind gpu` lists the GPU sizes for containers and VMs, one GPU or all eight of a machine, with the
-price per hour, the machine, and whether they are free:
+`vms offers --kind gpu` lists the GPU sizes for containers and VMs, with the price per hour, the machine, and
+whether they are free:
 
 ```sh
 vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, available, reason}'
-vms run pytorch --gpu h200 --ttl 3h --root --egress --json   # one GPU in a container
-vms run pytorch --gpu h200:8 --ttl 6h --root --egress --json # all eight of a machine
-vms vm create --gpu h200 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
+vms run pytorch --gpu h200:8 --ttl 3h --root --egress --json # a container on all eight GPUs of a machine
+vms vm create --gpu h200:8 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
 
 A VM can have GPUs only while the list has a size with `"workload": "vm"`. Without one, `vms vm create --gpu`
 exits 9 and orders nothing.
 
-- **The size:** `--gpu h200` is one GPU, `h200:1` in the list, and `--gpu h200:8` all eight of a machine. Without `--gpu` no order takes a machine
+- **The size:** `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU (`h200:1` in the list).
+  The order of a size that the site doesn't offer exits 9 and names the sizes it offers with their price; the command never takes another size
+  than you name. If the user wants fewer GPUs than the smallest size, say so and name its price before you order. Without `--gpu` no order takes a machine
   with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
 - **A notice:** `notice` on a size is what the site wants you to know before you order it, else null. The
@@ -325,36 +327,42 @@ exits 9 and orders nothing.
 - **The time:** `--ttl` is 1h to 24h, counted from when it runs, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   it started running. You pay until you stop it.
-- **A container** is charged from when it runs. Starting takes about 8 minutes with `pytorch`, and about 3 with an operating system. When it ends, everything on it is erased: copy the results
-  out before (`vms cp`). If you end it before it runs, you can't rent GPUs again for an hour.
+- **A container** is charged from when it runs. Starting takes a few minutes with one GPU and longer with eight (`start_seconds` in the
+  list). When it ends, everything on it is erased: copy the results out before (`vms cp`). If you end it before it runs, you can't rent
+  GPUs again for `rental.early_end_wait_seconds`: an hour, or 0 when you don't have to wait.
 - **The image** is `pytorch`: Ubuntu with PyTorch and CUDA. NVIDIA's driver comes with the machine. The
   rental ends when the image's command ends: `--command "sleep infinity"` keeps it up. `--disk` is all of
   the size's disk unless you name less.
 - **Root and internet access** are as for every container: installing system packages needs root, downloading
   models needs internet access. Over MCP the price that you confirm names both.
 - **A VM** is charged from when its new disk is ready: the start, the first unlock and preparing the
-  disk (about a second per GiB) cost nothing. With your own image, you also pay while the image is written to the
+  disk cost nothing. Before it orders, the command says how long the disk takes. With your own image, you also pay while the image is written to the
   disk. Only after five starts in 24 hours that ended before their
   disk was ready, the charge begins once the VM waits for your unlock. `vms vm create` does all of that. When you start it again
-  (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock.
+  (`vms vm start ID --ttl 4h`, then `vms vm unlock ID`), the charge begins once it waits for your unlock. Let the command that unlocks
+  run until it ends, also while `rental.run.phase` is `preparing_disk` or `unlocked`. If it was interrupted, run it again on the same computer;
+  otherwise the VM stops after an hour, and that hour is charged.
   If nobody unlocks it within an hour, it stops, and that hour is charged. If you stop it before the
   charge begins, you can't rent GPUs again for an hour. `disk_keep_hours` after a stop, the VM and everything
   on its disk are deleted for good; `vms vm get ID` names the time (`rental.disk.erased_at`). Until then the disk
   costs `disk_day_usd` a day. Starting it before that keeps both, but needs a free GPU.
 - **All eight** can be ordered only while nobody uses a GPU of the machine. Starting takes longer than with one, and
   the machine restarts after each run. `start_seconds` in the list says how long a start takes. When a VM with eight GPUs
-  restarts from inside, the whole machine restarts, which takes about 20 minutes. The user is not charged in between, and
-  the VM's end stays.
+  restarts from inside, the whole machine restarts, which takes about 20 minutes. With one GPU a restart takes 3 to 4 minutes.
+- **A restart from inside a VM** keeps its disk. Then the VM has its GPUs back and waits for your unlock. You are not charged until it waits
+  for your unlock again. Its end stays, so that time is missing from the rental unless you move the end. At the sixth restart within an hour the VM is stopped.
 - **When a size isn't free** the command exits 9, and the message is the site's reason: pass it on as it is. If it says when
   GPUs are free again, run the same command again then, not before. Otherwise only when `retryable` is true, in a few minutes.
+- **When the machine fails** before a container runs (`rental.end_reason` is `machine_not_ready`), you are not charged, and `retryable` is
+  true: once the list says that the size is free, order it again with a new idempotency key.
 - **The wait:** without `--timeout` the commands wait 30 minutes with one GPU and longer with eight (a VM's disk adds to it). Exit 8 means that it is still starting, which costs nothing: wait again.
 - **After a failure** (exit 10, or a command that was stopped) what was ordered goes on costing until you end
   it: `vms rm ID --yes`, or `vms vm stop ID`. `vms wait ID --for verified` goes on with a container, and
   `vms vm unlock ID --backup-dir DIR --passphrase-file FILE` with a new VM.
 - **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
-  `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`) and
-  `disk`.
+  `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`, and once it
+  ended `end_reason` with `message`) and `disk`. `vms vm wait ID` exits 1 when that run ends first.
 
 ## Rate limits
 
@@ -451,7 +459,7 @@ They need OpenSSH's `ssh` client and `vms-tunnel` (the self-contained client shi
 the verifier (chutes-attest), `vms-tunnel` (it runs), `ssh`, the tunnel interface tools for
 `--wg-quick` (`wg`, `wg-quick`, `wireguard-go`, `ip`, `sudo`), the site this client uses, the CLI session on this computer (present and not expired;
 nothing is sent with it) and whether the site answers (`GET /api/health`). Each check is `ok`,
-`warn` or `fail`, with what to do. It exits 1 when a check fails.
+`warn` or `fail`, with what to do. It exits 1 when a check fails. `vms --version` prints the client's version.
 
 ## Examples
 

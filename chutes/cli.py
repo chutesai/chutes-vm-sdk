@@ -57,7 +57,7 @@ from chutes.entrypoint.custody import custody_app
 from chutes.entrypoint.private_storage import volumes_app, mounts_app
 from chutes.entrypoint.volume import volume_app
 from chutes.entrypoint.container_image import image_app
-from chutes.entrypoint.doctor import doctor
+from chutes.entrypoint.doctor import client_version, doctor
 from chutes.entrypoint import vms_account, vms_containers, vms_resources, vms_vms
 from chutes.entrypoint import vms_docs, vms_skill
 from chutes.crud import chutes_app, images_app, api_keys_app, secrets_app
@@ -132,6 +132,24 @@ class SiteGroup(TyperGroup):
 # Never print local variables in a traceback: the owner-VM and volume states in a frame hold keys.
 # Some typer releases the setup.py floor allows default to showing them.
 app = typer.Typer(no_args_is_help=True, pretty_exceptions_show_locals=False, cls=SiteGroup)
+
+
+def _show_version(asked: bool) -> None:
+    if asked:
+        version = client_version()
+        cli_contract.result("client", None, name="chutes", version=version)
+        typer.echo(f"chutes {version}")
+        raise typer.Exit()
+
+
+# No docstring: it would become the help's text.
+@app.callback()
+def _root(
+    version: bool = typer.Option(False, "--version", help="Show this client's version and exit.", callback=_show_version, is_eager=True),
+):
+    pass
+
+
 app.add_typer(auth_app, name="auth")
 app.command(
     name="doctor",

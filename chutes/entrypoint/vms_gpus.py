@@ -33,7 +33,7 @@ LISTED = "GPUs by the hour: vms offers --kind gpu."
 # the same command must ask for the same disk again.
 VM_DISK_GB = 100
 GPU_HELP = (
-    "GPUs by the hour: h200 (one) or h200:8 (all eight of a machine), as vms offers --kind gpu lists them. "
+    "GPUs by the hour, a size of vms offers --kind gpu: h200:8 is all eight of a machine, h200 one GPU. "
     "Without it, never a machine with GPUs."
 )
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
@@ -49,6 +49,12 @@ STATE_CODES = {
 }
 # The same command makes sense again in a minute or a few; for the others it doesn't, or not before the time in the text.
 SOON = ("restarting", "freeing", "unknown")
+# Why a rental ended (``end_reason``), where ordering or starting it again makes sense once the size is free: our machine
+# failed before it ran, or a VM got no GPU.
+MACHINE_NOT_READY = "machine_not_ready"
+AGAIN = (MACHINE_NOT_READY, "no_gpu", "other_size")
+# The ends of a VM's run that its owner, its time or its balance made. Any other one is a failure.
+ORDINARY_ENDS = ("stopped", "time_up", "shut_down", "stopped_by_chutes")
 RUN_KEYS = (
     "phase", "launched_at", "charged_from", "charged_now", "ends_at", "ends_at_estimated", "latest_end",
     "ended_at", "wait_until", "free_until", "seconds", "start_seconds", "hourly", "low_balance", "new_disk", "end_reason",
@@ -85,6 +91,13 @@ def notice(*places) -> Optional[str]:
 def _lengths(limits: dict) -> dict:
     """How long a rental may last, and lasts when no length is named, in seconds."""
     return {name: _whole(limits.get(f"{name}_seconds")) for name in ("min", "max", "default")}
+
+
+def wait_after(seconds) -> Optional[str]:
+    """How long the account can't rent GPUs after it stopped an order before that ran, in words. None for 0, with which the
+    site says that it doesn't have to wait; an hour where it says nothing (``early_end_wait_seconds``)."""
+    found = _whole(seconds)
+    return hours(HOUR if found is None else found) if found is None or found > 0 else None
 
 
 def gpus_text(gpu) -> str:
@@ -191,6 +204,7 @@ def vm_offers(catalog) -> tuple:
             disk_keep_hours=_whole(size.get("disk_keep_hours")),
             disk_day_per_100_gb_usd=_number(block.get("disk_day_per_100_gb")),
             format_seconds_per_gb=_number(block.get("format_seconds_per_gb")),
+            first_unlock=size.get("first_unlock") if isinstance(size.get("first_unlock"), dict) else None,
             reason=None if item["available"] else _reason(item, size.get("reason"), own=True),
         )
         items.append(item)
@@ -266,10 +280,22 @@ def asked(gpu: Optional[str], other: Optional[str], flag: str) -> Optional[str]:
     text = gpu.strip().lower()
     found = SIZE_ID.fullmatch(text if ":" in text else f"{text}:1")
     if found is None:
-        raise cli_contract.InputError("--gpu takes a size of vms offers --kind gpu, e.g. h200 or h200:1.")
+        raise cli_contract.InputError("--gpu takes a size of vms offers --kind gpu, e.g. h200:8 (h200 is one GPU).")
     if other is not None and (named is None or named.group(0) != found.group(0)):
         raise cli_contract.InputError(f"--gpu {gpu} and {flag} {_inert(other)} name different sizes: give one of them.")
     return found.group(0)
+
+
+def _others(items: list) -> str:
+    """The sizes there are instead of one that isn't offered: how to name each, its price, and why it can't be ordered now
+    if so. Never ordered by itself: another size has another price."""
+    def named(item):
+        price = _number(item["hourly_usd"])
+        return f"--gpu {item['id']} ({gpus_text(item['gpu'])}), " + (f"${price:,.2f} an hour" if price is not None else hourly_text(price))
+
+    free = [named(item) for item in items if item["available"]]
+    taken = [f"{named(item)}, can't be ordered now: {_inert(item['reason'])}" for item in items if not item["available"]]
+    return "".join([f" Use {', or '.join(free)}."] * bool(free) + [f" {text}" for text in taken])
 
 
 def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> dict:
@@ -280,11 +306,11 @@ def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> 
     what = "VM" if workload == "vm" else "container"
     item = next((entry for entry in items if entry["id"] == wanted), None)
     if item is None:
-        others = ", ".join(entry["id"] for entry in items)
         raise cli_contract.CliError(
-            "gpu_size_unavailable",
-            f"The site offers no {wanted} for a {what} now" + (f"; it offers {others}." if others else "."),
-            exit_code=cli_contract.EXIT_CAPACITY, hint=cli_contract._CODE_HINTS["gpu_machine_taken"],
+            "gpu_size_unavailable", f"The site offers no {wanted} for a {what} now.{_others(items)}",
+            exit_code=cli_contract.EXIT_CAPACITY,
+            hint="An agent asks its user before it orders another size: it has another price." if items
+            else cli_contract._CODE_HINTS["gpu_machine_taken"],
         )
     if not item["available"] and not repeat:
         free = _dict(item["availability"])
@@ -415,11 +441,20 @@ def choose_disk(value: Optional[int], item: dict, flag: str, *, default: Optiona
     return value
 
 
+def prepare_seconds(item: dict, disk_gb: int) -> float:
+    """How long the first unlock usually prepares a new disk of a VM: by the size's own numbers (``first_unlock``), else by
+    the one that a site names for all sizes."""
+    own = _dict(item.get("first_unlock"))
+    base, per_gb = _number(own.get("base_seconds")), _number(own.get("seconds_per_gb"))
+    if base is None or per_gb is None:
+        return disk_gb * (item.get("format_seconds_per_gb") or 0)
+    return round(base + disk_gb * per_gb)
+
+
 def wait_seconds(item: dict, disk_gb: int = 0) -> int:
     """How long a command waits without ``--timeout``: twice the usual start (and a new VM disk's
     preparation) and 20 minutes."""
-    start, per_gb = item["start_seconds"] or 0, item.get("format_seconds_per_gb") or 0
-    return int(min(1200 + 2 * start + 2 * per_gb * disk_gb, 24 * HOUR))
+    return int(min(1200 + 2 * (item["start_seconds"] or 0) + 2 * prepare_seconds(item, disk_gb), 24 * HOUR))
 
 
 # --- the price before an agent's order ---------------------------------------------------------------
@@ -641,6 +676,7 @@ def vm_rental(raw: dict) -> Optional[dict]:
         "hourly_usd": _number(_dict(rental.get("price")).get("hourly")),
         "seconds": _lengths(_dict(rental.get("limits"))),
         "balance_needed_usd": _number(rental.get("balance_needed")),
+        "early_end_wait_seconds": _whole(_dict(rental.get("limits")).get("early_end_wait_seconds")),
         "disk": rental.get("disk") if isinstance(rental.get("disk"), dict) else None,
         "notice": notice(rental),
         "run": {name: run.get(name) for name in RUN_KEYS} if isinstance(run, dict) else None,
@@ -656,6 +692,12 @@ def ends_text(rental: dict) -> str:
     return f"{'about' if rental['ends_at_estimated'] else 'at'} {_inert(rental['ends_at'])}"
 
 
+def early_stop(rental: dict) -> str:
+    """While a container on GPUs starts: that this is free, and what a stop before it runs means."""
+    wait = wait_after(rental["early_end_wait_seconds"])
+    return "Starting is free." + (f" If you stop it before it runs, you can't rent GPUs again for {wait}." if wait else "")
+
+
 def container_lines(resource: dict) -> list:
     """What the owner of a container on GPUs has to know now, a sentence each."""
     rental = resource.get("rental")
@@ -664,17 +706,14 @@ def container_lines(resource: dict) -> list:
     if rental["end_reason"] is not None:
         lines = [_inert(rental["message"])] if rental["message"] else []
         if rental["end_reason"] == "stopped" and rental["running_at"] is None:
-            lines.append(
-                "It had not run yet, so you pay nothing, and you can't rent GPUs again for "
-                f"{hours(rental['early_end_wait_seconds'] or HOUR)}."
-            )
+            wait = wait_after(rental["early_end_wait_seconds"])
+            lines.append("It had not run yet, so you pay nothing" + (f", and you can't rent GPUs again for {wait}." if wait else "."))
         return lines
     lines = []
     if resource.get("phase") == "starting":
-        lines.append(
-            f"{_inert(rental['step'] or 'Starting')}. Starting is free. If you stop it before it runs, you can't rent "
-            f"GPUs again for {hours(rental['early_end_wait_seconds'] or HOUR)}."
-        )
+        lines.append(f"{_inert(rental['step'] or 'Starting')}. {early_stop(rental)}")
+        if rental["ends_at"]:
+            lines.append(f"{hourly_text(rental['hourly'])} once it runs. It ends {ends_text(rental)}.")
     elif resource.get("phase") == "running":
         since = f" since {_inert(rental['running_at'])}" if rental["running_at"] else ""
         lines.append(
@@ -718,14 +757,14 @@ def review_lines(rental, seconds: Optional[int], *, own_image: bool = False) -> 
         else f"{gone(f'{keep} hours after it stops' if keep else 'A while after it stops')}{until(day)} {NEEDS_GPU}"
     )
     length = hours(seconds or _whole(_dict(rental.get("limits")).get("default_seconds")) or 24 * HOUR)
+    wait = wait_after(_dict(rental.get("limits")).get("early_end_wait_seconds"))
     return [
         "The charge starts when the new disk is ready. The start, the first unlock and preparing the disk cost nothing."
         + (f" {OWN_IMAGE}" if own_image else ""),
         "Only after five starts in 24 hours that ended before their disk was ready, it starts as soon as the VM waits for your unlock.",
         "If nobody unlocks the VM within an hour, it stops, and that hour is charged.",
         f"It stops {length} after the charge started. {kept}",
-        "If you stop it before the charge begins, you can't rent GPUs again for "
-        f"{hours(_whole(_dict(rental.get('limits')).get('early_end_wait_seconds')) or HOUR)}.",
+        *([f"If you stop it before the charge begins, you can't rent GPUs again for {wait}."] if wait else []),
     ]
 
 
@@ -736,11 +775,15 @@ def unlock_line(resource: dict) -> str:
         "The charge starts when its new disk is ready (only after five starts in 24 hours that ended before that, as soon as it waits)"
         if run.get("new_disk") else "The charge starts then"
     )
-    command = first_unlock(resource.get("id")) if run.get("new_disk") else f"vms vm unlock {resource.get('id')}"
     return (
-        f"Unlock it as soon as it waits: {command}. {charged}; if nobody unlocks it within an "
+        f"Unlock it as soon as it waits: {_unlock(resource, run)}. {charged}; if nobody unlocks it within an "
         "hour, it stops, and that hour is charged."
     )
+
+
+def _unlock(resource: dict, run: dict) -> str:
+    """The command that unlocks a VM with GPUs now."""
+    return first_unlock(resource.get("id")) if run.get("new_disk") else f"vms vm unlock {resource.get('id')}"
 
 
 def kept_line(resource: dict) -> Optional[str]:
@@ -759,13 +802,29 @@ WHOLE_RESTART = "With eight GPUs the whole machine restarts, which takes about 2
 
 
 def _unlock_wait(run: dict) -> str:
-    """The wait for the owner's unlock. After a restart the rental can end first: then its end, which stands
-    beside the price, is the only one."""
+    """The wait for the owner's unlock, and what it costs. After a restart the rental can end first: then its end, which
+    stands beside the price, is the only one."""
     wait, end = _at(run["wait_until"]), _at(run["ends_at"])
-    if run["charged_from"] and wait is not None and end is not None and end <= wait:
-        return "It waits for your unlock." + (" You are charged while it waits." if run["charged_now"] else "")
-    waits = _inert(run["wait_until"] or "an hour after the start")
-    return f"It waits for your unlock until {waits}. If nobody unlocks it by then, it stops, and that hour is charged."
+    if run["charged_from"]:
+        text = "You are charged while it waits." if run["charged_now"] else "You pay again from when it waits for your unlock, so unlock it soon."
+        stops = f" If nobody unlocks it by {_inert(run['wait_until'])}, it stops." if wait is not None and end is not None and wait < end else ""
+        return f"It waits for your unlock. {text}{stops}"
+    waited = f"by {_inert(run['wait_until'])}, it stops, and the time it waited" if wait is not None else "within an hour, it stops, and that hour"
+    text = f"If nobody unlocks it {waited} is charged."
+    if run["new_disk"]:
+        return f"It waits for your unlock. {text} If you unlock it before then, the wait is free."
+    return f"It waits for your unlock. You pay from when it waits, so unlock it soon. {text}"
+
+
+def _leave_open(resource: dict, run: dict, when: str, nothing: str = "") -> str:
+    """After the unlock, whose last step is this program's: the command has to go on until the VM runs. Not for a VM that
+    Chutes' gateway unlocks over SSH."""
+    if resource.get("access") == "ssh":
+        return " You don't have to do anything." if nothing else ""
+    return (
+        f" Leave the terminal open in which you unlocked it.{nothing} If you closed it, run {_unlock(resource, run)} again, on the same "
+        f"computer. Otherwise the VM stops {when}, and that hour is charged."
+    )
 
 
 def vm_lines(resource: dict) -> list:
@@ -776,27 +835,40 @@ def vm_lines(resource: dict) -> list:
         return []
     run, disk, lines = rental["run"], rental["disk"] or {}, []
     if run is not None and run["ended_at"] is None:
-        restarting = run["phase"] == "restarting"
-        if run["phase"] == "waiting_for_gpu":
+        # The command that unlocked it knows that it runs before the site has seen it.
+        phase = "running" if resource.get("unlocked") is True else run["phase"]
+        restarting = phase == "restarting"
+        if phase == "waiting_for_gpu":
             waits = _inert(run["wait_until"] or "an hour after the start")
             lines.append(f"It waits for a free GPU until {waits}. Waiting costs nothing.")
-        elif run["phase"] == "waiting_for_unlock":
+        elif phase == "waiting_for_unlock":
             lines.append(_unlock_wait(run))
         elif restarting:
             count = _dict(resource.get("gpu")).get("count")
             gpus, whole = "the GPU" if count == 1 else "the GPUs", f" {WHOLE_RESTART}" if count == 8 else ""
             lines.append(f"It is restarting. It gets {gpus} back, and you are not charged until it is back.{whole} Then unlock it again.")
-        elif run["phase"] == "preparing_disk":
-            lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else ""))
+        elif phase == "preparing_disk":
+            lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else "")
+                         + _leave_open(resource, run, "an hour after the disk is ready"))
+        elif phase == "unlocked":
+            now = "It is unlocked and starts." if not run["new_disk"] else (
+                f"{'Your image' if _own_image(resource) else 'The system'} is being written to the disk.")
+            lines.append(now + (" You are charged for this time." if run["charged_now"] else "")
+                         + _leave_open(resource, run, "after an hour", " You don't have to do anything else."))
         if run["charged_from"]:
             since = f"{hourly_text(run['hourly'])} since {_inert(run['charged_from'])}. It stops"
-            lines.append(f"{'Its end stays:' if restarting else since} {ends_text(run)}.")
+            stays = restarting or phase == "waiting_for_unlock" and not run["charged_now"]
+            lines.append(f"{'Its end stays:' if stays else since} {ends_text(run)}.")
+        elif run["ends_at"]:
+            begins = "its new disk is ready" if run["new_disk"] else "it waits for your unlock"
+            lines.append(f"{hourly_text(run['hourly'])} from when {begins}. It stops {ends_text(run)}.")
         if run["low_balance"]:
             lines.append("Your balance covers less than one more hour.")
     elif run is not None and run["message"]:
         lines.append(_inert(run["message"]))
-        if run["end_reason"] == "stopped" and run["charged_from"] is None:
-            lines.append("You can't rent GPUs again for an hour after such a stop.")
+        wait = wait_after(rental.get("early_end_wait_seconds"))
+        if run["end_reason"] == "stopped" and run["charged_from"] is None and wait:
+            lines.append(f"You can't rent GPUs again for {wait} after such a stop.")
     if run is not None and run["ended_at"] is not None and run["new_disk"]:
         ends = f" The VM is deleted at {_inert(disk['erased_at'])} if it isn't started before." if disk.get("erased_at") else ""
         lines.append(f"Nothing is on its disk yet, and it costs nothing.{ends}")

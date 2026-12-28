@@ -174,8 +174,9 @@ def test_without_its_name_no_gpu_is_ever_ordered(site, saved):
 
 
 @pytest.mark.parametrize("arguments, code, exit_code, words", [
-    (["--gpu", "h200:4"], "gpu_size_unavailable", 9, "it offers h200:1, h200:8"),
-    (["--gpu", "h200:"], "usage_error", 2, "e.g. h200 or h200:1"),
+    (["--gpu", "h200:4"], "gpu_size_unavailable", 9, "Use --gpu h200:1 (1 × NVIDIA H200), $3.95 an hour, or --gpu h200:8 (8 × "
+                                                     "NVIDIA H200), $31.60 an hour."),
+    (["--gpu", "h200:"], "usage_error", 2, "e.g. h200:8 (h200 is one GPU)"),
     (["--gpu", "h200", "--offer", "h200:8"], "usage_error", 2, "different sizes"),
     (["--gpu", "h200", "--offer", "bare-metal-tdx"], "usage_error", 2, "different sizes"),
     (["--gpu", "h200", "--ttl", "25h"], "gpu_rental_too_long", 2, "1 to 24 hours"),
@@ -189,6 +190,32 @@ def test_what_the_size_does_not_have_is_refused_before_anything_is_sent(site, sa
     assert outcome.exit_code == exit_code and error(outcome)["code"] == code, outcome.output
     assert words in error(outcome)["message"]
     assert not any(method != "GET" for method, _ in site.calls())
+
+
+@pytest.mark.parametrize("kind", ["container", "VM"])
+def test_a_size_that_is_not_offered_names_the_one_that_is_with_its_price(site, saved, make, kind):
+    """``--gpu h200`` is one GPU, also where only eight are offered: that is said, and never ordered."""
+    block = site.offers["gpu_rental"] if kind == "container" else site.offers["owner_vm"]["gpu"]
+    whole = block["sizes"].pop()
+    block["sizes"] = [whole]
+    whole["price"].update(hourly=20.0, per_gpu_hour=2.5)
+
+    def refused():
+        outcome = order("pytorch", "--gpu", "h200") if kind == "container" else make("--gpu", "h200")
+        found = error(outcome)
+        assert outcome.exit_code == 9 and found["code"] == "gpu_size_unavailable" and found["retryable"] is False
+        assert "asks its user" in found["hint"] and not any(method != "GET" for method, _ in site.calls())
+        return found["message"]
+
+    none = f"The site offers no h200:1 for a {kind} now."
+    assert refused() == f"{none} Use --gpu h200:8 (8 × NVIDIA H200), $20.00 an hour."
+    # Taken, its price is no reason to order it now.
+    said = {"state": "in_use", "available": False, "free": None, "until": None, "text": "In use until about 18:00 UTC."}
+    free, whole["availability"] = whole["availability"], said
+    assert refused() == f"{none} --gpu h200:8 (8 × NVIDIA H200), $20.00 an hour, can't be ordered now: In use until about 18:00 UTC."
+    whole["availability"] = free
+    whole["price"]["hourly"] = None
+    assert refused() == f"{none} Use --gpu h200:8 (8 × NVIDIA H200), price not published."
 
 
 @pytest.mark.parametrize("state, code, exit_code, soon", [
@@ -332,7 +359,63 @@ def test_how_long_a_command_waits_for_gpus(site, saved, monkeypatch):
 def test_a_wait_that_ends_before_the_start_does_not_advise_to_remove_it(site, saved, monkeypatch):
     site.reads_until_running = 10**6
     outcome = order("pytorch", "--gpu", "h200", "--timeout", "30")
-    assert outcome.exit_code == 8 and "an hour's wait before you can rent GPUs again" in error(outcome)["hint"]
+    hint = error(outcome)["hint"]
+    assert outcome.exit_code == 8 and hint.endswith("Starting is free. If you stop it before it runs, you can't rent GPUs again for 1 hour.")
+
+
+def test_where_the_site_asks_for_no_wait_none_is_said(site, saved, monkeypatch):
+    """``early_end_wait_seconds`` is 0 where the account can order again at once. Only a site that doesn't name it means an hour."""
+    again = "rent GPUs again"
+    for value, words in ((0, None), (1800, f"{again} for 30 minutes"), (None, f"{again} for 1 hour")):
+        limits = {"early_end_wait_seconds": value}
+        said = {
+            "starting": vms_gpus.container_lines({"phase": "starting", "rental": {**container_rental(8, 3600, **limits), "step": None}}),
+            "ended": vms_gpus.container_lines({"phase": "deleted", "rental": {
+                **container_rental(8, 3600, end_reason="stopped", message="You ended this rental.", **limits), "step": None}}),
+            "review": vms_gpus.review_lines({"limits": limits}, 3600),
+            "vm": vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {
+                **vm_rental(8, 100, "stopped", ended_at="x", end_reason="stopped", message="You stopped this VM."), "limits": limits}})}),
+        }
+        for name, lines in said.items():
+            text = " ".join(lines)
+            assert (words in text) if words else (again not in text and " 0 " not in text and "None" not in text), (name, text)
+    assert said["starting"][0] == "Starting. Starting is free. If you stop it before it runs, you can't rent GPUs again for 1 hour."
+    # The wait that the program gives up on.
+    site.reads_until_running = 10**6
+    made = site.op_container_launch
+
+    def launch(args, params, body, headers):
+        status, answer = made(args, params, body, headers)
+        for container in site.containers.values():
+            container["rental"]["early_end_wait_seconds"] = 0
+        return status, answer
+
+    site.op_container_launch = launch
+    outcome = order("pytorch", "--gpu", "h200", "--timeout", "30")
+    assert outcome.exit_code == 8 and error(outcome)["hint"].endswith("Starting is free.")
+
+
+@pytest.mark.parametrize("reason, again", [
+    ("machine_not_ready", True), ("machine_failed", False), ("not_started", False), ("stopped", False), ("time_up", False),
+    ("of_a_later_site", False),
+])
+def test_an_order_whose_machine_failed_before_it_ran_can_be_ordered_again(site, saved, reason, again):
+    made = site.op_container_launch
+
+    def launch(args, params, body, headers):
+        status, answer = made(args, params, body, headers)
+        for container in site.containers.values():
+            container.update(state="failed", rental=container_rental(8, 3600, end_reason=reason, message="The site's own sentence."))
+        return status, answer
+
+    site.op_container_launch = launch
+    outcome = order("pytorch", "--gpu", "h200:8")
+    found = error(outcome)
+    assert outcome.exit_code == 1 and found["message"] == "The site's own sentence." and found["retryable"] is again
+    assert ("new idempotency key" in (found["hint"] or "")) is again
+    # A wait for the same container only ends the same way again.
+    (rented,) = site.containers
+    assert error(run("wait", rented, "--profile", "vms", "--json"))["retryable"] is False
 
 
 def test_ps_and_get_name_the_gpus_the_price_and_the_end(site, saved):
@@ -341,6 +424,7 @@ def test_ps_and_get_name_the_gpus_the_price_and_the_end(site, saved):
     site.reads_until_running = 10**6
     text = run("get", rented, "--profile", "vms").stdout
     assert "1 × NVIDIA H200" in text and "Getting a GPU. Starting is free." in text and "for 1 hour" in text
+    assert "$3.95/hr once it runs. It ends about 2026-12-25T16:50:00Z." in text
     site.containers[rented].update(state="running", rental=container_rental(1, 10800, running=True, low_balance=True))
     assert "1 × NVIDIA H200  ends at 2026-12-25T16:50:00Z" in run("ps", "--profile", "vms").stdout
     assert "less than one more hour" in run("get", rented, "--profile", "vms").stdout
@@ -484,7 +568,7 @@ def test_a_vm_with_gpus_is_reviewed_saved_launched_and_unlocked(site, make, monk
 
 
 @pytest.mark.parametrize("arguments, exit_code, words", [
-    (["--gpu", "h200:4"], 9, "no h200:4 for a VM now; it offers h200:1, h200:8"),
+    (["--gpu", "h200:4"], 9, "no h200:4 for a VM now. Use --gpu h200:1 (1 × NVIDIA H200), $3.95 an hour, or --gpu h200:8 "),
     (["--gpu", "h200", "--ttl", "2d"], 2, "1 to 24 hours"),
     (["--gpu", "h200", "--os-volume", "601"], 2, "20 to 600 GiB"),
     (["--gpu", "h200", "--size", "h200:8"], 2, "different sizes"),
@@ -515,7 +599,9 @@ def test_a_vm_without_its_name_never_has_gpus(site, make, monkeypatch):
 def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
     texts = {
         rented_vm(site, state="creating", phase="waiting_for_gpu"): "It waits for a free GPU until 2026-12-25T14:46:41Z.",
-        rented_vm(site, state="waiting_for_unlock"): "If nobody unlocks it by then, it stops, and that hour is charged.",
+        rented_vm(site, state="starting"): "$3.95/hr from when its new disk is ready. It stops about 2026-12-25T16:13:21Z.",
+        rented_vm(site, 8, state="starting", new_disk=False):
+            "$31.60/hr from when it waits for your unlock. It stops about 2026-12-25T16:13:21Z.",
         rented_vm(site, state="waiting_for_unlock", phase="preparing_disk"): "being prepared, which costs nothing",
         rented_vm(site, 8, state="running", charged_from="2026-12-25T14:00:00Z", ends_at_estimated=False):
             "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z.",
@@ -537,7 +623,49 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
     site.vms[own]["source"] = {"type": "image", "image_id": str(uuid.uuid4())}
     assert image in run("vm", "get", own, "--profile", "vms").stdout
     early = rented_vm(site, ended_at="2026-12-25T13:50:00Z", end_reason="stopped", message="You stopped this VM.")
-    assert "can't rent GPUs again for an hour" in run("vm", "get", early, "--profile", "vms").stdout
+    assert "can't rent GPUs again for 1 hour" in run("vm", "get", early, "--profile", "vms").stdout
+
+
+@pytest.mark.parametrize("new_disk, wait_until, words", [
+    (True, "2026-12-25T14:46:41Z", "If nobody unlocks it by 2026-12-25T14:46:41Z, it stops, and the time it waited is charged. If you unlock it "
+                                   "before then, the wait is free."),
+    (True, None, "If nobody unlocks it within an hour, it stops, and that hour is charged. If you unlock it before then, the wait is free."),
+    (False, "2026-12-25T14:46:41Z", "You pay from when it waits, so unlock it soon. If nobody unlocks it by 2026-12-25T14:46:41Z, it stops, "
+                                    "and the time it waited is charged."),
+])
+def test_the_first_wait_for_the_unlock_says_what_it_costs(site, new_disk, wait_until, words):
+    vm_id = rented_vm(site, 8, state="waiting_for_unlock", new_disk=new_disk, wait_until=wait_until)
+    lines = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
+    from_when = "its new disk is ready" if new_disk else "it waits for your unlock"
+    assert lines == [f"It waits for your unlock. {words}", f"$31.60/hr from when {from_when}. It stops about 2026-12-25T16:13:21Z."]
+
+
+@pytest.mark.parametrize("new_disk, source, access, charged_now, words", [
+    (True, "image", "client", True, "Your image is being written to the disk. You are charged for this time. Leave the terminal open"),
+    (True, "seed", "client", True, "The system is being written to the disk. You are charged for this time. Leave the terminal open"),
+    # The site has not counted the charge yet, and an older one doesn't name the access.
+    (False, "seed", None, False, "It is unlocked and starts. Leave the terminal open"),
+    (True, "image", "ssh", True, "Your image is being written to the disk. You are charged for this time. You don't have to do anything."),
+    (False, "seed", "ssh", True, "It is unlocked and starts. You are charged for this time. You don't have to do anything."),
+])
+def test_after_the_unlock_nobody_is_asked_to_unlock_again(site, new_disk, source, access, charged_now, words):
+    """Its own system isn't up yet, and the VM's state stays ``waiting_for_unlock``."""
+    vm_id = rented_vm(site, 8, state="waiting_for_unlock", phase="unlocked", new_disk=new_disk, charged_from="2026-12-25T14:00:00Z",
+                      charged_now=charged_now, ends_at_estimated=False, wait_until=None)
+    site.vms[vm_id].update(source={"type": source}, access=access)
+    text, end = run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:]
+    backup = " --backup-dir DIR --passphrase-file FILE" if new_disk else ""
+    if access != "ssh":
+        words += (f" in which you unlocked it. You don't have to do anything else. If you closed it, run vms vm unlock {vm_id}{backup} again, "
+                  "on the same computer. Otherwise the VM stops after an hour, and that hour is charged.")
+    assert text == words and end == "$31.60/hr since 2026-12-25T14:00:00Z. It stops at 2026-12-25T16:13:21Z."
+    # While the disk is prepared, the same command has to go on.
+    site.vms[vm_id]["rental"]["run"].update(phase="preparing_disk", charged_from=None, charged_now=False, ends_at_estimated=True)
+    text = run("vm", "get", vm_id, "--profile", "vms").stdout
+    assert ("Otherwise the VM stops an hour after the disk is ready, and that hour is charged." in text) is (access != "ssh")
+    # The command that has just unlocked it doesn't say it of itself.
+    view = vms_vms.vm_view(site.vms[vm_id])
+    assert "terminal" not in " ".join(vms_gpus.vm_lines({**view, "unlocked": True}))
 
 
 @pytest.mark.parametrize("ends_at, charged_now, lines", [
@@ -546,12 +674,16 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
                                     "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:25:18Z."]),
     ("2026-12-28T08:30:06Z", True, ["It waits for your unlock. You are charged while it waits.",
                                     "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:30:06Z."]),
-    ("2026-12-28T08:25:18Z", False, ["It waits for your unlock.",
-                                     "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:25:18Z."]),
+    # Just back, and the site hasn't seen it wait yet.
+    ("2026-12-28T08:25:18Z", False, ["It waits for your unlock. You pay again from when it waits for your unlock, so unlock it soon.",
+                                     "Its end stays: at 2026-12-28T08:25:18Z."]),
     # The wait ends first: that is when it stops if nobody unlocks it.
-    ("2026-12-28T09:25:18Z", True, ["It waits for your unlock until 2026-12-28T08:30:06Z. If nobody unlocks it by then, it stops, and "
-                                    "that hour is charged.",
+    ("2026-12-28T09:25:18Z", True, ["It waits for your unlock. You are charged while it waits. If nobody unlocks it by 2026-12-28T08:30:06Z, "
+                                    "it stops.",
                                     "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T09:25:18Z."]),
+    ("2026-12-28T09:25:18Z", False, ["It waits for your unlock. You pay again from when it waits for your unlock, so unlock it soon. If "
+                                     "nobody unlocks it by 2026-12-28T08:30:06Z, it stops.",
+                                     "Its end stays: at 2026-12-28T09:25:18Z."]),
 ])
 def test_a_restarted_vm_names_no_wait_beyond_its_end(site, ends_at, charged_now, lines):
     vm_id = rented_vm(site, state="waiting_for_unlock", new_disk=False, charged_from="2026-12-28T07:25:18Z", charged_now=charged_now,
@@ -633,6 +765,98 @@ def test_the_sites_sentence_says_how_a_vm_ended(site):
     outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
     assert outcome.exit_code == 1 and error(outcome)["message"].endswith("You were not charged for this start.")
     assert run("vm", "get", vm_id, "--profile", "vms").stdout.count("You were not charged") == 1
+
+
+def reads(site, monkeypatch, vm_id, *views):
+    """The VM as each read shows it, one after the other; the last one stays. ``(state, failure_code, run)``."""
+    left = list(views)
+
+    def read(args, params, body, headers):
+        state, failure, times = left.pop(0) if len(left) > 1 else left[0]
+        site.vms[vm_id].update(state=state, failure_code=failure, actions=["start", "delete"] if state == "stopped" else ["stop"])
+        site.vms[vm_id]["rental"]["run"].update({"phase": state, "ended_at": None, "end_reason": None, "message": None, **times})
+        return 200, copy.deepcopy(site.vms[vm_id])
+
+    site.op_vm = read
+    clock = iter(range(0, 10**6, 10))
+    monkeypatch.setattr(vms_vms, "_monotonic", lambda: next(clock))
+    return left
+
+
+def ended(reason, launched_at="2026-12-25T13:46:41Z"):
+    return {"ended_at": "2026-12-25T15:00:00Z", "end_reason": reason, "message": "The site's own sentence.", "launched_at": launched_at}
+
+
+@pytest.mark.parametrize("failure, reason, again", [
+    ("vm_gpu_no_capacity", "no_gpu", True), ("vm_gpu_single_rented", "other_size", True), ("vm_gpu_board_rented", "other_size", True),
+    ("vm_gpu_board_restarts", "other_size", True), ("vm_gpu_freeing", "other_size", True), ("vm_gpu_size_closed", "size_closed", False),
+    ("vm_gpu_unlock_timeout", "not_unlocked", False), ("vm_gpu_not_offered", "not_offered", False),
+    ("vm_gpu_release_changed", "system_changed", False), ("vm_gpu_launch_failed", "machine_not_ready", True),
+    ("vm_host_disk_full", "machine_not_ready", True), ("vm_image_invalid", "machine_not_ready", True),
+    ("vm_image_start_timeout", "machine_not_ready", True), ("vm_heartbeat_lost", "machine_not_ready", True),
+    ("vm_host_unavailable", "machine_lost", False), ("vm_of_a_later_validator", "of_a_later_site", False),
+])
+def test_the_wait_for_a_vm_ends_with_its_run(site, monkeypatch, failure, reason, again):
+    """However it failed, also before the wait began: nothing brings it back but a Start."""
+    for before in ([("starting", None, {})], []):
+        vm_id = rented_vm(site, 8, state="starting")
+        reads(site, monkeypatch, vm_id, *before, ("stopped", failure, ended(reason)))
+        outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
+        found = error(outcome)
+        assert outcome.exit_code == 1 and found["code"] == failure and found["message"] == f"VM {vm_id} is stopped. The site's own sentence."
+        assert (f"vms vm start {vm_id} --ttl 4h" in (found["hint"] or "")) is again
+        # Where the site offers no Start, none is advised.
+        site.op_vm = lambda args, params, body, headers: (200, {**copy.deepcopy(site.vms[args["vm_id"]]), "actions": ["delete"]})
+        assert error(run("vm", "wait", vm_id, "--profile", "vms", "--json"))["hint"] is None
+    # Stopped, it is what this wait is for, and it can still be deleted.
+    assert run("vm", "wait", vm_id, "--for", "stopped", "--profile", "vms").exit_code == 0
+    assert run("vm", "wait", vm_id, "--for", "deleted", "--timeout", "1m", "--profile", "vms").exit_code == 8
+
+
+@pytest.mark.parametrize("reason", ["stopped", "time_up", "shut_down", "stopped_by_chutes"])
+def test_the_wait_for_a_vm_that_its_owner_stopped_goes_on_until_it_is_started(site, monkeypatch, reason):
+    """A Stop from before the wait doesn't end it, whatever failure the VM still names: another terminal may start it. One of the
+    run that this wait has seen ends it."""
+    vm_id = rented_vm(site, 8)
+    stopped = ("stopped", "vm_gpu_launch_failed", ended(reason, "2026-12-25T10:00:00Z"))
+    reads(site, monkeypatch, vm_id, stopped, stopped, ("starting", None, {"launched_at": "2026-12-25T13:46:41Z"}), ("running", None, {}))
+    assert run("vm", "wait", vm_id, "--profile", "vms").exit_code == 0
+    reads(site, monkeypatch, vm_id, stopped)
+    assert run("vm", "wait", vm_id, "--timeout", "1m", "--profile", "vms").exit_code == 8
+    left = reads(site, monkeypatch, vm_id, ("starting", None, {"launched_at": "2026-12-25T13:46:41Z"}), ("stopped", None, ended(reason)))
+    outcome = run("vm", "wait", vm_id, "--profile", "vms", "--json")
+    assert outcome.exit_code == 1 and error(outcome)["code"] == "vm_stopped" and len(left) == 1
+    assert error(outcome)["message"].endswith("The site's own sentence.") and error(outcome)["hint"] is None
+
+
+def test_the_wait_for_a_vm_tells_the_runs_apart(site, monkeypatch):
+    """A Start that the site refused shows the run before it again: that isn't the end of the one that was seen."""
+    vm_id = rented_vm(site, 8)
+    old = ("stopped", None, ended("stopped", "2026-12-25T10:00:00Z"))
+    reads(site, monkeypatch, vm_id, ("starting", None, {"launched_at": "2026-12-25T13:46:41Z"}), old, old,
+          ("starting", None, {"launched_at": "2026-12-25T13:50:00Z"}), ("running", None, {}))
+    assert run("vm", "wait", vm_id, "--profile", "vms").exit_code == 0
+    # Stopped, but its end isn't written down yet.
+    reads(site, monkeypatch, vm_id, ("stopped", "vm_gpu_launch_failed", {}), ("stopped", "vm_gpu_launch_failed", ended("machine_not_ready")))
+    assert run("vm", "wait", vm_id, "--profile", "vms").exit_code == 1
+
+
+def test_the_time_until_the_charge_is_the_sizes_own(site, make, monkeypatch, tmp_path):
+    """With eight GPUs a disk is ready sooner. A site that names one number for all sizes is read as before."""
+    whole = site.offers["owner_vm"]["gpu"]["sizes"][1]
+    whole["first_unlock"] = {"base_seconds": 60.0, "seconds_per_gb": 0.7, "measured_gb": 1800.0}
+    one, eight = document(run("offers", "--kind", "gpu", "--profile", "vms", "--json"))["items"][2:]
+    assert one["first_unlock"] is None and eight["first_unlock"] == whole["first_unlock"]
+    assert vms_gpus.prepare_seconds(one, 600) == 600 and vms_gpus.prepare_seconds(eight, 600) == 480
+    assert vms_gpus.wait_seconds(eight, 600) == 1200 + 2 * 1500 + 2 * 480
+    assert vms_gpus.prepare_seconds({"first_unlock": {"base_seconds": None}, "format_seconds_per_gb": 1.0}, 100) == 100
+    # A container has no such disk.
+    assert vms_gpus.wait_seconds({"start_seconds": 300}) == 1800
+    monkeypatch.setattr(cli_contract, "interactive", lambda: False)
+    monkeypatch.setattr(vms_gpus.time, "time", lambda: 1_798_000_000.0)
+    ((failed, told),) = calls(("vm_create", {"backup_dir": str(tmp_path / "keys"), "passphrase_file": str(tmp_path / "pass.txt"),
+                                             "gpu": "h200:8", "ttl": "1h", "os_volume_gib": 600}))
+    assert failed and told["error"]["details"]["quote"]["ends_at"] == vms_gpus._iso(-(-(1_798_000_000 + 1500 + 480 + 3600) // 300) * 300)
 
 
 def test_start_takes_a_length_and_says_what_is_charged(site):
@@ -1061,6 +1285,7 @@ def test_the_lines_say_nothing_the_site_did_not():
     # No Start is offered once its machine was lost.
     lost = {"rental": {"run": {**dict.fromkeys(vms_gpus.RUN_KEYS), "ended_at": "x"}, "disk": {"erased_at": "2026-12-26T15:00:00Z", "day": 0.1}}}
     assert vms_gpus.vm_lines(lost)[-1].endswith("Until then the disk costs $0.10 a day.")
+    assert not vms_gpus.vm_lines({"rental": vms_gpus.vm_rental({"rental": {"run": {"phase": "of_a_later_site"}}})})
     assert vms_gpus.review_lines(None, None)[-2].startswith("It stops 24 hours after the charge started. A while after it stops, the VM and")
     assert "until you delete the VM" in vms_gpus.review_lines({"disk_keep_hours": 0}, 3600)[-2]
     assert vms_gpus.OWN_IMAGE not in " ".join(vms_gpus.review_lines(None, None))

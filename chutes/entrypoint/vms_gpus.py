@@ -754,6 +754,16 @@ def kept_line(resource: dict) -> Optional[str]:
     return f"{gone(f'{keep} hours after the stop')}{until(day)} {NEEDS_GPU} vms vm get {resource.get('id')} says when."
 
 
+def _unlock_wait(run: dict) -> str:
+    """The wait for the owner's unlock. After a restart the rental can end first: then its end, which stands
+    beside the price, is the only one."""
+    wait, end = _at(run["wait_until"]), _at(run["ends_at"])
+    if run["charged_from"] and wait is not None and end is not None and end <= wait:
+        return "It waits for your unlock." + (" You are charged while it waits." if run["charged_now"] else "")
+    waits = _inert(run["wait_until"] or "an hour after the start")
+    return f"It waits for your unlock until {waits}. If nobody unlocks it by then, it stops, and that hour is charged."
+
+
 def vm_lines(resource: dict) -> list:
     """What the owner of a VM with GPUs has to know now: its charge, its end, how it ended and its
     disk, a sentence each."""
@@ -762,15 +772,20 @@ def vm_lines(resource: dict) -> list:
         return []
     run, disk, lines = rental["run"], rental["disk"] or {}, []
     if run is not None and run["ended_at"] is None:
-        waits = _inert(run["wait_until"] or "an hour after the start")
+        restarting = run["phase"] == "restarting"
         if run["phase"] == "waiting_for_gpu":
+            waits = _inert(run["wait_until"] or "an hour after the start")
             lines.append(f"It waits for a free GPU until {waits}. Waiting costs nothing.")
         elif run["phase"] == "waiting_for_unlock":
-            lines.append(f"It waits for your unlock until {waits}. If nobody unlocks it by then, it stops, and that hour is charged.")
+            lines.append(_unlock_wait(run))
+        elif restarting:
+            gpus = "the GPU" if _dict(resource.get("gpu")).get("count") == 1 else "the GPUs"
+            lines.append(f"It is restarting. It gets {gpus} back, and you are not charged until it is back. Then unlock it again.")
         elif run["phase"] == "preparing_disk":
             lines.append("Its new disk is being prepared, which costs nothing." + (f" {OWN_IMAGE}" if _own_image(resource) else ""))
         if run["charged_from"]:
-            lines.append(f"{hourly_text(run['hourly'])} since {_inert(run['charged_from'])}. It stops {ends_text(run)}.")
+            since = f"{hourly_text(run['hourly'])} since {_inert(run['charged_from'])}. It stops"
+            lines.append(f"{'Its end stays:' if restarting else since} {ends_text(run)}.")
         if run["low_balance"]:
             lines.append("Your balance covers less than one more hour.")
     elif run is not None and run["message"]:

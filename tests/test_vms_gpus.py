@@ -536,6 +536,39 @@ def test_get_says_the_charge_the_end_and_the_disk_of_a_vm(site):
     assert "can't rent GPUs again for an hour" in run("vm", "get", early, "--profile", "vms").stdout
 
 
+@pytest.mark.parametrize("ends_at, charged_now, lines", [
+    # The rental ends before the wait for the unlock does, or with it: only its end is named.
+    ("2026-12-28T08:25:18Z", True, ["It waits for your unlock. You are charged while it waits.",
+                                    "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:25:18Z."]),
+    ("2026-12-28T08:30:06Z", True, ["It waits for your unlock. You are charged while it waits.",
+                                    "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:30:06Z."]),
+    ("2026-12-28T08:25:18Z", False, ["It waits for your unlock.",
+                                     "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T08:25:18Z."]),
+    # The wait ends first: that is when it stops if nobody unlocks it.
+    ("2026-12-28T09:25:18Z", True, ["It waits for your unlock until 2026-12-28T08:30:06Z. If nobody unlocks it by then, it stops, and "
+                                    "that hour is charged.",
+                                    "$3.95/hr since 2026-12-28T07:25:18Z. It stops at 2026-12-28T09:25:18Z."]),
+])
+def test_a_restarted_vm_names_no_wait_beyond_its_end(site, ends_at, charged_now, lines):
+    vm_id = rented_vm(site, state="waiting_for_unlock", new_disk=False, charged_from="2026-12-28T07:25:18Z", charged_now=charged_now,
+                      ends_at=ends_at, ends_at_estimated=False, wait_until="2026-12-28T08:30:06Z")
+    site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
+    assert run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:] == lines
+
+
+def test_a_restart_says_that_it_costs_nothing(site):
+    """In the website's words, and without the price since the start beside them."""
+    vm_id = rented_vm(site, state="restarting", new_disk=False, charged_from="2026-12-28T07:25:18Z", ends_at="2026-12-28T08:25:18Z",
+                      ends_at_estimated=False, wait_until=None)
+    site.op_vm = lambda args, params, body, headers: (200, copy.deepcopy(site.vms[args["vm_id"]]))
+    assert run("vm", "get", vm_id, "--profile", "vms").stdout.splitlines()[1:] == [
+        "It is restarting. It gets the GPU back, and you are not charged until it is back. Then unlock it again.",
+        "Its end stays: at 2026-12-28T08:25:18Z.",
+    ]
+    several = {**vms_vms.vm_view(site.vms[vm_id]), "gpu": {"identifier": "h200", "count": 2}}
+    assert vms_gpus.vm_lines(several)[0].startswith("It is restarting. It gets the GPUs back, and you are not charged until")
+
+
 def test_the_wait_for_a_deletion_goes_on_while_it_is_deleted(site, monkeypatch):
     vm_id = rented_vm(site, state="deleting")
     states = iter(["deleting", "delete_waiting_host", "deleted"])

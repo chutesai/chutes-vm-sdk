@@ -181,7 +181,9 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
             order.answered()
             return answer
         except (requests.RequestException, vms_api.ApiError) as exc:
-            refused = not _lost(exc)
+            # On its way is what was sent before, whose answer is still missing.
+            before = getattr(exc, "code", None) == cli_contract.START_ON_ITS_WAY and (error is not None or order.found)
+            refused = not (before or _lost(exc))
             if refused and error is None and not order.found:
                 order.forget()
                 raise
@@ -209,8 +211,12 @@ def send_order(send, look, order, *, advice: Optional[str] = None):
     if absent and error.http_status == 503 and _own_words(error) and not error.code.startswith("upstream_"):
         # The site answers for itself, and nothing came of the order.
         raise error
-    why = f"The site answered the order with: {error.message}" if _own_words(error) else "The site's answer to the order got lost."
     what, command = KINDS[kind], "vms vm get" if kind == "vm" else "vms get"
+    if error.code == cli_contract.START_STOPPED:
+        # It ended before it began, or in the meantime: the site's sentence says which, and what it cost.
+        error.hint = f"{command} {identifier} shows how it is now."
+        raise error
+    why = f"The site answered the order with: {error.message}" if _own_words(error) else "The site's answer to the order got lost."
     if advice is None and not order.unanswered():
         advice = f"Look first: {command} {identifier}. This computer couldn't keep the order, so the same command makes one more."
     signed_out = error.http_status == 401
@@ -1236,12 +1242,13 @@ def _look(profile: str, record: dict) -> dict:
 
 def create_container(
     profile: str, source_text: str, *, key: Optional[str] = None, wait=True, timeout=None, volume=None,
-    volume_phrase=(None, None), easy_connect=None, gpu=None, offer_id=None, ttl=None, **given
+    volume_phrase=(None, None), easy_connect=None, gpu=None, place=None, offer_id=None, ttl=None, **given
 ) -> dict:
     """Run a container: order it (:func:`_order_container`), or go on with the one that the same command
     ordered before and didn't finish (``vms_orders``); wait until it runs, and verify it."""
     began, seconds = _monotonic(), ttl_seconds(ttl)
     wanted = vms_gpus.asked(gpu, offer_id, "--offer")
+    place = vms_gpus.asked_place(place, wanted)
     given = {**given, "volume": volume, "easy_connect": easy_connect, "ttl": seconds, "wanted": wanted, "offer_id": offer_id}
     # What the site is told, as it is meant and not as it was typed.
     told = {
@@ -1252,13 +1259,15 @@ def create_container(
         # Not named is False here, as clients before 0.7.1-vms.15 kept it: after an update the same command still
         # finds an order of GPUs that they left unfinished.
         **{name: "no" if given.get(name) is False else bool(given.get(name)) for name in ("root", "egress")},
+        # Only where one is named, for the same reason: clients before 0.7.1-vms.21 knew of no places.
+        **({"place": place} if place else {}),
     }
 
     def goes_on(order) -> bool:
         return go_on(
             order, look=lambda: _look(profile, order.record), send=lambda: _send(profile, order.record),
             over=lambda now: now["phase"] in STOPPED_PHASES or now["phase"] == "stopping",
-            ask=lambda earlier: vms_gpus.ask_to_go_on("container_create", wanted, seconds, earlier),
+            ask=lambda earlier: vms_gpus.ask_to_go_on("container_create", vms_gpus.order_name(wanted, place), seconds, earlier),
         )
 
     may_wait = not wait or easy_connect is not None
@@ -1267,7 +1276,7 @@ def create_container(
         if fresh:
             deadline, opening, fresh = _order_container(
                 profile, source_text, order, repeat=order.named, began=began, timeout=timeout,
-                volume_phrase=volume_phrase, may_wait=may_wait, **given,
+                volume_phrase=volume_phrase, may_wait=may_wait, gpu_place=place, **given,
             )
         else:
             deadline = began + (timeout or order.record["wait_seconds"])
@@ -1302,6 +1311,7 @@ def _order_container(
     began,
     timeout,
     wanted,
+    gpu_place=None,
     name=None,
     where=None,
     tee=None,
@@ -1344,14 +1354,15 @@ def _order_container(
     size = None
     if wanted is not None:
         # The site refuses these at the review and the launch: said before an image is imported.
-        size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", repeat=repeat)
+        size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", place=gpu_place, repeat=repeat)
         vms_gpus.check_seconds(ttl, size)
         disk = vms_gpus.choose_disk(disk, size, "--disk", repeat=repeat)
         vms_gpus.require_verifier()
         has = access(size["defaults"], endpoint, root, egress)
-        vms_gpus.ask(profile, "container_create", wanted, ttl, lambda: vms_gpus.quote(
-            f"{vms_gpus.gpus_text(size['gpu'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0,
+        vms_gpus.ask(profile, "container_create", vms_gpus.order_name(wanted, gpu_place), ttl, lambda: vms_gpus.quote(
+            f"{vms_gpus.gpus_at(size['gpu'], size['place'])} in a container", size["hourly_usd"], ttl, size["start_seconds"] or 0,
             notice=size["notice"], access=has, access_text=access_line(has, root, egress, endpoint), start=size["start_charge"],
+            place=size["place"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size)
     deadline = began + (timeout or wait_seconds)
@@ -1398,6 +1409,8 @@ def _order_container(
         vcpus=vcpus, memory_gib=memory_gib, disk=disk, command=command, ports=ports, egress=has["egress"],
         root=has["root"], volume=volume_choice, endpoint=endpoint,
     )
+    sent = vms_gpus.place_order(size, gpu_place, repeat=repeat) if size is not None else {}
+    body.update(sent)
     if easy is not None:
         # Easy connect, as the site's Deploy page asks for it: the saved key's id; the review sets
         # the key line from it, and Chutes' SSH gateway saves its own trust file of the review.
@@ -1414,6 +1427,7 @@ def _order_container(
     if size is not None and reviewed.get("gpu_count") != size["gpu"]["count"]:
         raise vms_gpus.count_mismatch(size["gpu"], reviewed.get("gpu_count"))
     if size is not None:
+        size = vms_gpus.reviewed_at(size, review, sent)
         hourly = vms_gpus._number((review.get("pricing") or {}).get("amount")) or size["hourly_usd"]
         start = vms_gpus.reviewed_start(review, size)
         vms_gpus.check_price(size, hourly, start)
@@ -1430,7 +1444,7 @@ def _order_container(
         ]
         prices = [price for price in prices if price is not None]
         hourly = max(prices) if prices else None
-    machine = vms_gpus.gpus_text(size["gpu"]) if size is not None else (
+    machine = vms_gpus.gpus_at(size["gpu"], size["place"]) if size is not None else (
         "Traditional Cloud " + str(offer.get("machine_type")) if offer else "bare metal"
     )
     price = f", {vms_gpus.hourly_text(hourly)}" if size is not None else (
@@ -1507,7 +1521,7 @@ def _order_container(
         "verification": None,
     }
     if size is not None:
-        result.update(gpu=size["gpu"], rental=None, ttl_seconds=length, notice=size["notice"])
+        result.update(gpu=size["gpu"], place=size["place"], rental=None, ttl_seconds=length, notice=size["notice"])
         result["price"].update(
             per_gpu_hourly_usd=size["per_gpu_hourly_usd"], full_day_usd=size["full_day_usd"],
             start_charge=start, at_most_usd=vms_gpus.at_most(hourly, length, start),
@@ -1621,6 +1635,7 @@ def create(
     region: Optional[str] = typer.Option(None, "--region", help="A Traditional Cloud region, e.g. us-central1."),
     offer: Optional[str] = typer.Option(None, "--offer", help="An offer id from vms offers."),
     gpu: Optional[str] = typer.Option(None, "--gpu", help=vms_gpus.GPU_HELP),
+    place: Optional[str] = typer.Option(None, "--place", metavar="ID", help=vms_gpus.PLACE_HELP),
     vcpus: Optional[int] = typer.Option(None, "--vcpus", min=1, max=64, help="Bare metal: vCPUs (default 2)."),
     memory: Optional[float] = typer.Option(None, "--memory", min=0.5, max=1024, help="Bare metal: memory in GiB (default 2)."),
     disk: Optional[int] = typer.Option(
@@ -1677,7 +1692,7 @@ def create(
             egress=egress, root=root, volume=volume,
             endpoint=_endpoint(endpoint, endpoint_port, route, caller),
             policy=policy_sha256, wait=wait, timeout=None if timeout is None else duration(timeout),
-            key=idempotency_key, gpu=gpu,
+            key=idempotency_key, gpu=gpu, place=place,
             ttl=ttl, labels=label, easy_connect=easy_connect,
             volume_phrase=(volume_phrase_file, volume_phrase_fd),
         )
@@ -1712,7 +1727,7 @@ def _line(item: dict) -> str:
         ends = f"  ends {vms_gpus.ends_text(rental)}" if item["phase"] == "running" and rental.get("ends_at") else ""
         return _inert(
             f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  {item.get('tee') or '-'}  "
-            f"{vms_gpus.gpus_text(item['gpu'])}{ends}" + (f"  {waits}" if waits else "")
+            f"{vms_gpus.gpus_of(item)}{ends}" + (f"  {waits}" if waits else "")
         )
     return (
         f"{item['id']}  {item.get('name') or '-'}  {item['where']}  {item['phase']}  "

@@ -163,6 +163,7 @@ _CODE_EXITS = {
     "gpu_machine_taken": EXIT_CAPACITY,
     "gpu_machine_freeing": EXIT_CAPACITY,
     "gpu_size_unavailable": EXIT_CAPACITY,
+    "gpu_place_unknown": EXIT_CAPACITY,
     "gpu_closed": EXIT_CAPACITY,
     "gpu_vm_closed": EXIT_CAPACITY,
     "gpu_references_unavailable": EXIT_CAPACITY,
@@ -182,6 +183,9 @@ _CODE_EXITS = {
 # The start charge of rented GPUs, refused (``gpu_start_charge_...``). A new try is a new charge: the program never makes one by
 # itself, and tells no script to, whatever the answer's status.
 START_CHARGE = "gpu_start_charge_"
+# A start of rented GPUs that is there already: a sending of it before this one can still be on its way (after a lost answer it is
+# that one), or it has ended since, and the site says what became of it.
+START_ON_ITS_WAY, START_STOPPED = "gpu_start_on_its_way", "gpu_start_stopped"
 # Refusals that say to try again later.
 _RETRYABLE_CODES = frozenset(
     {
@@ -218,7 +222,10 @@ _CODE_HINTS = {
     "gpu_start_charge_missing": "Nothing was ordered. Try again later: vms offers --kind gpu lists the sizes.",
     "gpu_start_charge_changed": "Nothing was started. Run the command again: it names what a start costs now first.",
     "gpu_start_charge_unconfirmed": "If you name an idempotency key, take a new one for the next try.",
-    "gpu_price_changed": "Nothing was ordered. Run the command again: it names the new price first.",
+    "gpu_price_changed": "Nothing was started. Run the command again: it names the new price first.",
+    "gpu_place_unknown": "vms offers --kind gpu lists the places of each size, with their prices.",
+    "gpu_place_required": "Nothing was ordered. Run the command again: it names the place and its price first.",
+    "vm_gpu_place_changed": "Nothing was started. Run the command again: it names the price first.",
     "key_budget_exceeded": "This key's budget does not cover this launch: raise it on the Account page, or use "
     "another key.",
     "insufficient_balance": "Fund the hotkey's Chutes account with gamma (see "

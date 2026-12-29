@@ -257,15 +257,21 @@ def start_with_gpus(profile: str, vm_id: str, ttl: Optional[str]) -> Optional[di
     rental = current.get("rental") or vms_gpus.vm_rental({"rental": {}})
     vms_gpus.check_seconds(seconds, rental)
     vms_gpus.ask(profile, "vm_start", current["id"], seconds, lambda: vms_gpus.quote(
-        f"VM {current['id']} with {vms_gpus.gpus_text(current['gpu'])}", rental["hourly_usd"], seconds,
+        f"VM {current['id']} with {vms_gpus.gpus_of(current)}", rental["hourly_usd"], seconds,
         (rental["run"] or {}).get("start_seconds") or 0, vm=True, notice=rental["notice"], start=rental["start_charge"],
+        place=rental.get("place"),
     ))
     # The length that is shown is the one that is sent.
     seconds = seconds or rental["seconds"]["default"]
     if rental["notice"]:
         _echo(vms_gpus.notice_line(rental["notice"]))
+    if rental.get("place"):
+        _echo(f"It starts at {rental['place']['label']}, where its disk is.")
     _echo(vms_gpus.cost_line(rental["hourly_usd"], seconds, vm=True, start=rental["start_charge"]))
     body = {"ttl_seconds": seconds} if seconds else {}
+    if "place" in rental and rental["hourly_usd"] is not None:
+        # The one that was shown, so that the site refuses a Start at any other. A site that says nothing of places doesn't take it.
+        body["hourly_usd"] = rental["hourly_usd"]
     if rental["start_charge"] is not None:
         # The one that was shown, so that the site can refuse a dearer one.
         body["start_charge_usd"] = rental["start_charge"]["amount_usd"]
@@ -326,7 +332,7 @@ def choose_size(catalog, pricing, *, where, tee, size_id, os_name) -> dict:
 
 def create_vm(
     profile: str, *, key: Optional[str] = None, wait=True, unlock=True, timeout=None, backup_dir=None, passphrase=(None, None),
-    name=None, where=None, tee=None, size_id=None, gpu=None, policy=None, ttl=None, **given
+    name=None, where=None, tee=None, size_id=None, gpu=None, place=None, policy=None, ttl=None, **given
 ) -> dict:
     """Create a VM: order it (:func:`_order_vm`), or go on with the one that the same command ordered
     before and didn't finish (``vms_orders``); wait for it, and unlock it."""
@@ -336,6 +342,7 @@ def create_vm(
     began, seconds = _monotonic(), ttl_seconds(ttl)
     where, tee = vms_account.where_choice(where), vms_account.tee_choice(tee)
     wanted = vms_gpus.asked(gpu, size_id, "--size")
+    place = vms_gpus.asked_place(place, wanted)
     if wanted is not None and (where == "cloud" or tee == "sev-snp" or policy is not None):
         raise cli_contract.InputError(
             "A VM with GPUs runs on bare metal with Intel TDX: leave out --where, --tee and --policy-sha256."
@@ -353,13 +360,14 @@ def create_vm(
         **given, "name": name, "where": where, "tee": tee, "size_id": None if wanted else size_id, "wanted": wanted,
         "policy": policy, "ttl": seconds,
     }
-    told = {**given, "labels": parse_labels(given.get("labels"))}
+    # A place is only told where one is named: clients before 0.7.1-vms.21 kept their orders without it.
+    told = {**given, "labels": parse_labels(given.get("labels")), **({"place": place} if place else {})}
 
     def goes_on(order) -> bool:
         return go_on(
             order, look=lambda: read_vm(profile, order.record["id"]), send=lambda: _send(profile, order.key, order.record),
             over=lambda now: now["state"] in VM_STOPPED or now["state"] in ("stopping", "deleting"),
-            ask=lambda earlier: vms_gpus.ask_to_go_on("vm_create", wanted, seconds, earlier),
+            ask=lambda earlier: vms_gpus.ask_to_go_on("vm_create", vms_gpus.order_name(wanted, place), seconds, earlier),
         )
 
     with ordering(profile, "vm", told, key, goes_on, gpus=wanted is not None) as order:
@@ -369,7 +377,9 @@ def create_vm(
                 now = read_vm(profile, order.record["id"])
                 order.record["result"].update(state=now["state"], **({"rental": now.get("rental")} if wanted else {}))
         else:
-            deadline = _order_vm(profile, order, repeat=order.named, began=began, timeout=timeout, backups=backups, **given)
+            deadline = _order_vm(
+                profile, order, repeat=order.named, began=began, timeout=timeout, backups=backups, place=place, **given
+            )
         return _finish_vm(profile, order, wait=wait, unlock=unlock, deadline=deadline, backups=backups)
 
 
@@ -389,6 +399,7 @@ def _order_vm(
     timeout,
     backups,
     wanted,
+    place=None,
     name=None,
     where=None,
     tee=None,
@@ -410,7 +421,7 @@ def _order_vm(
     options = launch_body(profile, "vm", ttl, labels)
     catalog = vms_api.request(profile, "GET", "/offers")
     if wanted is not None:
-        size = vms_gpus.choose(vms_gpus.vm_offers(catalog)[0], wanted, "vm", repeat=repeat)
+        size = vms_gpus.choose(vms_gpus.vm_offers(catalog)[0], wanted, "vm", place=place, repeat=repeat)
         vms_gpus.check_seconds(ttl, size)
         if os_name is not None and image_id is None and not same_os(os_name, size["os"]):
             raise cli_contract.CliError(
@@ -419,11 +430,11 @@ def _order_vm(
             )
         disk = vms_gpus.choose_disk(os_volume_gb, size, "--os-volume", default=vms_gpus.VM_DISK_GB, repeat=repeat)
         vms_gpus.require_verifier()
-        vms_gpus.ask(profile, "vm_create", wanted, ttl, lambda: vms_gpus.quote(
-            f"{vms_gpus.gpus_text(size['gpu'])} in a VM", size["hourly_usd"], ttl,
+        vms_gpus.ask(profile, "vm_create", vms_gpus.order_name(wanted, place), ttl, lambda: vms_gpus.quote(
+            f"{vms_gpus.gpus_at(size['gpu'], size['place'])} in a VM", size["hourly_usd"], ttl,
             # With a start charge its time counts from when the machine is up, else from when its new disk is ready.
             (size["start_seconds"] or 0) + (0 if size["start_charge"] else vms_gpus.prepare_seconds(size, disk)), vm=True,
-            notice=size["notice"], start=size["start_charge"],
+            notice=size["notice"], start=size["start_charge"], place=size["place"],
         ))
         wait_seconds = vms_gpus.wait_seconds(size, disk)
     else:
@@ -456,7 +467,8 @@ def _order_vm(
     }
     if ordered is not None:
         # The site chooses the part of the machine, and its boot stage with it.
-        body["gpu_count"] = ordered["count"]
+        sent = vms_gpus.place_order(size, place, repeat=repeat)
+        body.update(gpu_count=ordered["count"], **sent)
     elif size["where"] == "cloud":
         body.update(offer_id=size["id"], accepted_policy_sha256=size["policy_sha256"])
     elif size.get("artifact_id"):
@@ -468,12 +480,13 @@ def _order_vm(
         raise ValueError("The website's VM review answer names no review or VM.")
     review_id, vm_id = review["review_id"], review["vm_id"]
     if ordered is not None:
+        size = vms_gpus.reviewed_at(size, review, sent)
         reviewed = vms_gpus._number(((review.get("rental") or {}).get("price") or {}).get("hourly"))
         start = vms_gpus.reviewed_start(review, size)
         vms_gpus.check_price(size, reviewed, start)
         size = {**size, "hourly_usd": reviewed if reviewed is not None else size["hourly_usd"]}
     _echo(f"Reviewed VM {vm_id} ({review.get('name')}), "
-          + (f"{vms_gpus.gpus_text(size['gpu'])}, " if ordered is not None else "")
+          + (f"{vms_gpus.gpus_at(size['gpu'], size['place'])}, " if ordered is not None else "")
           + f"{size['vcpus']} vCPU, {size['memory_mib'] // 1024} GiB, {size['where']}"
           + (f", {vms_gpus.hourly_text(size['hourly_usd'])}" if ordered is not None
              else f", about ${size['hourly_usd']:.3f}/hr" if isinstance(size.get("hourly_usd"), float) else ""))
@@ -526,7 +539,7 @@ def _order_vm(
         "backups": [],
     }
     if ordered is not None:
-        result["gpu"], result["rental"], result["notice"] = size["gpu"], None, notice
+        result.update(gpu=size["gpu"], place=size["place"], rental=None, notice=notice)
         # What is said about the time after its unlock depends on them.
         result["source"], result["access"] = body["source"], body["access"]
         result["ttl_seconds"] = length
@@ -597,6 +610,7 @@ def create(
     tee: Optional[str] = typer.Option(None, "--tee", help="tdx or snp (default: any)."),
     size: Optional[str] = typer.Option(None, "--size", help="A size id from vms offers --kind vm."),
     gpu: Optional[str] = typer.Option(None, "--gpu", help=vms_gpus.GPU_HELP),
+    place: Optional[str] = typer.Option(None, "--place", metavar="ID", help=vms_gpus.PLACE_HELP),
     os_name: Optional[str] = typer.Option(None, "--os", help="The seed OS, e.g. ubuntu-26.04 (default: the size's)."),
     image: Optional[str] = typer.Option(None, "--image", help="Your own VM image id (vms vm image list) instead of the seed OS."),
     os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB: up to 512 (default: the smallest); with GPUs up to disk_gb in vms offers --kind gpu --json (default: 100)."),
@@ -627,7 +641,7 @@ def create(
             os_volume_gb=os_volume, ssh_public_key=ssh_public_key, backup_dir=backup_dir,
             passphrase=(passphrase_file, passphrase_fd), wait=wait, unlock=unlock,
             timeout=None if timeout is None else duration(timeout), key=idempotency_key, policy=policy_sha256, ttl=ttl,
-            labels=label, gpu=gpu,
+            labels=label, gpu=gpu, place=place,
         )
     except ERRORS as exc:
         cli_contract.fail(exc)
@@ -661,7 +675,7 @@ def list_vms(profile: Optional[str] = typer.Option(None, help=PROFILE_HELP), lab
     if selectors:
         items = [item for item in items if labels_match(item["labels"], selectors)]
     for item in items:
-        gpus = f"  {vms_gpus.gpus_text(item['gpu'])}" if item.get("gpu") else ""
+        gpus = f"  {vms_gpus.gpus_of(item)}" if item.get("gpu") else ""
         typer.echo(_inert(f"{item['id']}  {item['name']}  {item['where']}  {item['state']}  {item['tee']}{gpus}"))
     if not items:
         typer.echo("No VMs.")
@@ -674,7 +688,8 @@ def get(vm_id: str = typer.Argument(..., metavar="ID"), profile: Optional[str] =
         current = read_vm(required_profile(profile), vm_id)
     except ERRORS as exc:
         cli_contract.fail(exc)
-    typer.echo(_inert(f"{current['id']}  {current['name']}  {current['where']}  {current['state']}"))
+    where = f"  {vms_gpus.gpus_of(current)}" if (current.get("rental") or {}).get("place") else ""
+    typer.echo(_inert(f"{current['id']}  {current['name']}  {current['where']}  {current['state']}{where}"))
     if current.get("gpu") is not None:
         lines = vms_gpus.vm_lines(current)
         why = ended_line(current)

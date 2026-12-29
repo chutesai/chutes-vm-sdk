@@ -240,9 +240,9 @@ GPU_LIMITS = {"min_seconds": 3600, "max_seconds": 86400, "default_seconds": 8640
 START_SECONDS = {1: 300, 8: 1500}
 
 
-def gpu_price(count):
-    return {"currency": "USD", "hourly": round(3.95 * count, 2), "per_gpu_hour": 3.95,
-            "full_day": round(94.8 * count, 2), "label": f"${3.95 * count:.2f}/hr"}
+def gpu_price(count, hour=3.95):
+    return {"currency": "USD", "hourly": round(hour * count, 2), "per_gpu_hour": hour,
+            "full_day": round(24 * hour * count, 2), "label": f"${hour * count:.2f}/hr"}
 
 
 def gpu_model(count):
@@ -448,6 +448,8 @@ class ApiV1:
         self.gpu_trust_mode = "catalog-manifest"
         # Whether a start of rented GPUs costs something (``charge_starts``).
         self.starts_charged = False
+        # Where GPUs are, by place: USD per GPU and hour (``name_places``). None: a site that says nothing of places.
+        self.places = None
 
     def offer_gpus(self):
         """This account may order GPUs: the catalog lists them and the document takes them."""
@@ -473,6 +475,66 @@ class ApiV1:
             "anyOf": [{"type": "number"}, {"type": "null"}]}
         self.operations = _operations(self.document)
         return self
+
+    def name_places(self, **hours):
+        """From now on GPUs are rented at these places, each at its price per GPU and hour: the catalog has a row for each, the
+        cheapest first. Reviews take a place, and a Start the price that was shown. Without any: a site that knows of places and
+        has no names for them yet."""
+        self.places = dict(hours)
+        schemas, name = self.document["components"]["schemas"], {"anyOf": [{"type": "string"}, {"type": "null"}]}
+        schemas["Configuration"]["properties"]["gpu_place"] = schemas["ReviewInput"]["properties"]["gpu_place"] = name
+        schemas["StartOptions"]["properties"]["hourly_usd"] = {"anyOf": [{"type": "number"}, {"type": "null"}]}
+        self.operations = _operations(self.document)
+        for block in (self.offers["gpu_rental"], self.offers["owner_vm"]["gpu"]):
+            rows = {self._count(row): row for row in block["sizes"]}
+            block["sizes"] = [
+                {**copy.deepcopy(row), "place": self.place(name), "price": gpu_price(count, hour), "available": True,
+                 "balance_needed": round(5 + hour * count, 2), "availability": dict(FREE[count])}
+                for count, row in rows.items()
+                for name, hour in sorted((hours or {None: 3.95}).items(), key=lambda item: item[1])
+            ]
+        return self
+
+    @staticmethod
+    def place(name):
+        return name and {"id": name, "label": name.replace("_", " ").capitalize()}
+
+    @staticmethod
+    def _count(row):
+        return row["gpu_count"] if "gpu_count" in row else row["gpu"]["count"]
+
+    def row(self, workload, count, place):
+        """The catalog's row of a size at a place."""
+        block = self.offers["gpu_rental"] if workload == "container" else self.offers["owner_vm"]["gpu"]
+        return next(row for row in block["sizes"] if self._count(row) == count and row["place"] == self.place(place))
+
+    def _ordered_at(self, workload, count, name):
+        """The row that a review is for: at the place it names, else the cheapest, and of several of those one that is free."""
+        block = self.offers["gpu_rental"] if workload == "container" else self.offers["owner_vm"]["gpu"]
+        rows = [row for row in block["sizes"] if self._count(row) == count]
+        if name is not None:
+            rows = [row for row in rows if (row["place"] or {}).get("id") == name]
+            if not rows:
+                raise Refusal(409, "gpu_place_unknown", "This number of GPUs isn't rented at that place.")
+        least = min(row["price"]["hourly"] for row in rows)
+        rows = [row for row in rows if row["price"]["hourly"] == least]
+        row = next((row for row in rows if row["availability"]["available"]), rows[0])
+        if not row["availability"]["available"]:
+            raise Refusal(409, "gpu_machine_taken", row["availability"]["text"])
+        return row
+
+    def _hold(self, workload, count, place, price):
+        """A launch holds the place and the price of its review."""
+        row = self._ordered_at(workload, count, (place or {}).get("id"))
+        if row["price"]["hourly"] != price["hourly"]:
+            raise Refusal(409, "gpu_price_changed", f"The price changed since your review: it is ${row['price']['hourly']:.2f} an hour.")
+
+    def _priced(self, vm):
+        """The VM with the place and the price of its next Start, as they are now."""
+        if self.places is not None and vm.get("rental"):
+            name = vm.get("gpu_place")
+            vm["rental"].update(place=self.place(name), price=gpu_price(vm["gpu"]["count"], self.places.get(name, 3.95)))
+        return vm
 
     def _vm_rental(self, count, disk_gb, phase, **run):
         rental = vm_rental(count, disk_gb, phase, **run)
@@ -722,6 +784,9 @@ class ApiV1:
             if self.starts_charged:
                 answer["rental"].update(start_charge=start_charge(count, "container"), early_end_wait_seconds=0)
                 answer["warnings"] = [*answer["rental"]["start_charge"]["lines"], *answer["warnings"]]
+            if self.places is not None:
+                row = self._ordered_at("container", count, body.get("gpu_place"))
+                answer.update(destination=copy.deepcopy(row), pricing={"currency": "USD", "amount": row["price"]["hourly"], "label": ""})
         else:
             if body.get("tee_type") == "automatic" and len(self.offers["pool"]["tee_types"]) > 1:
                 raise Refusal(422, "pool_tee_ambiguous", "More than one bare-metal pool is offered. Choose one by "
@@ -737,6 +802,9 @@ class ApiV1:
             raise Refusal(400, "idempotency_key_required", "This route needs an Idempotency-Key header.")
         assert key == review_id, "a container launch is keyed by its review id"
         review = self.reviews[review_id]
+        placed = review["answer"].get("destination") or {}
+        if placed:
+            self._hold("container", review["body"]["gpu_count"], placed["place"], placed["price"])
         review["launched"] = True
         job_id = str(uuid.uuid5(uuid.UUID(self.user), review_id))
         name = review["answer"]["configuration"]["name"]
@@ -754,6 +822,8 @@ class ApiV1:
                              rental=container_rental(count, (body or {}).get("ttl_seconds") or 86400))
             if self.starts_charged:
                 container["rental"].update(start_charge=paid_start(count, "container"), balance_until=None, early_end_wait_seconds=0)
+            if placed:
+                container["rental"].update(place=placed["place"], hourly=placed["price"]["hourly"])
         self.containers[job_id] = container
         return 200, {"operation_id": review_id, "state": "completed", "deployment": copy.deepcopy(container),
                      "message": None}
@@ -769,7 +839,8 @@ class ApiV1:
             else:
                 item["server_id"] = "chute-1"
                 if item.get("rental"):
-                    kept = {name: item["rental"][name] for name in ("start_charge", "balance_until", "early_end_wait_seconds") if name in item["rental"]}
+                    kept = {name: item["rental"][name] for name in ("start_charge", "balance_until", "early_end_wait_seconds", "place", "hourly")
+                            if name in item["rental"]}
                     item["rental"] = {**container_rental(item["gpu"]["count"], item["rental"]["seconds"], running=True), **kept}
         return item
 
@@ -927,22 +998,29 @@ class ApiV1:
                 offer = start_charge(count, "vm")
                 answer["rental"].update(start_charge=offer, limits={**GPU_LIMITS, "early_end_wait_seconds": 0}, notice=" ".join(
                     [*offer["lines"], "The site's sentence on a new disk."]))
+            if self.places is not None:
+                row = self._ordered_at("vm", count, body.get("gpu_place"))
+                answer["rental"].update(place=row["place"], price=dict(row["price"]))
         self.vm_reviews[review_id] = answer
         return 200, answer
 
     def op_vm_launch(self, args, params, body, headers):
         review = self.vm_reviews[args["review_id"]]
+        if review.get("gpu") and self.places is not None:
+            self._hold("vm", review["gpu"]["count"], review["rental"]["place"], review["rental"]["price"])
         vm = {"vm_id": review["vm_id"], "name": review["name"], "backend": review["backend"],
               "tee_type": review["tee_type"], "vcpus": review["vcpus"], "memory_mib": review["memory_mib"],
               "os_volume_gb": review["os_volume_gb"], "release": review["release"], "state": "creating",
               "actions": ["stop"], **_options(body)}
         if review.get("gpu"):
-            vm.update(gpu=dict(review["gpu"]), rental=self._vm_rental(review["gpu"]["count"], review["os_volume_gb"], "waiting_for_gpu"))
+            vm.update(gpu=dict(review["gpu"]), rental=self._vm_rental(review["gpu"]["count"], review["os_volume_gb"], "waiting_for_gpu"),
+                      gpu_place=(review["rental"].get("place") or {}).get("id"))
+            vm["rental"]["run"]["hourly"] = review["rental"]["price"]["hourly"]
         self.vms[review["vm_id"]] = vm
-        return 200, {"vm": copy.deepcopy(vm)}
+        return 200, {"vm": copy.deepcopy(self._priced(vm))}
 
     def op_vms(self, args, params, body, headers):
-        return 200, {"items": [copy.deepcopy(vm) for vm in self.vms.values() if _labelled(vm, params)],
+        return 200, {"items": [copy.deepcopy(self._priced(vm)) for vm in self.vms.values() if _labelled(vm, params)],
                      "unavailable": []}
 
     def op_vm(self, args, params, body, headers):
@@ -951,15 +1029,19 @@ class ApiV1:
             raise Refusal(404, "not_found", "This VM was not found.")
         if vm["state"] == "creating":
             vm["state"] = "waiting_for_unlock"
-        return 200, copy.deepcopy(vm)
+        return 200, copy.deepcopy(self._priced(vm))
 
     def op_vm_action(self, args, params, body, headers):
         vm = self.vms.get(args["vm_id"])
         if vm is None:
             raise Refusal(404, "not_found", "This VM was not found.")
         assert args["action"] == "start", "the program stops and deletes through its broker"
-        vm.update(state="starting", rental=self._vm_rental(vm["gpu"]["count"], vm["os_volume_gb"], "waiting_for_gpu", new_disk=False))
-        return 200, copy.deepcopy(vm)
+        hourly = self._priced(vm)["rental"]["price"]["hourly"]
+        if self.places is not None and (body or {}).get("hourly_usd", vm["rental"]["run"]["hourly"]) != hourly:
+            raise Refusal(409, "gpu_price_changed", f"This VM costs ${hourly:.2f} an hour now. Start it again to accept that.")
+        vm.update(state="starting", rental=self._vm_rental(
+            vm["gpu"]["count"], vm["os_volume_gb"], "waiting_for_gpu", new_disk=False, hourly=hourly))
+        return 200, copy.deepcopy(self._priced(vm))
 
     # -- keys and device login --------------------------------------------------------------------
 

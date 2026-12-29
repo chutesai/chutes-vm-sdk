@@ -122,14 +122,17 @@ Tested with Claude Code 2.1.341 and Codex 0.177.0. The server is the official MC
 `container_create` and `vm_create` take one with `gpu: "h200:8"` (all eight of a machine; `h200` is one GPU), and
 only then: no tool chooses GPUs by itself. A VM can have GPUs only while the list has a size with `workload: "vm"`. `ttl` is required with
 them: without it nothing is ordered (`gpu_length_required`). `container_create` gives a container
-internet access unless `egress` is false, and root as the site says for the place (`defaults` in `offers`)
+internet access unless `egress` is false, and root as the site says for these GPUs (`defaults` in `offers`)
 unless `root` is set. The answer that you confirm names both.
+
+`place` says where, by the id of a place that `offers` names for the size. Each place has its own price. Without `place`, the order
+is for the cheapest one, and it is refused when nothing is free there: no tool goes to a dearer place by itself.
 
 An order takes two calls. The first answers `confirmation_required` with the price for the time and for the start, the most
 it can cost, the end and the site's `notice` if there is one (`error.details.quote`); nothing is ordered or
 reserved. The agent tells you, and
 calls again with the same values and `confirm: true` once you agree. The second call orders only what the
-first one named: another size or length, or a price or notice that has changed, is answered with its price first. A
+first one named: another size, place or length, or a price or notice that has changed, is answered with its price first. A
 price counts for one order and for an hour, and names what the account has on GPUs already. `vm_start` of a
 VM with GPUs works the same way, and so do `container_ttl` and `vm_ttl` when they move the end to later: it
 moves to the time that was named. After a lost answer a confirmed call goes on with that order.

@@ -9,7 +9,10 @@ why not are the site's own, and so are its sentences.
 
 What a start costs is the site's too (``start_charge``), and a rental keeps the terms that it was ordered with. With a start
 charge the hourly price begins when the machine is up, and the site's sentences say so before an order; without one it begins
-later, and what comes before costs nothing."""
+later, and what comes before costs nothing.
+
+A site can rent the same size at several places (``place``), each at its own price: the list has the size once for each,
+and ``--place`` names one. An order without it is for the cheapest, and for no other when that one is taken."""
 
 from __future__ import annotations
 
@@ -40,6 +43,10 @@ GPU_HELP = (
     "GPUs by the hour, a size of vms offers --kind gpu: h200:8 is all eight of a machine, h200 one GPU. "
     "Without it, never a machine with GPUs."
 )
+PLACE_HELP = (
+    "With --gpu: where, by the place's id in vms offers --kind gpu. Each place has its own price. Without it, the cheapest one, "
+    "and no other when that one is taken."
+)
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
 # The refusal of a size that isn't free, by the site's own state of it; its text says why. A state that isn't here, or no
 # state at all, is gpu_size_unavailable.
@@ -54,9 +61,9 @@ STATE_CODES = {
 # The same command makes sense again in a minute or a few; for the others it doesn't, or not before the time in the text.
 SOON = ("restarting", "freeing", "unknown")
 # Why a rental ended (``end_reason``), where ordering or starting it again makes sense once the size is free: our machine
-# failed before it ran, or a VM got no GPU.
+# failed before it ran, a VM got no GPU, or what is offered at its place changed while it waited.
 MACHINE_NOT_READY = "machine_not_ready"
-AGAIN = (MACHINE_NOT_READY, "no_gpu", "other_size")
+AGAIN = (MACHINE_NOT_READY, "no_gpu", "other_size", "place_changed")
 # The ends of a VM's run that its owner, its time or its balance made. Any other one is a failure.
 ORDINARY_ENDS = ("stopped", "time_up", "shut_down", "stopped_by_chutes", "balance_used_up")
 RUN_KEYS = (
@@ -88,10 +95,10 @@ def _text(value) -> Optional[str]:
     return value if isinstance(value, str) and value else None
 
 
-def notice(*places) -> Optional[str]:
+def notice(*answers) -> Optional[str]:
     """What the site wants its customers to know before they order: the first ``notice`` among these answers
     of the site (a review's ``rental``, a VM's, an offer or its block)."""
-    return next((_inert(text) for text in (_text(_dict(place).get("notice")) for place in places) if text), None)
+    return next((_inert(text) for text in (_text(_dict(answer).get("notice")) for answer in answers) if text), None)
 
 
 def start_charge(value) -> Optional[dict]:
@@ -136,6 +143,19 @@ def gpus_text(gpu) -> str:
     return _inert(f"{gpu.get('count')} × {name}")
 
 
+def place_of(value) -> Optional[dict]:
+    """Where rented GPUs are, by the ``place`` of a size, a review or a rental: its ``id``, which orders name, and its
+    ``label``, for people. None where the site names no place."""
+    value = _dict(value)
+    name = _text(value.get("id"))
+    return {"id": name, "label": _text(value.get("label")) or name} if name else None
+
+
+def gpus_at(gpu, place: Optional[dict]) -> str:
+    """``1 × NVIDIA H200 at Lyon``; without a place as :func:`gpus_text`."""
+    return gpus_text(gpu) + (_inert(f" at {place['label']}") if place else "")
+
+
 # --- the sizes the site offers ------------------------------------------------------------------
 
 
@@ -164,6 +184,7 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, b
             "model": _text(model.get("model")),
             "vram_gb": _whole(model.get("vram_gb")),
         },
+        "place": place_of(size.get("place")),
         "hourly_usd": _number(price.get("hourly")),
         "per_gpu_hourly_usd": _number(price.get("per_gpu_hour")),
         "full_day_usd": _number(price.get("full_day")),
@@ -261,7 +282,9 @@ def offer_line(item: dict) -> str:
     machine = f"{item['vcpus']} vCPU {item['memory_mib'] // 1024} GiB  " if item["vcpus"] and item["memory_mib"] else ""
     state = item["reason"] or _dict(item["availability"]).get("text") or ""
     start = f" and {usd(item['start_charge']['amount_usd'])} a start" if item["start_charge"] else ""
-    return _inert(f"{item['id']}  {item['workload']}  {gpus_text(item['gpu'])}  {machine}{hourly_text(item['hourly_usd'])}{start}  {state}")
+    where = f" (--place {item['place']['id']})" if item["place"] else ""
+    return _inert(f"{item['id']}  {item['workload']}  {gpus_at(item['gpu'], item['place'])}{where}  {machine}"
+                  f"{hourly_text(item['hourly_usd'])}{start}  {state}")
 
 
 def terms(items) -> list:
@@ -276,10 +299,16 @@ def terms(items) -> list:
                 f"GPUs are by the hour, for {low // HOUR} to {high // HOUR} hours at a time (--ttl; {high // HOUR} without "
                 f"it): {' or '.join(commands)} with --gpu {item['id']}."
             )
+    if len({(item["workload"], item["id"]) for item in items}) < len(items):
+        lines.append(
+            "Each place has its own price, and --place ID orders there. Without --place, an order is for the cheapest place of its "
+            "size, and for no other when that one is taken."
+        )
     notices = {}
     for item in items:
         if item["notice"]:
-            notices.setdefault(item["notice"], []).append(f"{item['workload']} {item['id']}")
+            at = f" at {item['place']['label']}" if item["place"] else ""
+            notices.setdefault(item["notice"], []).append(_inert(f"{item['workload']} {item['id']}{at}"))
     for text, sizes in notices.items():
         lines.append(notice_line(text, "" if len(notices) == 1 else " and ".join(sizes)))
     images = next((item["images"] for item in items if item.get("images")), None)
@@ -323,43 +352,115 @@ def asked(gpu: Optional[str], other: Optional[str], flag: str) -> Optional[str]:
     return found.group(0)
 
 
+def asked_place(place: Optional[str], wanted: Optional[str]) -> Optional[str]:
+    """The place ``--place`` names, as an id, for the size ``wanted``; None without it."""
+    if place is None:
+        return None
+    if wanted is None:
+        raise cli_contract.InputError("--place says where the GPUs are: name their size with --gpu too.")
+    if not place.strip():
+        raise cli_contract.InputError("--place takes the id of a place in vms offers --kind gpu.")
+    return place.strip().lower()
+
+
+def order_name(wanted: Optional[str], place: Optional[str]) -> Optional[str]:
+    """What an order asks for, to tell one that was confirmed from another."""
+    return wanted if place is None else f"{wanted}@{place}"
+
+
+def _an_hour(item: dict) -> str:
+    price = _number(item["hourly_usd"])
+    return f"{usd(price)} an hour" if price is not None else hourly_text(price)
+
+
 def _others(items: list) -> str:
     """The sizes there are instead of one that isn't offered: how to name each, its price, and why it can't be ordered now
-    if so. Never ordered by itself: another size has another price."""
+    if so. Never ordered by itself: another size, or another place, has another price."""
     def named(item):
-        price = _number(item["hourly_usd"])
-        return f"--gpu {item['id']} ({gpus_text(item['gpu'])}), " + (f"${price:,.2f} an hour" if price is not None else hourly_text(price))
+        where = f" --place {item['place']['id']}" if item["place"] else ""
+        return _inert(f"--gpu {item['id']}{where} ({gpus_at(item['gpu'], item['place'])}), {_an_hour(item)}")
 
     free = [named(item) for item in items if item["available"]]
     taken = [f"{named(item)}, can't be ordered now: {_inert(item['reason'])}" for item in items if not item["available"]]
     return "".join([f" Use {', or '.join(free)}."] * bool(free) + [f" {text}" for text in taken])
 
 
-def choose(items: list, wanted: str, workload: str, *, repeat: bool = False) -> dict:
-    """The size ``wanted`` among ``items``, free now; else a refusal in the site's own words, before
-    anything is sent. ``repeat``: the command may have ordered these very GPUs before
+def _cost(item: dict) -> tuple:
+    """What a size costs an hour, then what its start does: the cheapest place is the one with the least of it."""
+    hourly = _number(item["hourly_usd"])
+    return hourly is None, hourly or 0, _dict(item["start_charge"]).get("amount_usd") or 0
+
+
+def _at_place(items: list, wanted: str, what: str, place: Optional[str]) -> dict:
+    """The one of ``items``, a size at each of its places, that an order is for: the one at ``place``, else the cheapest; of
+    several that cost the same, one that is free. Never a dearer one because the cheapest is taken."""
+    if place is None:
+        least = min(map(_cost, items))
+        items = [item for item in items if _cost(item) == least]
+        return next((item for item in items if item["available"]), items[0])
+    found = next((item for item in items if _dict(item["place"]).get("id") == place), None)
+    if found is not None:
+        return found
+    if any(item["place"] for item in items):
+        text, hint = f"The site rents no {wanted} for a {what} at {_inert(place)} now.{_others(items)}", cli_contract._CODE_HINTS["gpu_place_unknown"]
+    else:
+        text, hint = f"The site rents {wanted} without a choice of the place: leave out --place.", None
+    raise cli_contract.CliError("gpu_place_unknown", text, exit_code=cli_contract.EXIT_CAPACITY, hint=hint)
+
+
+def choose(items: list, wanted: str, workload: str, *, place: Optional[str] = None, repeat: bool = False) -> dict:
+    """The size ``wanted`` among ``items``, at ``place`` or at its cheapest one, free now; else a refusal in the site's own
+    words, before anything is sent. ``repeat``: the command may have ordered these very GPUs before
     (``vms_api.may_repeat``), so whether they are free is the site's to say, which answers the first
     result again."""
     what = "VM" if workload == "vm" else "container"
-    item = next((entry for entry in items if entry["id"] == wanted), None)
-    if item is None:
+    same = [entry for entry in items if entry["id"] == wanted]
+    if not same:
         raise cli_contract.CliError(
             "gpu_size_unavailable", f"The site offers no {wanted} for a {what} now.{_others(items)}",
             exit_code=cli_contract.EXIT_CAPACITY,
             hint="An agent asks its user before it orders another size: it has another price." if items
             else cli_contract._CODE_HINTS["gpu_machine_taken"],
         )
+    item = _at_place(same, wanted, what, place)
     if not item["available"] and not repeat:
+        others = "".join(
+            _inert(f" It is free at {entry['place']['label']} for {_an_hour(entry)}: --place {entry['place']['id']}.")
+            for entry in same if entry["available"] and entry["place"]
+        )
         free = _dict(item["availability"])
         # Their state only counts for the sentence that says it: a size can be closed for a reason of its own.
         state = free.get("state") if free.get("text") == item["reason"] else None
         code = STATE_CODES.get(state if isinstance(state, str) else None, "gpu_size_unavailable")
         exit_code = cli_contract._code_exit(code) or cli_contract.EXIT_CONFLICT
         raise cli_contract.CliError(
-            code, f"{gpus_text(item['gpu'])} for a {what}: {_inert(item['reason'])}", exit_code=exit_code,
-            retryable=state in SOON, hint=cli_contract._CODE_HINTS.get(code),
+            code, f"{gpus_at(item['gpu'], item['place'])} for a {what}: {_inert(item['reason'])}{others}", exit_code=exit_code,
+            retryable=state in SOON, hint="An agent asks its user before it orders at another place: it has a price of its own."
+            if others else cli_contract._CODE_HINTS.get(code),
         )
     return item
+
+
+def place_order(size: dict, place: Optional[str], *, repeat: bool) -> dict:
+    """What an order tells the site of its place: the one of the chosen ``size``, whose price was read, so that the site takes
+    no other. With ``repeat`` only the ``place`` that the command names, because the same key has to send the same
+    order again; the site then takes the cheapest itself, and its review says which."""
+    name = place if repeat else _dict(size["place"]).get("id")
+    return {"gpu_place": name} if name else {}
+
+
+def reviewed_at(size: dict, review: dict, sent: dict) -> dict:
+    """``size`` at the place that the review names, where the launch puts it. Another one than was ``sent`` launches
+    nothing."""
+    found = place_of(_dict(review.get("destination")).get("place")) or place_of(_dict(review.get("rental")).get("place"))
+    if "gpu_place" in sent and _dict(found).get("id") != sent["gpu_place"]:
+        raise cli_contract.CliError(
+            "gpu_place_mismatch",
+            f"You ordered {gpus_at(size['gpu'], size['place'])}, and the site's review names "
+            f"{_inert(found['label']) if found else 'no place'}. Nothing was launched.",
+            exit_code=cli_contract.EXIT_CONFLICT,
+        )
+    return {**size, "place": found or size["place"]}
 
 
 def require_verifier() -> None:
@@ -545,15 +646,16 @@ def _at(value) -> Optional[float]:
 
 
 def quote(what: str, hourly: Optional[float], seconds: int, start_seconds: float, *, vm: bool = False,
-          notice: Optional[str] = None, access: Optional[dict] = None, access_text: str = "", start: Optional[dict] = None) -> dict:
-    """What an order would cost and when it would end if it were sent now, with its ``start`` charge, the site's ``notice``
-    and a container's root and internet ``access``: ``quote`` for the agent and ``text`` for the user."""
+          notice: Optional[str] = None, access: Optional[dict] = None, access_text: str = "", start: Optional[dict] = None,
+          place: Optional[dict] = None) -> dict:
+    """What an order would cost and when it would end if it were sent now, with its ``start`` charge, the site's ``notice``,
+    the ``place`` and a container's root and internet ``access``: ``quote`` for the agent and ``text`` for the user."""
     ends = _iso(math.ceil((time.time() + start_seconds + seconds) / 300) * 300)
     return {
         "text": f"{what}: {cost_line(hourly, seconds, vm=vm, start=start)} It would end about {ends}. "
                 + (f"{access_text} " if access_text else "") + (f"{notice_line(notice)} " if notice else "") + "This call ordered nothing and reserves nothing.",
         "quote": {
-            "what": what, "seconds": seconds, "hourly_usd": hourly, "start_charge": start,
+            "what": what, "seconds": seconds, "place": place, "hourly_usd": hourly, "start_charge": start,
             "at_most_usd": at_most(hourly, seconds, start), "ends_at": ends, "notice": notice, **(access or {}),
         },
     }
@@ -589,19 +691,20 @@ def quote_later(rental: dict, seconds: int, identifier: str) -> Optional[dict]:
 
 class Quotes:
     """The prices one MCP server has told its agent. Each counts for one order, of the same size and length
-    with the same access at the same price and with the same notice, and for an hour; the same call with its idempotency key goes
-    out again while both are still the same."""
+    at the same place with the same access at the same price and with the same notice, and for an hour; the same call with its
+    idempotency key goes out again while price and notice are still the same: where its GPUs are, the first one has settled."""
 
     TOLD_SECONDS, SENT_SECONDS = HOUR, 23 * HOUR
+    AGREED = ("hourly_usd", "start_charge", "ends_at_now", "notice", "root", "egress")
 
     def __init__(self):
         self.told, self.sent, self.lock = {}, {}, threading.Lock()
 
     @staticmethod
-    def _same(told: Optional[dict], quote: dict) -> bool:
+    def _same(told: Optional[dict], quote: dict, names: tuple) -> bool:
         return told is not None and all(
             told["quote"].get(name) == quote["quote"].get(name)
-            for name in ("hourly_usd", "start_charge", "ends_at_now", "notice", "root", "egress")
+            for name in names
         )
 
     def agreed(self, order: tuple, quote: dict, confirm: bool, key: Optional[str]) -> Optional[dict]:
@@ -613,10 +716,10 @@ class Quotes:
                 self.told[order] = (now, quote)
                 return None
             at, sent = self.sent.get((order, key), (0, None)) if key is not None else (0, None)
-            if now - at < self.SENT_SECONDS and self._same(sent, quote):
+            if now - at < self.SENT_SECONDS and self._same(sent, quote, self.AGREED):
                 return quote
             at, told = self.told.get(order, (0, None))
-            if now - at >= self.TOLD_SECONDS or not self._same(told, quote):
+            if now - at >= self.TOLD_SECONDS or not self._same(told, quote, (*self.AGREED, "place")):
                 return None
             del self.told[order]
             if key is not None:
@@ -710,11 +813,11 @@ def running(profile: str) -> str:
 
     try:
         found = [
-            f"container {item['id']} ({item['name']}, {gpus_text(item['gpu'])}, {item['phase']})"
+            f"container {item['id']} ({item['name']}, {gpus_of(item)}, {item['phase']})"
             for item in (vms_containers.view(raw, "job") for raw in listed("/containers"))
             if item["phase"] not in vms_containers.STOPPED_PHASES
         ] + [
-            f"VM {item['id']} ({item['name']}, {gpus_text(item['gpu'])}, {item['state']})"
+            f"VM {item['id']} ({item['name']}, {gpus_of(item)}, {item['state']})"
             for item in (vms_vms.vm_view(raw) for raw in listed("/vms")) if item["state"] not in vms_vms.VM_STOPPED
         ]
     except vms_containers.ERRORS:
@@ -725,13 +828,23 @@ def running(profile: str) -> str:
 # --- what a rental says of itself --------------------------------------------------------------------
 
 
+def _where(rental: dict) -> dict:
+    """The place of a rental (:func:`place_of`), only from a site that says something of places."""
+    return {"place": place_of(rental["place"])} if "place" in rental else {}
+
+
+def gpus_of(resource: dict) -> str:
+    """The GPUs of a container or VM, and where they are."""
+    return gpus_at(resource["gpu"], _dict(resource.get("rental")).get("place"))
+
+
 def container_rental(raw: dict) -> Optional[dict]:
     """A container's ``rental``: its time, its price and how it ended. ``step``: where its start is."""
     rental = raw.get("rental")
     if not isinstance(rental, dict):
         return None
     return {
-        **{name: rental.get(name) for name in RENTAL_KEYS}, "start_charge": start_charge(rental.get("start_charge")),
+        **_where(rental), **{name: rental.get(name) for name in RENTAL_KEYS}, "start_charge": start_charge(rental.get("start_charge")),
         "step": raw.get("phase_label"),
     }
 
@@ -743,13 +856,14 @@ def vm_gpu(raw: dict) -> dict:
 
 
 def vm_rental(raw: dict) -> Optional[dict]:
-    """A VM's ``rental``: the price of its next start, its disk and its last run (from a Start to the
+    """A VM's ``rental``: the place and the price of its next start, its disk and its last run (from a Start to the
     stop)."""
     rental = raw.get("rental")
     if not isinstance(rental, dict):
         return None
     run = rental.get("run")
     return {
+        **_where(rental),
         "hourly_usd": _number(_dict(rental.get("price")).get("hourly")),
         "seconds": _lengths(_dict(rental.get("limits"))),
         "start_charge": start_charge(rental.get("start_charge")),

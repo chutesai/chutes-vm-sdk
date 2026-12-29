@@ -1173,6 +1173,10 @@ GPU_FAILURES = {
         "Another rental took the server at the same moment, so the VM did not start. Start it later.",
     ),
     "vm_gpu_size_closed": "The VM did not start. The machine with its disk wasn't rented in this size.",
+    **dict.fromkeys(
+        ("gpu_place_required", "gpu_place_unknown", "vm_gpu_place_changed"),
+        "The VM did not start, because the offer for its GPUs changed while it waited. Look at the price, then start it again.",
+    ),
 }
 _STOP_DETAIL = re.compile(r"[A-Za-z0-9_]{1,64}(?::[A-Za-z0-9_]{1,128})?")
 

@@ -114,7 +114,7 @@ its `amount_usd` at once, and that comes back once the same rental has had `back
 To save it, run the next test in the rental that is already running.
 
 ```sh
-vms offers --kind gpu --json            # sizes: workload (container or vm), hourly_usd, available, reason
+vms offers --kind gpu --json            # sizes: workload (container or vm), place, hourly_usd, available, reason
 vms run pytorch --gpu h200:8 --ttl 3h --root --egress --label run="$RUN_ID" --idempotency-key "$RUN_ID-gpu" --json
 vms exec ID --json -- nvidia-smi
 vms cp ID:/tmp/results ./results        # before it ends: everything on it is erased then
@@ -125,6 +125,9 @@ vms rm ID --yes --json                  # done: this ends the charge
   fewer GPUs than the smallest size there, say so and name its price before you order.
   Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
   again. `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
+- A size can be at several places, each with its own price: the list has one line for each, with its `place`. `--place ID` orders
+  at that one. Without it, an order is for the cheapest, and exits 9 when nothing is free there. The message names the places
+  where the size is free: tell the user the price there before you order with `--place`.
 - Always pass `--ttl`, 1h to 24h: without it, it runs and bills for 24 hours. `vms container ttl ID 2h`
   (`vms vm ttl ID 2h`) moves the end, up to 24 hours after it started running.
 - The image is `pytorch`: Ubuntu with PyTorch and CUDA. The rental ends when its command ends:

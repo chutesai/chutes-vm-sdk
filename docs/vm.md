@@ -46,6 +46,7 @@ for a VM:
 | Command | What it does with GPUs |
 |---|---|
 | `vms vm create --gpu h200:8 --ttl 8h --backup-dir DIR --passphrase-file FILE` | Orders it, unlocks it and prepares its disk (`--os-volume`, 100 GiB without it). It stops 8 hours after its hourly price began; `--ttl` is 1h to 24h, 24h without it. |
+| `vms vm create --gpu h200:8 --place ID …` | Orders it at that place. The list names the places of a size, if it has a choice of them. Without `--place` it is the cheapest one. |
 | `vms vm ttl VM_ID 3h` | Moves the end: 3 hours from now, at most 24 hours after the hourly price began. |
 | `vms vm stop VM_ID` | Ends the charge. A day later the VM and everything on its disk are deleted for good; `vms vm get VM_ID` says when. |
 | `vms vm start VM_ID --ttl 4h` | Starts it for a new time of its own, when a GPU is free. Then `vms vm unlock VM_ID`, as soon as it waits for it: it stops after an hour without one, and that hour is charged. |

@@ -173,8 +173,13 @@ This client adds:
 | `gpu_machine_taken` | 9 | GPUs of this size can't be had now; the message says why, and until about when if the site knows it |
 | `gpu_machine_freeing` | 9 | The last rental has ended, and the machine is being made ready; `retryable` |
 | `gpu_size_unavailable` | 9 | The site doesn't offer this size now; the message says why, or names the sizes it offers with their price |
+| `gpu_place_unknown` | 9 | The site doesn't rent this size at the place that was named; nothing was ordered |
+| `gpu_place_required`, `vm_gpu_place_changed` | 6 | The offer for these GPUs changed after it was shown; nothing was started |
+| `gpu_place_mismatch` | 6 | The site's review names another place than the order; nothing was launched |
 | `gpu_rental_open`, `gpu_rental_wait` | 6 | Your account has as many GPUs as it can have, or ended its last ones before they ran |
-| `gpu_price_changed` | 6 | The price changed between the list and the order; nothing was ordered |
+| `gpu_price_changed` | 6 | The price changed after it was shown; nothing was started |
+| `gpu_start_on_its_way` | 6 | An earlier start of the same GPUs is still on its way, so this one started nothing more |
+| `gpu_start_stopped` | 6 | This start was sent before; the message says what became of it |
 | `gpu_start_charge_changed` | 6 | A start costs something else than the command named; nothing was started |
 | `gpu_start_charge_unconfirmed` | 6 | Chutes didn't confirm the start charge, so nothing was started. If it was taken, you get it back. You can try again: that is a new start charge |
 | `gpu_start_charge_waiting` | 6 | Earlier start charges are still unconfirmed, so nothing was started |
@@ -311,7 +316,7 @@ site says whether that time is charged, and the command passes it on, before the
 whether they are free:
 
 ```sh
-vms offers --kind gpu --json | jq -c '.items[] | {workload, id, hourly_usd, start_charge, available, reason}'
+vms offers --kind gpu --json | jq -c '.items[] | {workload, id, place, hourly_usd, start_charge, available, reason}'
 vms run pytorch --gpu h200:8 --ttl 3h --root --egress --json # a container on all eight GPUs of a machine
 vms vm create --gpu h200:8 --os-volume 300 --ttl 8h --backup-dir vm-keys --passphrase-file pass.txt --json
 ```
@@ -322,8 +327,13 @@ exits 9 and orders nothing.
 - **The size:** `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU (`h200:1` in the list).
   The order of a size that the site doesn't offer exits 9 and names the sizes it offers with their price; the command never takes another size
   than you name. If the user wants fewer GPUs than the smallest size, say so and name its price before you order. Without `--gpu` no order takes a machine
-  with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the place and the TEE, so `--vcpus`, `--memory`, `--region`,
+  with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the region and the TEE, so `--vcpus`, `--memory`, `--region`,
   `--volume` and the like are refused with it.
+- **The place:** `place` on a size (`{"id", "label"}`) is where its GPUs are; null means that there is no place to choose. A size at
+  several places is listed once for each, the cheapest first, because each place has a price of its own. `--place ID` orders at that one:
+  `vms run pytorch --gpu h200:8 --place ID --ttl 3h`. Without it, an order is for the cheapest place of the size. If nothing is free there, the command
+  exits 9 and orders nothing; the message names the places where the size is free, with their price. An agent asks its user before it orders
+  there. A stopped VM starts at its own place, where its disk is, so `vms vm start` takes no `--place`.
 - **A notice:** `notice` on a size is what the site wants you to know before you order it, else null: also what a start
   costs and from when you pay, where a start costs something. The commands print it before the order, and the result has it too. An
   agent tells its user.
@@ -331,7 +341,8 @@ exits 9 and orders nothing.
   `start_charge` names it (`amount_usd`), and after how many paid hours of the same rental you get it back (`back_hours`); else it is
   null. To start, the balance has to cover `balance_needed_usd`; below it the
   command exits 7. Before it orders, the command says the most the chosen time can cost, on standard
-  error; the result names it too (`price.at_most_usd`). A VM's disk costs on its own after the stop.
+  error; the result names it too (`price.at_most_usd`). A VM's disk costs on its own after the stop. Exit 6 with
+  `gpu_price_changed`: nothing was started, and the next run of the command names the new price first.
 - **The time:** `--ttl` is 1h to 24h, counted from when the hourly price begins, and 24h without it. It ends by
   itself then. `vms container ttl` and `vms vm ttl` move the end while it runs, up to 24 hours after
   the hourly price began. You pay until you stop it.
@@ -369,7 +380,7 @@ exits 9 and orders nothing.
 - **What becomes of a start charge:** `start_charge` in a container's `rental` and in a VM's `rental.run`, null where the start cost
   nothing: `amount_usd`, `returned`, `back_at` (when you get it back if it runs until then), `has_machine` (stopped before that, you get
   it back). `message` says it once the rental has ended.
-- **Results:** `gpu` (`count`, `model`), `price` (`hourly_usd`, `start_charge`, `at_most_usd`) and `rental`: a
+- **Results:** `gpu` (`count`, `model`), `place`, `price` (`hourly_usd`, `start_charge`, `at_most_usd`) and `rental`: a
   container's `running_at`, `ends_at` (an estimate while `ends_at_estimated`) and, once it ended,
   `end_reason` with `message`; a VM's `run` (`phase`, `charged_from`, `ends_at`, `wait_until`, and once it
   ended `end_reason` with `message`) and `disk`. `vms vm wait ID` exits 1 when that run ends first.

@@ -421,7 +421,7 @@ def usage_what(item: dict) -> str:
         return _inert(kind)
     parts = [kind, None if runtime in STORED else USAGE_PLACES.get(item.get("destination"))]
     if isinstance(gpu, dict) and gpu.get("model"):
-        parts.append(vms_gpus.gpus_text(gpu))
+        parts.append(vms_gpus.gpus_at(gpu, vms_gpus.place_of(gpu.get("place"))))
     elif item.get("cls") == "bare_metal_gpu":
         parts.append("with GPUs")  # a site that doesn't name them
     else:

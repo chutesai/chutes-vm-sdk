@@ -272,6 +272,11 @@ Gpu = Annotated[
     Field(description="GPUs by the hour, only when the user asked for them: a size that offers with kind gpu lists, with its price "
                       "and whether it is free. h200:8 is all eight of a machine, h200 one GPU."),
 ]
+Place = Annotated[
+    Optional[str],
+    Field(description="With gpu: where, by the id of a place that offers with kind gpu names (place.id). Each place has its own "
+                      "price. Without it, the cheapest one, and no other when that one is taken."),
+]
 Length = Annotated[
     str,
     Field(description="From now: 60s to 90d, e.g. 90m, 2h; with GPUs up to 24h after it started running."),
@@ -402,6 +407,7 @@ def build_server(profile: Optional[str] = None):
         region: Region = None,
         offer: Annotated[Optional[str], Field(description="An offer id from offers.")] = None,
         gpu: Gpu = None,
+        place: Place = None,
         name: Annotated[Optional[str], Field(description="Its name: 1-47 lowercase letters, digits and hyphens.")] = None,
         vcpus: Annotated[Optional[Annotated[int, Field(ge=1, le=64)]], Field(description="Bare metal: vCPUs (default 2; not with gpu).")] = None,
         memory_gib: Annotated[Optional[Annotated[float, Field(ge=0.5, le=1024)]], Field(description="Bare metal: memory in GiB (default 2; not with gpu).")] = None,
@@ -431,7 +437,7 @@ def build_server(profile: Optional[str] = None):
 
         return answer(
             "run", order, image=image, profile=profile, name=name, where=where,
-            tee=tee, region=region, offer=offer, gpu=gpu, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
+            tee=tee, region=region, offer=offer, gpu=gpu, place=place, vcpus=vcpus, memory=memory_gib, disk=disk_gib, command=command,
             port=ports, egress=egress, root=root, volume=volume_id, volume_phrase_file=_path(volume_phrase_file),
             volume_phrase_fd=None, easy_connect=easy_connect, endpoint=endpoint_mode,
             endpoint_port=endpoint_port, route=routes, caller=callers, policy_sha256=policy_sha256, ttl=ttl,
@@ -620,6 +626,7 @@ def build_server(profile: Optional[str] = None):
         tee: Tee = None,
         size: Annotated[Optional[str], Field(description="A size id from offers with kind vm.")] = None,
         gpu: Gpu = None,
+        place: Place = None,
         os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
         image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
         os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512 (default: the smallest); with GPUs up to the offer's disk_gb.max (default: 100).")] = None,
@@ -639,7 +646,7 @@ def build_server(profile: Optional[str] = None):
 
         return answer(
             "vm create", order, profile=profile, name=name, where=where, tee=tee, size=size,
-            gpu=gpu, os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
+            gpu=gpu, place=place, os_name=os, image=image, os_volume=os_volume_gib, ssh_public_key=_path(ssh_public_key),
             backup_dir=_path(backup_dir), passphrase_file=_path(passphrase_file), policy_sha256=policy_sha256,
             ttl=ttl, label=_labels(labels), wait=wait, unlock=unlock, timeout=timeout,
             idempotency_key=idempotency_key,

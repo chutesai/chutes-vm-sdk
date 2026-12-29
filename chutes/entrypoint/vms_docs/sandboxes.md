@@ -44,18 +44,18 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.8.13-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.14-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
 
 Install:
 
 ```
 python3.12 -m venv .venv && . .venv/bin/activate
-python -m pip install ./chutes_sandboxes-0.8.13-py3-none-any.whl
+python -m pip install ./chutes_sandboxes-0.8.14-py3-none-any.whl
 ```
 
-Client 0.8.13 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
+Client 0.8.14 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
 
-Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/0b2b430a77b32b47e26def7095ba17d8e4ea9032), commit `0b2b430a77b32b47e26def7095ba17d8e4ea9032`.
+Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/c593b15e0644ac0812e366d92ddc519c9535f6cb), commit `c593b15e0644ac0812e366d92ddc519c9535f6cb`.
 
 ## Check a model first
 

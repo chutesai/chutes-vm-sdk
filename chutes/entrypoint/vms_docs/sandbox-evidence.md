@@ -98,7 +98,7 @@ python -m chutes_sandboxes.verify EXPORT [--environment vms]
 - Pass `--min-release-sequence <n>` to fail a TD whose release statement has a sequence below `<n>`.
 - For each VM it checks the session’s signature, that the TEE evidence binds the session, the hardware signature, the TEE policy, Google’s endorsement of the firmware, the image against the pinned values, and that the pins are the ones the release provenance signs and the release statement names. For a run, also the runner chain, the one-for-one match, the signed catalog, and that the run ran on the TEE it asked for.
 - For a task in a security profile it holds the agent sandbox’s capabilities and seccomp filter to exactly that profile’s. In `traceme-v1` it also requires that the reward was read after the sandbox’s last command, and that this command ended with an exit code. Its line names the profile and its tasks.
-- For a Chutes TEE model run, client 0.8.13 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
+- For a Chutes TEE model run, client 0.8.14 also re-checks every instance the runner VM passed and every encrypted call: Intel’s DCAP over the collateral rebuilt from the recorded Intel answers, NVIDIA’s recorded answer under its recorded key set and the rule for the GPUs’ architecture, the key binding, the measurement against the list as recorded and each reply, at the recorded times. Its line then says `model calls: E2EE · attested TEE instance (...)`.
 - A trial cut by Harbor’s agent timeout during a model call is decided by its verifier’s reward, which the check re-derives from the runner’s signed records.
 - `--online-measurements` reports whether each matched measurement is still in Chutes’ list today, and `--online-gpu` asks NVIDIA again. Both report today’s state, not proof for the run’s time, and never change the verdict or the exit status.
 - Exit status: 0 verified, 1 not verified, 2 a usage or input error.
@@ -117,7 +117,7 @@ The TEE checks need the client’s `verify` extra with chutes-attest 0.8.5. chut
 Install with the verify extra:
 
 ```
-python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.13-py3-none-any.whl[verify]'
+python -m pip install ./chutes_attest-0.8.5-py3-none-any.whl './chutes_sandboxes-0.8.14-py3-none-any.whl[verify]'
 ```
 
 Source: [github.com/chutesai/chutes-attest](https://github.com/chutesai/chutes-attest/tree/68b8c85979fdb11b3ae6ed6123fee9a864116ed2), the commit tagged v0.8.5.

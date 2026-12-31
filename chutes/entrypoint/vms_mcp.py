@@ -270,7 +270,7 @@ Ttl = Annotated[
 Gpu = Annotated[
     Optional[str],
     Field(description="GPUs by the hour, only when the user asked for them: a size that offers with kind gpu lists, with its price "
-                      "and whether it is free. h200:8 is all eight of a machine, h200 one GPU."),
+                      "and whether it is free. h200:8 is all eight of a machine, h200 one GPU, pro_6000 one RTX PRO 6000."),
 ]
 Place = Annotated[
     Optional[str],
@@ -629,7 +629,7 @@ def build_server(profile: Optional[str] = None):
         place: Place = None,
         os: Annotated[Optional[str], Field(description="The seed OS, e.g. ubuntu-26.04 (default: the size's).")] = None,
         image: Annotated[Optional[str], Field(description="Your own VM image id instead of the seed OS.")] = None,
-        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512 (default: the smallest); with GPUs up to the offer's disk_gb.max (default: 100).")] = None,
+        os_volume_gib: Annotated[Optional[Annotated[int, Field(ge=20, le=4096)]], Field(description="The OS disk in GiB: 20-512, less at some locations (the offer's os_volume_gb.max; default: the smallest); with GPUs up to the offer's disk_gb.max (default: 100).")] = None,
         ssh_public_key: Annotated[Optional[str], Field(description="Root's SSH public key file (default: this computer's profile key).")] = None,
         policy_sha256: Annotated[Optional[str], Field(description="Traditional Cloud: only an offer with this exact policy.")] = None,
         ttl: Ttl = None,

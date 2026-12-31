@@ -1,8 +1,9 @@
 """GPUs by the hour, for a container or an owner VM: the sizes the site offers this account
-(``GET /offers``: ``gpu_rental`` for containers, ``owner_vm.gpu`` for VMs), the choice of one, and
-what a rental's page says, for ``vms get`` and ``vms vm get``.
+(``GET /offers``: ``gpu_rental`` for containers, ``owner_vm.gpu`` for VMs; the GPUs beside the H200 in
+``gpu_rental_more`` and ``owner_vm.gpu_more``), the choice of one, and what a rental's page says, for
+``vms get`` and ``vms vm get``.
 
-A size is named by its GPU and their number, ``h200:1`` or ``h200:8``, the same for containers and
+A size is named by its GPU and their number, ``h200:1``, ``h200:8`` or ``pro_6000:1``, the same for containers and
 VMs; ``--gpu h200`` means one. Nothing here is chosen without being named: a command without ``--gpu``
 never takes a machine with GPUs, and a list without ``--kind gpu`` names none. The price, the limits, what is free and
 why not are the site's own, and so are its sentences.
@@ -40,7 +41,7 @@ LISTED = "GPUs by the hour: vms offers --kind gpu."
 # the same command must ask for the same disk again.
 VM_DISK_GB = 100
 GPU_HELP = (
-    "GPUs by the hour, a size of vms offers --kind gpu: h200:8 is all eight of a machine, h200 one GPU. "
+    "GPUs by the hour, a size of vms offers --kind gpu: h200:8 is all eight of a machine, h200 one GPU, pro_6000 one RTX PRO 6000. "
     "Without it, never a machine with GPUs."
 )
 PLACE_HELP = (
@@ -48,6 +49,13 @@ PLACE_HELP = (
     "and no other when that one is taken."
 )
 SIZE_ID = re.compile(r"([a-z][a-z0-9_-]{0,31}):([1-9][0-9]?)")
+# The GPUs by the name in their sizes' ids, and what a machine's signed reference calls each. Kept here and not read from the
+# site: so a size named h200 is never another GPU, whatever the site says of it.
+SIGNED = {"h200": "h200", "pro_6000": "rtxpro6000"}
+UNKNOWN = (
+    "The site also rents GPUs that this version of the program doesn't know. Install the newest version: "
+    "curl -fsSL https://vms.chutes.ai/install.sh | sh"
+)
 # The refusal of a size that isn't free, by the site's own state of it; its text says why. A state that isn't here, or no
 # state at all, is gpu_size_unavailable.
 STATE_CODES = {
@@ -159,8 +167,9 @@ def gpus_at(gpu, place: Optional[dict]) -> str:
 # --- the sizes the site offers ------------------------------------------------------------------
 
 
-def _item(workload: str, size: dict, identifier: str, count: int, model: dict, block: dict) -> dict:
-    """One size of the site's ``block`` as ``vms offers`` lists it: the fields every offer has, and a rental's own."""
+def _item(workload: str, size: dict, name: str, count: int, model: dict, block: dict) -> dict:
+    """One size of the site's ``block`` as ``vms offers`` lists it: the fields every offer has, and a rental's own. ``name``: the
+    GPU's, a key of :data:`SIGNED`."""
     price, free = _dict(size.get("price")), size.get("availability")
     free = free if isinstance(free, dict) else None
     start = _dict(size.get("start_charge"))
@@ -168,7 +177,7 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, b
     start = start.get(workload) if workload in start else start
     return {
         "kind": "offer",
-        "id": f"{identifier}:{count}",
+        "id": f"{name}:{count}",
         "workload": workload,
         "where": "bare-metal",
         "tee": size.get("tee_type"),
@@ -179,7 +188,7 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, b
         "machine_type": None,
         "policy_sha256": None,
         "gpu": {
-            "identifier": identifier,
+            "identifier": SIGNED[name],
             "count": count,
             "model": _text(model.get("model")),
             "vram_gb": _whole(model.get("vram_gb")),
@@ -201,13 +210,39 @@ def _item(workload: str, size: dict, identifier: str, count: int, model: dict, b
     }
 
 
+def _blocks(value: dict, name: str) -> list:
+    """The site's blocks of rented GPUs: the H200's as ``name``, and the others' in ``name_more``."""
+    more = value.get(f"{name}_more")
+    return [block for block in (value.get(name), *(more if isinstance(more, list) else ())) if isinstance(block, dict)]
+
+
+def _name(destination) -> str:
+    """A GPU's name in a size's id, by the site's id of it (``gpu_pro_6000``: ``pro_6000``)."""
+    return str(destination or "").removeprefix("gpu_")
+
+
+def destination(size: dict) -> str:
+    """The site's id of a size's GPU, which an order names."""
+    return "gpu_" + size["id"].partition(":")[0]
+
+
+def _all(blocks: list, read) -> tuple:
+    found = [read(block) for block in blocks]
+    return [item for items, _ in found for item in items], list(dict.fromkeys(note for _, notes in found for note in notes))
+
+
 def container_offers(catalog) -> tuple:
-    """``(items, notes)``: the sizes of ``gpu_rental``, also those that aren't free now (their
+    """``(items, notes)``: the sizes for containers, also those that aren't free now (their
     ``availability`` says until about when)."""
+    return _all(_blocks(_dict(catalog), "gpu_rental"), _container_offers)
+
+
+def _container_offers(block: dict) -> tuple:
     from chutes.entrypoint import vms_account
 
-    block = _dict(_dict(catalog).get("gpu_rental"))
-    identifier = str(block.get("id") or "").removeprefix("gpu_")
+    name = _name(block.get("id"))
+    if name not in SIGNED:
+        return [], [UNKNOWN] if block.get("sizes") else []
     limits = _dict(block.get("limits"))
     ready = next(
         (item for item in block.get("images") or () if isinstance(item, dict) and item.get("ready_made") is True), None
@@ -215,9 +250,9 @@ def container_offers(catalog) -> tuple:
     items = []
     for size in block.get("sizes") or ():
         count = size.get("gpu_count") if isinstance(size, dict) else None
-        if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
+        if type(count) is not int or SIZE_ID.fullmatch(f"{name}:{count}") is None:
             continue
-        item = _item("container", size, identifier, count, _dict(size.get("gpu")), block)
+        item = _item("container", size, name, count, _dict(size.get("gpu")), block)
         machine = _dict(size.get("machine"))
         memory = _whole(machine.get("memory_gib"))
         item.update(
@@ -239,15 +274,26 @@ def container_offers(catalog) -> tuple:
 
 
 def vm_offers(catalog) -> tuple:
-    """``(items, notes)``: the sizes of ``owner_vm.gpu``, also those that aren't free now."""
-    block = _dict(_dict(_dict(catalog).get("owner_vm")).get("gpu"))
-    items = []
+    """``(items, notes)``: the sizes for VMs, also those that aren't free now. A size has the same id as a container's
+    with these GPUs. Its ``gpu`` has the name of the signed boot stage, which the review and the trust file are compared
+    with (``check_review``)."""
+    return _all(_blocks(_dict(_dict(catalog).get("owner_vm")), "gpu"), _vm_offers)
+
+
+def _vm_offers(block: dict) -> tuple:
+    items, notes, name = [], [], _name(block.get("destination"))
     for size in block.get("sizes") or ():
         gpu = _dict(size.get("gpu")) if isinstance(size, dict) else {}
         identifier, count = gpu.get("identifier"), gpu.get("count")
-        if type(count) is not int or SIZE_ID.fullmatch(f"{identifier}:{count}") is None:
+        # A site that names no destination has the H200 only.
+        here = name or "h200"
+        if here not in SIGNED:
+            notes = [UNKNOWN]
             continue
-        item = _item("vm", size, identifier, count, _dict(size.get("model")), block)
+        # A size whose GPU isn't the one of its name is no offer.
+        if identifier != SIGNED[here] or type(count) is not int or SIZE_ID.fullmatch(f"{here}:{count}") is None:
+            continue
+        item = _item("vm", size, here, count, _dict(size.get("model")), block)
         item["available"] = item["available"] and size.get("available") is True
         item.update(
             vcpus=_whole(size.get("vcpus")),
@@ -262,7 +308,7 @@ def vm_offers(catalog) -> tuple:
             reason=None if item["available"] else _reason(item, size.get("reason"), own=True),
         )
         items.append(item)
-    return items, []
+    return items, notes
 
 
 def _reason(item: dict, otherwise, *, own: bool = False) -> str:
@@ -288,17 +334,19 @@ def offer_line(item: dict) -> str:
 
 
 def terms(items) -> list:
-    """What holds for every size, once below the list."""
-    lines = []
-    for item in items[:1]:
-        low, high = item["seconds"]["min"], item["seconds"]["max"]
-        if low and high:
-            kinds = {entry["workload"] for entry in items}
-            commands = [name for kind, name in (("container", "vms run IMAGE"), ("vm", "vms vm create")) if kind in kinds]
-            lines.append(
-                f"GPUs are by the hour, for {low // HOUR} to {high // HOUR} hours at a time (--ttl; {high // HOUR} without "
-                f"it): {' or '.join(commands)} with --gpu {item['id']}."
-            )
+    """What holds for the sizes, once below the list; what differs between them, for each."""
+    lines, lengths = [], {}
+    for item in items:
+        if item["seconds"]["min"] and item["seconds"]["max"]:
+            lengths.setdefault((item["seconds"]["min"], item["seconds"]["max"]), []).append(item)
+    for (low, high), same in lengths.items():
+        kinds = {entry["workload"] for entry in same}
+        commands = [name for kind, name in (("container", "vms run IMAGE"), ("vm", "vms vm create")) if kind in kinds]
+        what = "GPUs are" if len(lengths) == 1 else f"{_ids(same)}:"
+        lines.append(
+            f"{what} by the hour, for {low // HOUR} to {high // HOUR} hours at a time (--ttl; {high // HOUR} without "
+            f"it): {' or '.join(commands)} with --gpu {same[0]['id']}."
+        )
     if len({(item["workload"], item["id"]) for item in items}) < len(items):
         lines.append(
             "Each place has its own price, and --place ID orders there. Without --place, an order is for the cheapest place of its "
@@ -311,13 +359,21 @@ def terms(items) -> list:
             notices.setdefault(item["notice"], []).append(_inert(f"{item['workload']} {item['id']}{at}"))
     for text, sizes in notices.items():
         lines.append(notice_line(text, "" if len(notices) == 1 else " and ".join(sizes)))
-    images = next((item["images"] for item in items if item.get("images")), None)
-    if images:
+    listed = {}
+    for item in items:
+        images = item.get("images") or {"ready_made": None, "os": []}
         names = ([f"{_inert(images['ready_made']['name'])} ({_inert(images['ready_made']['title'] or 'the ready-made image')})"]
                  if images["ready_made"] else []) + [_inert(name) for name in images["os"]]
         if names:
-            lines.append(f"Images for a container on GPUs: {', '.join(names)}.")
+            listed.setdefault(", ".join(names), []).append(item)
+    for names, same in listed.items():
+        lines.append(f"Images for a container on {'GPUs' if len(listed) == 1 else _ids(same)}: {names}.")
     return lines
+
+
+def _ids(items: list) -> str:
+    """``h200:1 and h200:8``."""
+    return " and ".join(dict.fromkeys(item["id"] for item in items))
 
 
 def notice_line(text: str, sizes: str = "") -> str:
@@ -408,13 +464,20 @@ def _at_place(items: list, wanted: str, what: str, place: Optional[str]) -> dict
     raise cli_contract.CliError("gpu_place_unknown", text, exit_code=cli_contract.EXIT_CAPACITY, hint=hint)
 
 
-def choose(items: list, wanted: str, workload: str, *, place: Optional[str] = None, repeat: bool = False) -> dict:
-    """The size ``wanted`` among ``items``, at ``place`` or at its cheapest one, free now; else a refusal in the site's own
+def choose(offered: tuple, wanted: str, workload: str, *, place: Optional[str] = None, repeat: bool = False) -> dict:
+    """The size ``wanted`` among ``offered`` (``(items, notes)`` of a workload), at ``place`` or at its cheapest one, free now; else a refusal in the site's own
     words, before anything is sent. ``repeat``: the command may have ordered these very GPUs before
     (``vms_api.may_repeat``), so whether they are free is the site's to say, which answers the first
     result again."""
+    items, notes = offered
     what = "VM" if workload == "vm" else "container"
     same = [entry for entry in items if entry["id"] == wanted]
+    if not same and UNKNOWN in notes and wanted.partition(":")[0] not in SIGNED:
+        # Perhaps the site does offer it: this program can't tell.
+        raise cli_contract.CliError(
+            "gpu_size_unavailable", f"This version of the program doesn't know the GPU {_inert(wanted.partition(':')[0])}. {UNKNOWN}",
+            exit_code=cli_contract.EXIT_CAPACITY,
+        )
     if not same:
         raise cli_contract.CliError(
             "gpu_size_unavailable", f"The site offers no {wanted} for a {what} now.{_others(items)}",
@@ -449,6 +512,20 @@ def place_order(size: dict, place: Optional[str], *, repeat: bool) -> dict:
     return {"gpu_place": name} if name else {}
 
 
+def vm_order(size: dict) -> dict:
+    """Which GPUs a VM's order is for. The H200 is not named: a site from before the other GPUs knows no name."""
+    named = destination(size)
+    return {"gpu_count": size["gpu"]["count"], **({} if named == "gpu_h200" else {"destination": named})}
+
+
+def check_reviewed(size: dict, sent: dict, reviewed: dict) -> None:
+    """A container's review is for the GPUs that were ordered; else nothing is launched."""
+    if reviewed.get("gpu_count") != size["gpu"]["count"]:
+        raise count_mismatch(size["gpu"], reviewed.get("gpu_count"))
+    if reviewed.get("destination") != sent["destination"]:
+        raise gpu_mismatch(size["gpu"], _name(reviewed.get("destination")))
+
+
 def reviewed_at(size: dict, review: dict, sent: dict) -> dict:
     """``size`` at the place that the review names, where the launch puts it. Another one than was ``sent`` launches
     nothing."""
@@ -477,14 +554,21 @@ def require_verifier() -> None:
         )
 
 
+def _named(signed) -> str:
+    """The GPUs of a signed reference by their names in it."""
+    return _inert(" and ".join(map(str, signed))) if isinstance(signed, list) and signed else "no GPU"
+
+
 def check_count(gpu, verification: dict, resource: dict) -> None:
-    """The verified machine has as many GPUs as ``gpu`` names."""
-    count = _dict(gpu).get("count")
-    if count is not None and verification.get("gpu_count") != count:
+    """The verified machine has as many GPUs as ``gpu`` names, and the same ones where it says which (the size of an order
+    does; the site's own word on a container that is there already doesn't)."""
+    count, kind, signed = _dict(gpu).get("count"), _text(_dict(gpu).get("identifier")), verification.get("gpu_identifiers")
+    counted = count is None or verification.get("gpu_count") == count
+    if not counted or kind is not None and signed != [kind]:
         raise cli_contract.CliError(
             "verification_failed",
             f"You ordered {gpus_text(gpu)}, and the verified machine's signed reference names "
-            f"{verification.get('gpu_count') or 'none'}.",
+            f"{_named(signed) if counted else verification.get('gpu_count') or 'none'}.",
             exit_code=cli_contract.EXIT_VERIFICATION, details={"resource": resource},
         )
 
@@ -590,11 +674,23 @@ def count_mismatch(ordered: dict, reviewed, where: str = "review") -> cli_contra
     )
 
 
+def gpu_mismatch(ordered: dict, named: str, where: str = "review") -> cli_contract.CliError:
+    return cli_contract.CliError(
+        "gpu_mismatch",
+        f"You ordered {gpus_text(ordered)}, and the site's {where} is for another GPU{f' ({_inert(named)})' if named else ''}. "
+        "Nothing was launched.",
+        exit_code=cli_contract.EXIT_CONFLICT,
+    )
+
+
 def check_review(ordered: dict, review: dict, saved: dict) -> None:
     """A VM's review and its trust file name the GPUs that were ordered; else nothing is launched."""
     reviewed = _dict(_dict(review.get("rental")).get("gpu")).get("count")
     if reviewed != ordered["count"]:
         raise count_mismatch(ordered, reviewed)
+    found = _dict(saved.get("gpu"))
+    if found.get("count") == ordered["count"] and found.get("identifier") != ordered["identifier"]:
+        raise gpu_mismatch(ordered, _text(found.get("identifier")) or "", "trust file for this VM")
     if saved.get("gpu") != ordered:
         raise count_mismatch(ordered, gpus_text(saved["gpu"]) if saved.get("gpu") else None, "trust file for this VM")
 

@@ -43,11 +43,11 @@ def site(api, monkeypatch):  # noqa: F811
 def saved(monkeypatch, tmp_path):
     """``trust save`` and the machine's check, faked; the machine has as many GPUs as was ordered."""
     found = Saved(monkeypatch, tmp_path)
-    found.count = None
+    found.count, found.kind = None, "h200"
 
     def verify_job(job, profile=None, trust_file=None, server_id=None, **options):
         found.verifications.append((job, trust_file, server_id))
-        return {"verified": True, "job_id": job, "tee": "tdx", "gpu_count": found.count, "checks": []}
+        return {"verified": True, "job_id": job, "tee": "tdx", "gpu_count": found.count, "gpu_identifiers": [found.kind], "checks": []}
 
     from chutes.entrypoint import vms_verify
 
@@ -256,7 +256,7 @@ def test_a_vm_size_s_own_reason_goes_before_the_state_of_its_gpus(state, own, sh
             "availability": {"state": state, "available": False, "free": None, "until": None, "text": "About the GPUs."}}
     items, _ = vms_gpus.vm_offers({"owner_vm": {"gpu": {"sizes": [size]}}})
     with pytest.raises(cli_contract.CliError) as refused:
-        vms_gpus.choose(items, "h200:1", "vm")
+        vms_gpus.choose((items, []), "h200:1", "vm")
     assert str(refused.value).endswith(f"for a VM: {shown}") and refused.value.code == code and refused.value.retryable is soon
 
 

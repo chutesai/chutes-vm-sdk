@@ -1,4 +1,4 @@
-# Limits and billing.
+# Limits and billing
 
 Usage is charged to your Chutes balance every 5 minutes, at the prices in Billing.
 
@@ -17,7 +17,9 @@ Usage is charged to your Chutes balance every 5 minutes, at the prices in Billin
 - Launching or starting anything, a container, a VM, an endpoint, a sandbox, a volume or an image, needs at least $5 available, plus one hour of what your account already runs and one hour of what you launch. Available is your balance less the usage still being charged. Otherwise the launch is refused, and nothing is created.
 - Importing a public image needs at least $5 available too.
 - Add credits on chutes.ai, under Settings, Billing. [Billing](https://vms.chutes.ai/billing/) shows your balance, your charges per day and a line per instance.
-- When your balance runs out, new launches are refused at once, and running containers, VMs, endpoints and sandboxes stop one hour later unless credits arrive. On an account whose balance has never paid a charge, they stop ten minutes later. Volumes, VM disks and images are kept and still charged. Nothing is deleted.
+- From about a day before your balance is used up, every page says until when it lasts.
+- We also email you: about a day before your balance is used up, when it is used up, and when something was stopped because of it. The emails go to the verified address of your Chutes account. An account made with Google or GitHub has none until you add an email and password in your [profile](https://chutes.ai/account/profile/) and confirm the address.
+- When your balance runs out, new launches are refused at once, and running containers, VMs, endpoints and sandboxes stop one hour later unless credits arrive. On an account whose balance has never paid a charge, they stop ten minutes later. A container’s own disk is deleted when it stops. Volumes, VM disks and images are kept and still charged.
 - A container or VM with GPUs can end as soon as your balance is used up, without that hour. What is on such a container is erased then. When your balance gets low, its page says which applies.
 
 ## What is charged
@@ -63,7 +65,7 @@ Limits on this site:
 | Endpoint call time | 10 minutes for a call; 30 minutes for a stream |
 | Encrypted images | 5 per account, each at most 4 GiB uploaded and 8 GiB unpacked |
 | VM size | 4 vCPU · 16 GiB or 8 vCPU · 32 GiB |
-| VM OS disk | 20–512 GiB, fixed at launch |
+| VM OS disk | 20–512 GiB, fixed at launch; less on bare metal, as Deploy shows |
 | VM data volume | 10–1024 GiB, fixed at create; one per VM; 10 per account, 2048 GB in total |
 | VM restarts | Up to 5 an hour; more stop the VM |
 | Regions | Across the US, Europe and Asia; Deploy shows what each offers, and the review names the provider and region |

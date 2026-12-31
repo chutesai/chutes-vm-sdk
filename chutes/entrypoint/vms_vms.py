@@ -73,8 +73,16 @@ def vm_view(raw) -> dict:
         "volumes": raw.get("volumes") or [],
         "ttl": raw.get("ttl"),
         "labels": raw.get("labels") if isinstance(raw.get("labels"), dict) else {},
+        # Why a machine didn't start it, in the site's words, until it starts again.
+        **({"host_refusal": raw["host_refusal"]} if isinstance(raw.get("host_refusal"), dict) else {}),
         **({"gpu": vms_gpus.vm_gpu(raw), "rental": vms_gpus.vm_rental(raw)} if isinstance(raw.get("gpu"), dict) else {}),
     }
+
+
+def refused_line(current: dict) -> Optional[str]:
+    """Why a machine didn't start the VM, as the site says it."""
+    text = (current.get("host_refusal") or {}).get("text")
+    return _inert(text) if isinstance(text, str) and text else None
 
 
 def ended_line(current: dict) -> Optional[str]:
@@ -172,7 +180,8 @@ def wait_vm(profile: str, vm_id: str, want: tuple, timeout: int, *, key=None, gp
         if _monotonic() + POLL_SECONDS > deadline:
             raise cli_contract.CliError(
                 "wait_timeout",
-                f"VM {vm_id} is not {' or '.join(want)} after {timeout} s; it still exists.",
+                f"VM {vm_id} is not {' or '.join(want)} after {timeout} s; it still exists."
+                + (f" {why}" if (why := refused_line(current or {})) else ""),
                 exit_code=cli_contract.EXIT_TIMEOUT,
                 hint="Wait again (vms vm wait ID) or remove it (vms vm delete ID --yes)."
                 + (" Once it waits for its unlock, it stops after an hour, and that hour is charged."
@@ -311,8 +320,9 @@ def _ssh_line(path: Optional[Path], profile: str) -> tuple:
     return public, private
 
 
-def choose_size(catalog, pricing, *, where, tee, size_id, os_name) -> dict:
-    """The cheapest size without GPUs that matches the choice."""
+def choose_size(catalog, pricing, *, where, tee, size_id, os_name, disk_gb=None) -> dict:
+    """The cheapest size without GPUs that matches the choice, at a location that takes a disk of ``disk_gb``. When none does,
+    or ``size_id`` names one, the site's refusal says how large a disk can be there."""
     items, notes = vms_account.vm_offers(catalog, pricing)
     wanted_os = re.sub(r"[^a-z0-9.]+", "-", os_name.lower()) if os_name else None
     matches = [
@@ -327,7 +337,13 @@ def choose_size(catalog, pricing, *, where, tee, size_id, os_name) -> dict:
             + (" " + " ".join(notes) if notes else ""),
             exit_code=cli_contract.EXIT_CAPACITY,
         )
-    return matches[0]
+    return next((item for item in matches if disk_gb is None or disk_gb <= (_most_gb(item) or disk_gb)), matches[0])
+
+
+def _most_gb(size: dict) -> Optional[int]:
+    """The largest OS disk that a size's location takes; None when the site doesn't say it."""
+    most = (size.get("os_volume_gb") or {}).get("max")
+    return most if type(most) is int else None
 
 
 def create_vm(
@@ -421,7 +437,7 @@ def _order_vm(
     options = launch_body(profile, "vm", ttl, labels)
     catalog = vms_api.request(profile, "GET", "/offers")
     if wanted is not None:
-        size = vms_gpus.choose(vms_gpus.vm_offers(catalog)[0], wanted, "vm", place=place, repeat=repeat)
+        size = vms_gpus.choose(vms_gpus.vm_offers(catalog), wanted, "vm", place=place, repeat=repeat)
         vms_gpus.check_seconds(ttl, size)
         if os_name is not None and image_id is None and not same_os(os_name, size["os"]):
             raise cli_contract.CliError(
@@ -440,7 +456,7 @@ def _order_vm(
     else:
         pricing = vms_api.request(profile, "GET", "/pricing")
         size = choose_size(catalog, pricing, where=where, tee=tee, size_id=size_id,
-                           os_name=None if image_id else os_name)
+                           os_name=None if image_id else os_name, disk_gb=os_volume_gb)
         disk = os_volume_gb or ((catalog.get("owner_vm") or {}).get("os_volume_gb") or {}).get("min") or 20
         wait_seconds = DEFAULT_TIMEOUT
     if policy is not None and size["where"] == "cloud" and size.get("policy_sha256") != policy:
@@ -468,7 +484,7 @@ def _order_vm(
     if ordered is not None:
         # The site chooses the part of the machine, and its boot stage with it.
         sent = vms_gpus.place_order(size, place, repeat=repeat)
-        body.update(gpu_count=ordered["count"], **sent)
+        body.update(**vms_gpus.vm_order(size), **sent)
     elif size["where"] == "cloud":
         body.update(offer_id=size["id"], accepted_policy_sha256=size["policy_sha256"])
     elif size.get("artifact_id"):
@@ -613,7 +629,7 @@ def create(
     place: Optional[str] = typer.Option(None, "--place", metavar="ID", help=vms_gpus.PLACE_HELP),
     os_name: Optional[str] = typer.Option(None, "--os", help="The seed OS, e.g. ubuntu-26.04 (default: the size's)."),
     image: Optional[str] = typer.Option(None, "--image", help="Your own VM image id (vms vm image list) instead of the seed OS."),
-    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB: up to 512 (default: the smallest); with GPUs up to disk_gb in vms offers --kind gpu --json (default: 100)."),
+    os_volume: Optional[int] = typer.Option(None, "--os-volume", min=20, max=4096, help="The OS disk in GiB: up to 512, less at some locations (vms offers --kind vm; default: the smallest); with GPUs up to disk_gb in vms offers --kind gpu --json (default: 100)."),
     ssh_public_key: Optional[Path] = typer.Option(
         None, "--ssh-public-key", help="Root's SSH public key file (default: this computer's profile key, made at first use)."
     ),
@@ -695,6 +711,8 @@ def get(vm_id: str = typer.Argument(..., metavar="ID"), profile: Optional[str] =
         why = ended_line(current)
         for line in lines if why is None or why in lines else [why, *lines]:
             typer.echo(line)
+    if refused := refused_line(current):
+        typer.echo(refused)
     cli_contract.result(**current)
 
 

@@ -969,7 +969,7 @@ def configuration(source: dict, place: dict, *, name, vcpus, memory_gib, disk, c
     if place.get("gpu") is not None:
         # The size is its GPUs': the request needs vcpus and memory_mib, and the site ignores them.
         body.update(
-            destination="gpu_" + place["gpu"]["gpu"]["identifier"], gpu_count=place["gpu"]["gpu"]["count"],
+            destination=vms_gpus.destination(place["gpu"]), gpu_count=place["gpu"]["gpu"]["count"],
             provider="automatic", tee_type=place["tee"], vcpus=1, memory_mib=1024,
         )
     elif place["where"] == "cloud":
@@ -1354,7 +1354,7 @@ def _order_container(
     size = None
     if wanted is not None:
         # The site refuses these at the review and the launch: said before an image is imported.
-        size = vms_gpus.choose(vms_gpus.container_offers(catalog)[0], wanted, "container", place=gpu_place, repeat=repeat)
+        size = vms_gpus.choose(vms_gpus.container_offers(catalog), wanted, "container", place=gpu_place, repeat=repeat)
         vms_gpus.check_seconds(ttl, size)
         disk = vms_gpus.choose_disk(disk, size, "--disk", repeat=repeat)
         vms_gpus.require_verifier()
@@ -1424,9 +1424,8 @@ def _order_container(
     deployment_id, job_id = deployment_ids(owner, review_id, place["where"])
     reviewed = review.get("configuration") if isinstance(review.get("configuration"), dict) else {}
     offer = ((review.get("placement") or {}).get("offer") or {}) if place["where"] == "cloud" else {}
-    if size is not None and reviewed.get("gpu_count") != size["gpu"]["count"]:
-        raise vms_gpus.count_mismatch(size["gpu"], reviewed.get("gpu_count"))
     if size is not None:
+        vms_gpus.check_reviewed(size, body, reviewed)
         size = vms_gpus.reviewed_at(size, review, sent)
         hourly = vms_gpus._number((review.get("pricing") or {}).get("amount")) or size["hourly_usd"]
         start = vms_gpus.reviewed_start(review, size)

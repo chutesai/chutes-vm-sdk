@@ -42,8 +42,8 @@
     }
   },
   "sdk_wheel": {
-    "filename": "chutes-0.7.1+vms.21-py3-none-any.whl",
-    "sha256": "8d6c636ea52bf82301065e4721510fcb1aa1a23155a6b80c20aceddff7a0ec23"
+    "filename": "chutes-0.7.1+vms.22-py3-none-any.whl",
+    "sha256": "1e8091283eeef53e81fd4bcbf3e44b49ef60f25f88c304fd3a9409114c5d5bea"
   },
   "wheels": [
     {

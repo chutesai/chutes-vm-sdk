@@ -249,6 +249,23 @@ def gpu_model(count):
     return {"count": count, "model": "NVIDIA H200", "vram_gb": 141}
 
 
+# A GPU beside the H200, one in a rental (``FakeSite.offer_another``): its price, and its name in a signed boot stage.
+PRO_6000 = {"id": "gpu_pro_6000", "hour": 1.2, "signed": "rtxpro6000", "model": {"count": 1, "model": "NVIDIA RTX PRO 6000", "vram_gb": 96}}
+
+
+def another_gpu():
+    """``gpu_rental_more`` and ``owner_vm.gpu_more``, in the site's shape: a block each, as the H200's."""
+    containers, vms = gpu_rental(), owner_vm_gpu()
+    said = {"price": gpu_price(1, PRO_6000["hour"]), "balance_needed": 6.2}
+    [one, _], [vm, _] = containers["sizes"], vms["sizes"]
+    one.update(said, id=PRO_6000["id"], label="1x NVIDIA RTX PRO 6000", gpu=dict(PRO_6000["model"]),
+               machine={"vcpus": 12, "memory_gib": 89, "cache_gib": 100}, disk_gb={"min": 10, "max": 90, "default": 90})
+    vm.update(said, model=dict(PRO_6000["model"]), gpu={"identifier": PRO_6000["signed"], "count": 1}, memory_mib=114688)
+    containers.update(id=PRO_6000["id"], label="NVIDIA RTX PRO 6000", sizes=[one])
+    vms.update(destination=PRO_6000["id"], label="NVIDIA RTX PRO 6000", sizes=[vm])
+    return [containers], [vms]
+
+
 # Invented, like the sentences: a test's own amounts and hours.
 START_CHARGES = {("container", 1): 1.0, ("container", 8): 10.0, ("vm", 1): 2.0, ("vm", 8): 12.0}
 BACK_HOURS = 4
@@ -456,6 +473,15 @@ class ApiV1:
         self.document = with_gpus(self.document)
         self.operations = _operations(self.document)
         self.offers["gpu_rental"], self.offers["owner_vm"]["gpu"] = gpu_rental(), owner_vm_gpu()
+        return self
+
+    def offer_another(self):
+        """And a second GPU, which an order names by its ``destination``."""
+        self.offers["gpu_rental_more"], self.offers["owner_vm"]["gpu_more"] = another_gpu()
+        schemas, ids = self.document["components"]["schemas"], ["gpu_h200", PRO_6000["id"]]
+        schemas["Configuration"]["properties"]["destination"]["anyOf"][0]["enum"] = ["gpu_tdx", *ids]
+        schemas["ReviewInput"]["properties"]["destination"] = {"anyOf": [{"type": "string", "enum": ids}, {"type": "null"}]}
+        self.operations = _operations(self.document)
         return self
 
     def charge_starts(self):
@@ -774,13 +800,15 @@ class ApiV1:
             answer["placement"] = {"provider": "gcp", "offer": copy.deepcopy(offer), "custody_check": None}
         elif body.get("gpu_count") is not None:
             count = body["gpu_count"]
-            assert body["destination"] == "gpu_h200" and body["tee_type"] == "tdx" and body["provider"] == "automatic"
+            assert body["destination"] in ("gpu_h200", PRO_6000["id"]) and body["tee_type"] == "tdx" and body["provider"] == "automatic"
             answer.update(
                 pricing={"currency": "USD", "amount": gpu_price(count)["hourly"], "label": gpu_price(count)["label"]},
                 trust={"mode": self.gpu_trust_mode},
                 rental={**GPU_LIMITS, "balance_needed": round(3.95 * count + 5, 2)},
                 warnings=["The rental ends by itself after the time you choose."],
             )
+            if body["destination"] == PRO_6000["id"]:
+                answer["pricing"].update(amount=PRO_6000["hour"], label=f"${PRO_6000['hour']:.2f}/hr")
             if self.starts_charged:
                 answer["rental"].update(start_charge=start_charge(count, "container"), early_end_wait_seconds=0)
                 answer["warnings"] = [*answer["rental"]["start_charge"]["lines"], *answer["warnings"]]
@@ -820,6 +848,9 @@ class ApiV1:
         if count is not None:
             container.update(gpu=gpu_model(count), vcpus=None, memory_mib=None, phase_label="Getting a GPU",
                              rental=container_rental(count, (body or {}).get("ttl_seconds") or 86400))
+            if review["body"]["destination"] == PRO_6000["id"]:
+                container["gpu"] = dict(PRO_6000["model"])
+                container["rental"].update(hourly=PRO_6000["hour"], per_gpu_hour=PRO_6000["hour"])
             if self.starts_charged:
                 container["rental"].update(start_charge=paid_start(count, "container"), balance_until=None, early_end_wait_seconds=0)
             if placed:
@@ -994,6 +1025,9 @@ class ApiV1:
             answer["rental"] = {"gpu": gpu_model(count), "price": gpu_price(count), "limits": dict(GPU_LIMITS),
                                 "balance_needed": round(3.95 * count + 5, 2), "start_seconds": START_SECONDS[count],
                                 "format_seconds": body["os_volume_gb"], "disk_day": 0.1, "disk_keep_hours": 24}
+            if body.get("destination") == PRO_6000["id"]:
+                answer["gpu"] = {"identifier": PRO_6000["signed"], "count": count}
+                answer["rental"].update(gpu=dict(PRO_6000["model"]), price=gpu_price(count, PRO_6000["hour"]))
             if self.starts_charged:
                 offer = start_charge(count, "vm")
                 answer["rental"].update(start_charge=offer, limits={**GPU_LIMITS, "early_end_wait_seconds": 0}, notice=" ".join(

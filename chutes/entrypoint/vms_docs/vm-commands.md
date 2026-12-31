@@ -41,7 +41,7 @@ reach `nras.attestation.nvidia.com`. `vms vm get VM_ID` says why such a VM ended
 stop it.
 
 `vms vm create --gpu h200:8` orders a VM with all eight GPUs of a machine by the hour, while `vms offers --kind gpu` lists that size
-for a VM:
+for a VM. `--gpu h200` and `--gpu pro_6000` order one H200 or one RTX PRO 6000 in the same way:
 
 | Command | What it does with GPUs |
 |---|---|

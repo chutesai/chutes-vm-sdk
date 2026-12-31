@@ -1,4 +1,4 @@
-# Getting started.
+# Getting started
 
 vms.chutes.ai runs your containers and VMs in confidential machines, AMD SEV-SNP or Intel TDX, on Traditional Cloud and on Chutes bare metal. Your own client checks each machine before it connects, or you choose Easy connect and Chutes checks it for you.
 
@@ -53,12 +53,6 @@ Save the trust file at review:
 vms trust save --review REVIEW_ID
 ```
 
-## In these docs
+## Sandboxes
 
-- [Containers](https://vms.chutes.ai/docs/containers.md): what runs where, your own images (public or encrypted), root or locked down, SSH and Stop.
-- [Endpoints](https://vms.chutes.ai/docs/endpoints.md): serve a container’s API to callers through Chutes, in owner or isolated mode.
-- [VMs](https://vms.chutes.ai/docs/vms.md): create one from Ubuntu 26.04 or your own VM image, unlock, back up the keys, Stop and Start, boot updates and Delete.
-- [Volumes](https://vms.chutes.ai/docs/volumes.md): container volumes and VM disks, and who holds their keys.
-- [CLI](https://vms.chutes.ai/docs/cli.md): install, pair, trust files and the commands.
-- [What’s verified](https://vms.chutes.ai/docs/verified.md): what your client checks, and what it does not.
-- [Limits and billing](https://vms.chutes.ai/docs/limits.md): prices, metering and limits.
+A sandbox runs your code, an agent or a benchmark in a confidential VM, started from Python or on this site. Sandboxes have their own client and their own docs: [Start here](https://vms.chutes.ai/sandboxes/docs.md) installs the client and starts a first sandbox.

@@ -1,4 +1,4 @@
-# Evidence.
+# Evidence
 
 What a hosted run’s evidence proves, what it does not, and how to check an export on your own machine.
 
@@ -108,9 +108,9 @@ python -m chutes_sandboxes.verify EXPORT [--environment vms]
 
 The values for this site’s stack, `--environment vms`:
 
-- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:e3b3808bd7ac0c5cc885d62b61e63fac11f23dbcebacc16bbd66a580932ad457` from 2026-12-26 (19:06 UTC).
+- Runner image manifest digest for `--runner-digest` (`sandbox/runner/harbor`): `sha256:5bc91309608da5f91978d675999b13274c834934c7bc7e4c74a5dac4f5c6dbfd` from 2026-12-28 (23:31 UTC).
 - The release sequence for `--min-release-sequence`: 16 from 2026-12-26 (19:06 UTC). The sequence 16 releases are `e2568514-327b-4424-9712-bb62d6c36038` (Intel TDX), `1983a512-f98c-4f07-a79d-6cdfb3c4e2e7` (AMD SEV-SNP) and `8a12d9f8-e76d-4d46-93b2-0dd885110d43` (Intel TDX, the OpenShell variant).
-- The signed task list in force is catalog sequence 18 from 2026-12-26 (19:51 UTC), valid until 2027-03-26 (19:44 UTC): statement sha256 `aaf9aff4965a5ab0c5659dcff883aebeffa8043d7b5c196d465a4a0b21c90f9d`, task list sha256 `5a2daca385ef37cce25672795e51fab962e221658ede18f9af23c3a265842c4c`. It lists 2,351 of 2,424 tasks: swebench-verified 494, terminal-bench-2 82, swebench-pro-v2 638, terminal-bench-2-1 88, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600 and cwe-bench-2 78, and the QA set gpqa (gpqa-diamond).
+- The signed task list in force is catalog sequence 20 from 2026-12-30 (07:00 UTC), valid until 2027-03-30 (06:38 UTC): statement sha256 `353c8f67d420d5097edd2b988796f0e04ea8909db676d9f11e2abc82b9e4cde2`, task list sha256 `e50c372bac1e2d286f93364befc142344607653b6fd05a75ea009f63ac4ba40b`. It lists 2,606 of 2,743 tasks: swebench-verified 494, terminal-bench-2 82, swebench-pro-v2 638, terminal-bench-2-1 88, terminal-bench-3 54, terminal-bench-4 47, terminal-bench-4-1 45, swebench-multilingual 294, nl2repo-bench 77, automationbench-public 600, cwe-bench-2 78 and deepswe-1-1 109, and the QA set gpqa (gpqa-diamond).
 
 The TEE checks need the client’s `verify` extra with chutes-attest 0.8.5. chutes-attest is not on PyPI: download `chutes_attest-0.8.5-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install both wheels with one command in Python 3.12 (not 3.13):
 

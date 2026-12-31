@@ -142,6 +142,7 @@ def website(monkeypatch, tmp_path, binding, token, manifest=MANIFEST):
         "connection": {
             "compute_type": "gpu",
             "gpu_count": 1,
+            "gpu_identifier": (manifest.get("gpu") or MANIFEST["gpu"])["identifiers"][0],
             "server_id": SERVER,
             "host": "198.51.100.8",
             "attest_port": 8443,

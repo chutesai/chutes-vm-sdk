@@ -48,10 +48,10 @@ def require_gpu_machine(target: dict) -> None:
         raise c._refused("trust_file_required")
 
 
-def signed_gpu_count(manifest_path) -> Optional[int]:
-    """How many GPUs the verified machine's signed manifest names; None for a machine without."""
+def signed_gpus(manifest_path) -> dict:
+    """The GPUs of the verified machine's signed manifest: their number and their name. Empty for a machine without."""
     gpu = json.loads(Path(manifest_path).read_text()).get("gpu")
-    return gpu.get("count") if isinstance(gpu, dict) else None
+    return {"gpu_count": gpu.get("count"), "gpu_identifiers": gpu.get("identifiers")} if isinstance(gpu, dict) else {}
 
 
 @with_connection_profile("job")
@@ -96,7 +96,7 @@ def verify_job(
     )
     if trust_file is None:
         require_gpu_machine(target)
-    gpu_count = signed_gpu_count(target["manifest_path"]) if target.get("compute_type") == "gpu" else None
+    signed = signed_gpus(target["manifest_path"]) if target.get("compute_type") == "gpu" else {}
     inputs = c._connection_inputs(
         target,
         direct_host=False,
@@ -144,7 +144,8 @@ def verify_job(
         "trust": presentation.get("policy"),
         "runtime_statement": statement_inputs is not None,
         "container_root": (statement_inputs or {}).get("container_root"),
-        "gpu_count": gpu_count,
+        "gpu_count": signed.get("gpu_count"),
+        "gpu_identifiers": signed.get("gpu_identifiers"),
         "checks": checks,
         "gcp_instance": getattr(result, "gcp_instance_identity", None),
     }

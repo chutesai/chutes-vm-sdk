@@ -1,4 +1,4 @@
-# VMs.
+# VMs
 
 A VM is a confidential machine you administer as root, with a persistent encrypted disk. You unlock the disk after every start, with your client or over SSH. Chutes doesn’t keep the key.
 
@@ -8,7 +8,7 @@ A VM is a confidential machine you administer as root, with a persistent encrypt
 - Or [your own VM image](https://vms.chutes.ai/docs/vms.md#own-image) in its place.
 - A dedicated Traditional Cloud machine in one of the regions Deploy offers, across the US, Europe and Asia: AMD SEV-SNP (n2d-standard-4 or n2d-standard-8) or Intel TDX (c3-standard-4 or c3-standard-8), with 4 vCPU and 16 GiB or 8 vCPU and 32 GiB.
 - Or a Chutes bare-metal host, chosen at launch: Intel TDX or AMD SEV-SNP, with 4 vCPU and 16 GiB or 8 vCPU and 32 GiB. Bare metal costs half the Traditional Cloud rate per vCPU and per GiB of memory, and a quarter of the disk rate. The disk lives on that host, and Start runs the VM there again.
-- An OS disk of 20 to 512 GiB (64 by default), encrypted with your keys and fixed at launch. The first unlock prepares the whole disk: on bare metal 1 to 2 minutes for 20 GiB, 2 to 6 minutes for 100 GiB; on Traditional Cloud about 3 minutes for 20 GiB and about 10 minutes for 100 GiB, and it grows with the size. Later unlocks don’t need it.
+- An OS disk of 20 to 512 GiB (64 by default), encrypted with your keys and fixed at launch. Our bare-metal hosts have room for less: Deploy shows the most each one takes. The first unlock prepares the whole disk: on bare metal 1 to 2 minutes for 20 GiB, 2 to 6 minutes for 100 GiB; on Traditional Cloud about 3 minutes for 20 GiB and about 10 minutes for 100 GiB, and it grows with the size. Later unlocks don’t need it.
 - Root over SSH with your own public key.
 - On Traditional Cloud, one data volume as well, where Deploy offers one: a separate disk, encrypted with a key only your client holds. See [Volumes](https://vms.chutes.ai/docs/volumes.md#vm-volumes).
 

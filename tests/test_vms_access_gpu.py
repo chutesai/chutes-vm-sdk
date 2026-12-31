@@ -199,6 +199,54 @@ def test_the_ordered_number_of_gpus_is_compared_before_any_contact(
     assert text in str(refused.value) + consoles[1].getvalue()
 
 
+@pytest.mark.parametrize("named", ["h200", "", 1])
+def test_another_gpu_than_the_ordered_one_is_refused_before_any_contact(
+    monkeypatch, tmp_path, attest, consoles, sent, named
+):
+    """The number is the same: the site names the GPU of the order too, where it rents more than one kind."""
+    machine(monkeypatch, tmp_path, attest)
+    answer, contacts = auth._request, contacts_of(monkeypatch, attest)
+
+    def order(kind):
+        def request(*args):
+            value = json.loads(json.dumps(answer(*args)))
+            value["connection"]["gpu_identifier"] = kind
+            return value
+
+        return request
+
+    monkeypatch.setattr(auth, "_request", order(named))
+    with pytest.raises((ValueError, *REFUSALS)) as refused:
+        establish()
+    assert contacts == [] and sent == []
+    assert "another GPU than this container was ordered with" in str(refused.value) + consoles[1].getvalue()
+    [ordered] = MANIFEST["gpu"]["identifiers"]
+    monkeypatch.setattr(auth, "_request", order(ordered))
+    assert establish()["server_id"] == evidence.SERVER
+
+
+@pytest.mark.parametrize("signed, taken", [("h200", True), ("rtxpro6000", False)])
+def test_a_site_that_does_not_name_the_gpu_rents_the_h200(monkeypatch, tmp_path, attest, consoles, sent, signed, taken):
+    manifest = {**MANIFEST, "gpu": {**MANIFEST["gpu"], "identifiers": [signed]}}
+    machine(monkeypatch, tmp_path, attest, manifest=manifest)
+    answer, contacts = auth._request, contacts_of(monkeypatch, attest)
+
+    def unnamed(*args):
+        value = json.loads(json.dumps(answer(*args)))
+        del value["connection"]["gpu_identifier"]
+        return value
+
+    monkeypatch.setattr(auth, "_request", unnamed)
+    raised = None
+    try:
+        establish()
+    except (ValueError, *REFUSALS) as exc:
+        raised = exc
+    said = "another GPU than this container was ordered with" in str(raised) + consoles[1].getvalue()
+    # The made-up machine isn't an H200, so its own check may still end it: only what comes before any contact counts here.
+    assert said is not taken and bool(contacts) is taken
+
+
 def test_a_connection_to_another_server_is_refused_before_any_contact(
     monkeypatch, tmp_path, attest, consoles, sent
 ):

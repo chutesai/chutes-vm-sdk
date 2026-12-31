@@ -188,7 +188,9 @@ This client adds:
 | `gpu_rental_too_long` | 2 | A `--ttl` outside 1 to 24 hours with GPUs |
 | `gpu_length_required` | 2 | An order of GPUs over MCP without `ttl` |
 | `gpu_count_mismatch` | 6 | The site's review names another number of GPUs than you ordered; nothing was launched |
+| `gpu_mismatch` | 6 | The site's review, or the VM's trust file, is for another GPU than you ordered; nothing was launched |
 | `gpu_availability_unknown` | 12 | The site can't tell right now whether GPUs are free |
+| `location_disk_no_room` | 2, 6 | The location of the VM or container has no room for a disk of this size; the message says how large it can be there, or to try again later |
 | `http_<status>` | by status | A website refusal without a code |
 | `internal_error` | 1 | An unexpected failure in this client |
 
@@ -324,7 +326,7 @@ vms vm create --gpu h200:8 --os-volume 300 --ttl 8h --backup-dir vm-keys --passp
 A VM can have GPUs only while the list has a size with `"workload": "vm"`. Without one, `vms vm create --gpu`
 exits 9 and orders nothing.
 
-- **The size:** `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU (`h200:1` in the list).
+- **The size:** `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU (`h200:1` in the list), `pro_6000` one RTX PRO 6000. A GPU that isn't in the list can't be rented now.
   The order of a size that the site doesn't offer exits 9 and names the sizes it offers with their price; the command never takes another size
   than you name. If the user wants fewer GPUs than the smallest size, say so and name its price before you order. Without `--gpu` no order takes a machine
   with GPUs, and the other lists don't name them; `vms vm start` takes a stopped VM's GPUs again. The size names the vCPUs, the memory, the region and the TEE, so `--vcpus`, `--memory`, `--region`,

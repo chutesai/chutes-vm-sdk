@@ -1,4 +1,4 @@
-# Harbor.
+# Harbor
 
 Run Harbor tasks with every trial’s environment in a sandbox, graded in its own clean sandbox where the task has a separate verifier.
 
@@ -34,14 +34,14 @@ harbor run -d terminal-bench@2.0 -i regex-log --ek catalog_set=terminal-bench-2 
   -n 1 -o harbor-jobs --job-name "oracle-$(date -u +%Y%m%d-%H%M%S)"
 ```
 
-The same task with a real model, Terminus 2 calling Kimi K2.6 TEE on Chutes, billed to your Chutes API key. The client’s `ChutesE2EEPlugin` runs a local gateway that checks the model’s instances before the first trial (the job does not start if none passes) and encrypts every call end to end. Put your Chutes API key, not the sandbox token, in a file only you can read (`chutes-key` here); Harbor also needs it in `CHUTES_API_KEY`, which the agent sends only to the local gateway. Thinking is off because Harbor does not stream model output, so a long thinking response looks like an idle agent.
+The same task with a real model, Terminus 2 calling Qwen/Qwen4-35B-A3B-TEE on Chutes, billed to your Chutes API key. The client’s `ChutesE2EEPlugin` runs a local gateway that checks the model’s instances before the first trial (the job does not start if none passes) and encrypts every call end to end. Put your Chutes API key, not the sandbox token, in a file only you can read (`chutes-key` here); Harbor also needs it in `CHUTES_API_KEY`, which the agent sends only to the local gateway. Thinking is off because Harbor does not stream model output, so a long thinking response looks like an idle agent.
 
 Model run:
 
 ```
 export CHUTES_API_KEY='<your Chutes API key>'
 harbor run -d terminal-bench@2.0 -i regex-log --ek catalog_set=terminal-bench-2 \
-  -a terminus-2 -m chutes/moonshotai/Kimi-K2.6-TEE \
+  -a terminus-2 -m chutes/Qwen/Qwen4-35B-A3B-TEE \
   --plugin chutes_sandboxes.harbor:ChutesE2EEPlugin --plugin-kwarg key_file=chutes-key \
   --ak llm_call_kwargs='{"extra_body":{"chat_template_kwargs":{"enable_thinking":false}}}' \
   -e chutes_sandboxes.harbor:ChutesEnvironment \
@@ -94,8 +94,9 @@ retry:
 ## What runs
 
 - Supported: single-step tasks with a shared verifier, and single- or multi-step tasks with a separate verifier, Harbor 0.25’s default for new tasks. A task of more than one step must set `multi_step_reward_strategy = "final"`.
-- Refused: a multi-step task with a shared verifier on any step; a task of more than one step under `mean`; compose; IP or CIDR allowlist entries; a separate verifier whose image needs a build. Installed agents are not supported.
-- Hosted runs take neither separate verifiers nor multi-step tasks.
+- Refused: a multi-step task with a shared verifier on any step; a task of more than one step under `mean`; compose; IP or CIDR allowlist entries; a separate verifier whose image needs a build.
+- Installed agents, such as `claude-code`, run inside the sandbox. One that would call a Chutes TEE model is refused, and so is one that would take a key of your shell along (`secret_env_refused`): `CHUTES_SANDBOX_ENV_ALLOW=<variable>` lets that key into the sandbox.
+- Hosted runs take no multi-step tasks. They take sets graded by the task’s own verifier image in a separate grader sandbox ([Grading](https://vms.chutes.ai/sandboxes/docs/grading.md)).
 
 ## Grading and the finalization barrier
 
@@ -107,8 +108,36 @@ A reward is returned only after the sandbox is deleted and its transcript is com
 
 A hosted run runs the agent loop in an attested runner VM instead of on your machine. Start one from [Hosted runs](https://vms.chutes.ai/sandboxes/runs/) or with `POST /v1/runs`, then download its evidence and check it offline ([Evidence](https://vms.chutes.ai/sandboxes/docs/evidence.md)). Send a `client_nonce` and keep it; the run’s signed specification binds it. While all runners are busy, a new run is refused with `409 runner_busy`.
 
+A hosted run lasts at most 24 hours. Before it starts, the longest it could take is worked out: the time limits of its tasks, shared among the trials that run at once, plus those of its longest task once more, with time for waits and a failed start. [Hosted runs](https://vms.chutes.ai/sandboxes/runs/) splits a larger selection into several runs. A run that could take longer than 24 hours is refused (`400 invalid_request`, reason `worst_case_exceeds_lifetime`).
+
+For a set marked “in progress”, every listed task passed its check (the reference solution, or the benchmark’s own self-check where there is none). The set has not finished its admission.
+
 A call to a Chutes TEE model whose answer was lost is sent again; it can be processed and billed more than once.
 
 Some tasks need one system call that a sandbox normally refuses. Their entry in the signed task list names the security profile their agent’s sandbox runs in, and why (`security_profile`): with `chroot-v1` a process can change its root directory to one inside the sandbox; with `traceme-v1` it can ask its own parent to trace it. The sandbox signs the profile it ran in.
 
 Such a task runs on Intel TDX, in the standard sandbox and an Isolated VM of its own; with `any`, the run takes Intel TDX. Another TEE or another kind of sandbox is refused before the run starts (`400 invalid_request`, reason `security_profile_scope`), and the answer names the tasks to leave out.
+
+## Terminal-Bench 3.0 to 4.1 and DeepSWE v1.1
+
+Every listed task first passed a hosted run of its reference solution. Each task runs in the standard sandbox, whatever its own file asks for: 3 vCPUs, 10 GiB of memory, and 8 GiB for the image and everything written. Its time limits are the benchmark’s own, unless the run sets its own agent time.
+
+Tasks in each set:
+
+| Set | Listed here | Ask for 4 or 8 CPUs | Ask for 12 or 16 GiB of memory |
+| --- | --- | --- | --- |
+| Terminal-Bench 4.1 (`terminal-bench-4-1`) | 45 of 66 | 11 | 2 |
+| Terminal-Bench 4.0 (`terminal-bench-4`) | 47 of 66 | 12 | 3 |
+| Terminal-Bench 3.0 (`terminal-bench-3`) | 54 of 74 | 6 | 1 |
+| DeepSWE v1.1 (`deepswe-1-1`) | 109 of 113 | None | None |
+
+The other tasks are left out because of what they need. Where no version is named, a task is left out of all three Terminal-Bench sets.
+
+- Several containers, where a sandbox is one: `ctr-optimization`, `cumulative-layout-shift`, `freight-dispatch-shift`, `heat-pump-warranty`, `intrastat-meldung`, `kv-live-surgery`, `legacy-utility-triage`, `live-database-cutover`, `medical-claims-processing`, `nextjs-performance`, `payments-pipeline-fix`; in 3.0 also `erp-procurement-planning`.
+- A GPU: `fp8-rmsnorm-gemm`, `jax-speedrun-gpu`, `math-eval-grader`; in 3.0 also `exam-pdf-eval`.
+- More than 8 GiB for the image and everything written: `takens-embedding-lean`; in DeepSWE `boa-hierarchical-evaluation-cancellation`, `goreleaser-retry-publish-auditing`, `kgateway-consistent-hash-policy`, `prometheus-transactional-reload-status`.
+- More than 24 hours, worked out as under [Hosted runs](https://vms.chutes.ai/sandboxes/docs/harbor.md#hosted): in 4.1 and 4.0 `data-anonymization`, `formal-crypto`.
+- An image that is not registered here: `protein-autointerp-disulfide`; in 3.0 also `vpp-loss-divergence`.
+- A file of 187 MB for the grader, more than a sandbox hands over: `mp-checkpoint-consolidation`.
+- A grader that changes a system file, read-only in a sandbox: in 4.1 `distributed-dedup`.
+- A grader that uses a user id above 65,535, the highest in a sandbox: in 4.1 `vba-userform-port`.

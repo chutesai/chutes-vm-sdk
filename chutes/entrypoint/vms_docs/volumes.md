@@ -1,4 +1,4 @@
-# Volumes.
+# Volumes
 
 A container volume keeps files on Traditional Cloud for the containers you attach it to. You hold its key as a recovery phrase, or choose a Chutes-managed key, held in an attested key service. A VM data volume keeps files for your VMs under a key only your client holds, and a VM also keeps files on its own OS disk.
 
@@ -14,7 +14,7 @@ Container volumes and VM data volumes:
 | Lives | In one Traditional Cloud zone, until you delete it | In one Traditional Cloud zone, until you delete it or your access to this site ends |
 | Size | 10–1024 GiB | 10–1024 GiB, fixed at create |
 
-A VM’s OS disk is separate: 20–512 GiB, fixed at launch, and deleted with its VM.
+A VM’s OS disk is separate: 20–512 GiB (less on bare metal), fixed at launch, and deleted with its VM.
 
 ## Who can read a container volume
 
@@ -33,7 +33,7 @@ Either way, your container’s code and SSH users can read it while it runs, and
 
 > With Easy connect, Chutes checks the machine for you. To check the machine yourself, unlock with your own client.
 
-## Container volumes whose key you hold: unlock after every start
+## Unlock a container volume whose key you hold
 
 The container starts only after you unlock its volume, after every start, restart or move. If nobody unlocks it within 30 minutes, it stops, and the machine is charged while it waits. Then deploy it again.
 
@@ -42,7 +42,7 @@ The container starts only after you unlock its volume, after every start, restar
 - For automatic restarts, keep `vms container unlock --watch` running on a computer that keeps the phrase, or use a volume with a Chutes-managed key.
 - Keep a phrase you set over ssh on a computer with `vms volume key add NAME`. `vms volume key show NAME` prints it.
 
-## Container volumes: create and attach
+## Create and attach a container volume
 
 - In [Deploy](https://vms.chutes.ai/deploy/), for a container on Traditional Cloud, choose New volume or Existing volume, and a mount path such as `/data`, outside `/app`, `/chutes` and the system directories.
 - A new volume made in Deploy is one whose key you hold: turn on Easy connect to set its recovery phrase over ssh at the first start. Review creates it at once, and it stays in [Volumes](https://vms.chutes.ai/volumes/) until you delete it.
@@ -51,7 +51,7 @@ The container starts only after you unlock its volume, after every start, restar
 - A volume is in one zone and attaches to a machine in that zone that is offered with a volume, AMD SEV-SNP or Intel TDX. On Intel TDX, adding or removing a volume changes the machine’s base image policy, so you accept it again.
 - Bare-metal containers take no volume.
 
-## Container volumes: stop and delete
+## Stop and delete a container volume
 
 - Stop ends the container and keeps its volume. Deleting a container never deletes its volume.
 - Delete erases a volume and its files for good. Stop the container it is attached to first, then type the volume’s name to confirm.

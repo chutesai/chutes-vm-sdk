@@ -1,4 +1,4 @@
-# Containers.
+# Containers
 
 A container runs one image in a confidential machine: a dedicated Traditional Cloud machine, or a Chutes bare-metal host chosen at launch. You reach it over SSH, with your own client or Easy connect.
 

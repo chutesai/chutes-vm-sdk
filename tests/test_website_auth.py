@@ -1548,6 +1548,7 @@ def _gpu_connection(**changes):
     return {
         "compute_type": "gpu",
         "gpu_count": 1,
+        "gpu_identifier": "rtxpro6000",
         "server_id": "gpu-server",
         "placement_binding": dict(GPU_BINDING),
         "provision_token": "a.b.c",

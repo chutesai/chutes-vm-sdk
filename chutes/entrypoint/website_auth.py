@@ -591,12 +591,13 @@ class BrokerRefusal(ValueError):
     """A website refusal of a relayed call (owner VMs, volumes, images): its HTTP status and
     pattern-checked ``X-Compute-Problem`` code (or None), with fixed text naming both;
     ``retry_after`` is the answer's ``Retry-After`` seconds (or None). On the owner-VM paths the
-    text names signing in again only for an ended session (HTTP 401) and a known code's own
-    sentence otherwise."""
+    text names signing in again only for an ended session (HTTP 401) and otherwise a known code's
+    own sentence, or the website's for a refused Start (``detail``)."""
 
     def __init__(self, path, status, code, retry_after=None, detail=None):
         self.path, self.status, self.code, self.retry_after = path, status, code, retry_after
-        # The website's own text, for the volume codes that show it (volume_broker.SITE_TEXT_CODES).
+        # The website's own text: of a refused Start, and for the volume codes that show it
+        # (volume_broker.SITE_TEXT_CODES).
         self.detail = detail
         head = f"CLI {path} refused (HTTP {status}" + (f", {code}" if code else "") + ")"
         owner_vm = path == OWNER_VM_PATH or path in _OWNER_VM_IMAGE_PATHS or path in _OWNER_VM_VOLUME_PATHS
@@ -604,6 +605,8 @@ class BrokerRefusal(ValueError):
             text = head + ". Sign in again if the session ended."
         elif code in OWNER_VM_PROBLEMS:
             text = f"{head}: {OWNER_VM_PROBLEMS[code]}."
+        elif detail:
+            text = f"{head}: {detail}"
         else:
             text = head + "."
         super().__init__(text)
@@ -657,8 +660,9 @@ def _refusal(path, status, code, retry_after=None, detail=None):
 
 
 def _refusal_detail(response):
-    """A refusal's JSON ``detail`` (at most 8 KiB read), for the codes whose text is the website's
-    own; None when it carries none this client reads."""
+    """A refusal's text in the website's own words, where it is shown: its JSON ``detail``, or the
+    ``error.message`` of the vms API (at most 8 KiB read); None when it carries none this client
+    reads."""
     try:
         raw = bytearray()
         for chunk in response.iter_content(8192):
@@ -668,7 +672,10 @@ def _refusal_detail(response):
         value = json.loads(raw)
     except Exception:  # noqa: BLE001 - no readable text: the fixed one is shown
         return None
-    return volume_broker.site_text(value.get("detail") if isinstance(value, dict) else None)
+    if not isinstance(value, dict):
+        return None
+    error = value.get("error")
+    return volume_broker.site_text(error.get("message") if isinstance(error, dict) else value.get("detail"))
 
 
 # The CLI operations that only read: a rate-limited one is sent again (``rate_limit``). Any other
@@ -865,6 +872,7 @@ def _request(profile, path, body, token=None):
                 detail = (
                     _refusal_detail(response)
                     if path in _VOLUME_PATHS and code in volume_broker.SITE_TEXT_CODES
+                    or path == OWNER_VM_PATH and body.get("op") == "start"
                     else None
                 )
                 raise _refusal(path, response.status_code, code, _retry_after(response), detail)
@@ -2193,19 +2201,27 @@ def _gpu_manifest(raw_manifest) -> bool:
 
 
 def _check_gpu_count(response, raw_manifest) -> None:
-    """The number of GPUs the job was ordered with (the connection's ``gpu_count``) against the one
-    its signed manifest names, before any contact with the machine."""
+    """The GPUs the job was ordered with (the connection's ``gpu_count``, and ``gpu_identifier``
+    from a site that rents more than one kind) against the ones its signed manifest names, before
+    any contact with the machine."""
     ordered = response["connection"].get("gpu_count")
     if type(ordered) is not int or not 1 <= ordered <= 64:
         raise ValueError(
             "The website does not say how many GPUs this container was ordered with, so your client "
             "cannot check them. Nothing was sent to the machine."
         )
-    signed = json.loads(raw_manifest)["gpu"].get("count")
+    gpu = json.loads(raw_manifest)["gpu"]
+    signed = gpu.get("count")
     if signed != ordered:
         raise ValueError(
             f"This container was ordered with {ordered} GPU{'s' if ordered > 1 else ''}, but the "
             f"website names the reference of a machine with {signed}. Nothing was sent to the machine."
+        )
+    # A site that doesn't say which GPU rents the H200 only.
+    if gpu.get("identifiers") != [response["connection"].get("gpu_identifier", "h200")]:
+        raise ValueError(
+            "The website names the reference of a machine with another GPU than this container was "
+            "ordered with. Nothing was sent to the machine."
         )
 
 

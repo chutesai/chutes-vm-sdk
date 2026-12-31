@@ -1,4 +1,4 @@
-# The command-line client.
+# The command-line client
 
 The program client checks a machine before it connects, saves trust files at review, and unlocks VMs, volumes and encrypted images. Its command is `vms`, and its commands reach this site without a flag.
 

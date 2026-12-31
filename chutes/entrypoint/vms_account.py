@@ -188,6 +188,12 @@ def container_offers(catalog, cloud, pricing) -> tuple:
     return _sort(items), notes
 
 
+def disk_text(volume) -> str:
+    """The OS disks a VM size takes, for people; empty when the site doesn't say it."""
+    least, most = (volume.get(name) if isinstance(volume, dict) else None for name in ("min", "max"))
+    return f"disk {least} to {most} GiB" if type(least) is int and type(most) is int else ""
+
+
 def vm_offers(catalog, pricing) -> tuple:
     """``(items, notes)``: the owner-VM sizes without GPUs the site offers now, cheapest first."""
     block = catalog.get("owner_vm") if isinstance(catalog, dict) else None
@@ -208,7 +214,9 @@ def vm_offers(catalog, pricing) -> tuple:
             if not isinstance(size, dict) or not size.get("available", True):
                 continue
             where_name = "bare-metal" if where == "bare_metal" else "cloud"
-            disk = boot + (volume.get("default") or 0)
+            # A location can take smaller disks than the site does elsewhere: its sizes say so themselves.
+            disks = size["os_volume_gb"] if isinstance(size.get("os_volume_gb"), dict) else volume
+            disk = boot + (disks.get("default") or 0)
             hourly = (
                 bare_metal_hourly(pricing, size.get("tee_type"), size.get("vcpus") or 0, size.get("memory_mib") or 0, disk)
                 if where_name == "bare-metal"
@@ -232,7 +240,7 @@ def vm_offers(catalog, pricing) -> tuple:
                     "artifact_id": size.get("artifact_id"),
                     "policy_sha256": size.get("policy_sha256"),
                     "data_volumes": size.get("data_volumes"),
-                    "os_volume_gb": volume,
+                    "os_volume_gb": disks,
                     "hourly_usd": hourly,
                     # How long its first unlock takes; absent where the site doesn't have the field.
                     **({"first_unlock": size["first_unlock"]} if "first_unlock" in size else {}),
@@ -296,7 +304,7 @@ def offers(
         for found in (vms_gpus.container_offers, vms_gpus.vm_offers):
             sizes, said = found(catalog)
             if kind == "gpu":
-                items, notes = items + sizes, notes + said
+                items, notes = items + sizes, notes + [note for note in said if note not in notes]
             elif sizes and vms_gpus.LISTED not in notes:
                 notes.append(vms_gpus.LISTED)
         if kind == "gpu" and not items:
@@ -317,6 +325,7 @@ def offers(
         typer.echo(
             f"{item['id']}  {item['where']}  {TEE_NAMES.get(item['tee'], item['tee'])}  "
             f"{item['vcpus']} vCPU {(item['memory_mib'] or 0) // 1024} GiB  {hourly_text(item['hourly_usd'])}  {place}"
+            + (f"  {disks}" if (disks := disk_text(item.get("os_volume_gb"))) else "")
         )
     for line in vms_gpus.terms([item for item in items if item.get("gpu")]):
         typer.echo(line)

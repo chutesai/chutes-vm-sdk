@@ -1,6 +1,6 @@
 ---
 name: vms
-description: Run, verify and clean up confidential containers, with or without GPUs, and VMs on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container, a VM or a GPU (NVIDIA H200) on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
+description: Run, verify and clean up confidential containers, with or without GPUs, and VMs on vms.chutes.ai with the vms command or its MCP server (vms mcp). Use when asked to rent or run a container, a VM or a GPU (NVIDIA H200, RTX PRO 6000) on vms.chutes.ai (Chutes confidential compute), check or verify one, list what runs, read the balance or usage, or delete what was made.
 ---
 
 # vms.chutes.ai with the `vms` command
@@ -121,8 +121,9 @@ vms cp ID:/tmp/results ./results        # before it ends: everything on it is er
 vms rm ID --yes --json                  # done: this ends the charge
 ```
 
-- `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU. If the user wants
-  fewer GPUs than the smallest size there, say so and name its price before you order.
+- `--gpu` takes a size that the list has: `h200:8` is all eight GPUs of a machine, `h200` one GPU, `pro_6000` one RTX PRO 6000.
+  A GPU that isn't in the list can't be rented now. If the user wants fewer GPUs than the smallest size there, say so and name
+  its price before you order. Another GPU has another price: ask the user before you order it instead.
   Without `--gpu` no order takes GPUs; `vms vm start` takes a stopped VM's GPUs
   again. `--vcpus`, `--memory`, `--region` and `--volume` don't go with it.
 - A size can be at several places, each with its own price: the list has one line for each, with its `place`. `--place ID` orders

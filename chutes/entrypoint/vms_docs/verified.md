@@ -1,4 +1,4 @@
-# What’s verified.
+# What’s verified
 
 Your own client checks the machine before it sends a key or opens a tunnel, unless you choose Easy connect. This site relays the records your client checks and verifies nothing in the browser.
 

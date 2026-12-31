@@ -1,4 +1,4 @@
-# Endpoints.
+# Endpoints
 
 An endpoint serves your container’s HTTP API to callers through Chutes. Callers call it on this site with a key, and their client can check the machine and encrypt to it first. Nothing is published on the machine’s address.
 

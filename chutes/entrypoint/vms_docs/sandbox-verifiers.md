@@ -1,4 +1,4 @@
-# verifiers.
+# verifiers
 
 Give a verifiers `Rollout` a sandbox as its runtime: `ChutesRuntime(ChutesConfig(...))`, with the egress declared before the sandbox exists.
 

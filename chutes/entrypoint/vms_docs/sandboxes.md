@@ -1,29 +1,10 @@
-# Start here.
+# Start here
 
-Chutes sandboxes run Harbor tasks and verifiers rollouts, attested end to end: by default each sandbox in its own confidential VM (Intel TDX or AMD SEV-SNP), checked against this site’s signed pins before anything runs in it.
+A sandbox runs your container image in a confidential VM (Intel TDX or AMD SEV-SNP), attested before anything runs in it. Get a token, install the client and run your first one. What it costs follows, then what the attestation rests on, and the limits.
 
-## Trust boundary
+## Get a token
 
-- Isolated VM, the default: the sandbox is a confidential VM of its own, used once and attested before anything runs in it. Its session and transcript are signed inside the VM, and its egress allowlist is enforced inside it, with the allowed and denied connections recorded.
-- Shared VM: the sandbox is one container of a larger confidential VM, of the same TEE and image, that only one of your trust domains uses. The VM is never wiped between its sandboxes and never serves another domain. Each container has its own session, transcript and egress allowlist, signed and enforced inside the VM; the checks of the VM’s quote are made once for the VM.
-
-Every sandbox in a Shared VM keeps its image, writable layer and pull staging on the VM’s scratch disk, a host-provided data disk formatted at each boot under a new key held only in the VM’s memory. Images below states what that disk protects and what it does not.
-
-> Shared VM: only for code you trust as one domain — your own graders, helpers and samples. If one container escapes, it can reach every container in the domain. Never use it for agents you are evaluating or code from others.
-
-A Shared VM’s attestation shows what booted, not that no escape happened.
-
-To use a Shared VM, choose it in [Sandboxes](https://vms.chutes.ai/sandboxes/), in a new or existing trust domain, with a slot class. A hosted run can share a VM per trial for a set that transfers its patch to a grader; a model run also needs the box “Let the grader share a VM with the agent” ticked. Its results are labelled “Grader shared a VM with the agent” and not counted for leaderboard claims.
-
-## gVisor
-
-gVisor (runsc) is a user-space kernel. A container under gVisor makes its system calls to gVisor's kernel, which makes a narrower set of calls to the VM's kernel. Choosing gVisor for a trust domain runs every container in the domain's VMs under it; you choose it when you create the domain, and it does not change afterwards. Hosted runs use runc.
-
-With gVisor, a container escape needs a flaw in gVisor or in the calls it makes to the VM's kernel. A Shared VM still holds only code you trust as one domain, and network connections still go through the sandbox's egress allowlist.
-
-## Your URL and token
-
-Create a personal token on [Token and client](https://vms.chutes.ai/sandboxes/token/), then set both variables in every shell you use. Leave `/v1` off `CHUTES_SANDBOX_URL`; the client adds it.
+Create a personal token on [Token and client](https://vms.chutes.ai/sandboxes/token/). The page shows both lines below with your token filled in: run them in every shell you use. Leave `/v1` off `CHUTES_SANDBOX_URL`; the client adds it.
 
 Set the URL and token:
 
@@ -44,7 +25,7 @@ A token lasts 30 days and works only on this site’s sandbox routes. It ends so
 
 ## Install the client
 
-Download `chutes_sandboxes-0.8.14-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12 into the same environment as Harbor or verifiers:
+Download `chutes_sandboxes-0.8.14-py3-none-any.whl` from [Token and client](https://vms.chutes.ai/sandboxes/token/) and install it with Python 3.12, in the folder you saved it to:
 
 Install:
 
@@ -53,9 +34,101 @@ python3.12 -m venv .venv && . .venv/bin/activate
 python -m pip install ./chutes_sandboxes-0.8.14-py3-none-any.whl
 ```
 
+The wheel installs neither Harbor nor verifiers. If you use one, install it into the same environment: `harbor==0.25.0` or `verifiers==0.4.0`.
+
 Client 0.8.14 has this site’s public keys built in, so it checks the signed task list and verifies this site’s exports without key files.
 
 Source: [github.com/chutesai/chutes-sandboxes](https://github.com/chutesai/chutes-sandboxes/tree/c593b15e0644ac0812e366d92ddc519c9535f6cb), commit `c593b15e0644ac0812e366d92ddc519c9535f6cb`.
+
+## Your first sandbox
+
+Save this as `first.py`:
+
+first.py:
+
+```
+from chutes_sandboxes import Sandbox
+
+with Sandbox("python:3.12-slim") as sandbox:
+    print(sandbox.run("python -c 'print(6 * 7)'").stdout)
+```
+
+Run it in the shell where you set the two variables:
+
+Run it:
+
+```
+python first.py
+```
+
+It prints `42`. Nothing runs in the sandbox before its attestation is verified. At the end the program deletes the sandbox and checks its final transcript and attestation. A check that fails raises an exception: do not use what that sandbox gave you.
+
+It starts in a few seconds when a machine is ready. Otherwise it waits for one, which takes about 2.5 to 3.5 minutes; after ten minutes without one it raises `ChutesPlatformFault`.
+
+- `run(command, timeout=None)` takes a string, which a shell runs, or a list of arguments. The result has `exit_code`, `stdout` and `stderr`. A non-zero exit code is a result, not an exception.
+- `write(path, data)` and `read(path)` move files.
+- `close()` deletes and checks the sandbox where a `with` block does not fit. A sandbox ends by itself two hours after its start.
+
+Your sandboxes are listed in [Sandboxes](https://vms.chutes.ai/sandboxes/), where you can also start one without writing code.
+
+## Allow the network
+
+That sandbox reaches no host. Name the ones it may reach in `allow`, here PyPI’s two:
+
+Allow PyPI:
+
+```
+from chutes_sandboxes import Sandbox
+
+with Sandbox("python:3.12-slim", allow=["pypi.org", "files.pythonhosted.org"]) as sandbox:
+    sandbox.run("pip install six")
+    print(sandbox.run("python -c 'import six; print(six.__name__)'").stdout)
+```
+
+`allow` takes host names, reached on ports 80 and 443. `*.example.org` covers `example.org` and every subdomain of it. [Egress](https://vms.chutes.ai/sandboxes/docs.md#egress) has the full rules.
+
+## Your own image
+
+Import a public image from Docker Hub or GHCR once in [Images](https://vms.chutes.ai/sandboxes/images/), or upload one you built, then use its reference in place of `python:3.12-slim`. The image is private to your account. The [upload commands and size limits](https://vms.chutes.ai/sandboxes/docs.md#images) are further down.
+
+## Run a benchmark
+
+1. Open [Hosted runs](https://vms.chutes.ai/sandboxes/runs/) and choose a set, such as `swebench-verified`. The form starts with one task.
+2. Choose an agent and a model. The first run on a Chutes model asks you to continue to Chutes and allow the charge; your choices are back when you return.
+3. Read the estimate and press Start. You can close the page: the run goes on, and its page has the score and every command.
+
+[Harbor](https://vms.chutes.ai/sandboxes/docs/harbor.md) runs a benchmark on your own machine and each task in a sandbox.
+
+For a model there, use an agent that calls it from your machine, such as Terminus 2. An installed agent, such as `claude-code`, runs inside the sandbox and would take your model key with it: such a trial is refused before its sandbox exists, unless you let the key in by naming its variable in `CHUTES_SANDBOX_ENV_ALLOW`.
+
+## What it costs
+
+- Each sandbox’s VM, from when it starts until it ends, by the second at its machine’s hourly price.
+- A hosted run’s VMs in the same way: the one that runs the agent’s loop, and those its tasks run and are graded in.
+- A hosted run’s calls to a Chutes model, at that model’s price per token.
+
+All of it is charged to your Chutes balance. [Usage](https://vms.chutes.ai/sandboxes/usage/) shows each machine’s hourly price, and a hosted run shows its estimate before you start it. [Charging](https://vms.chutes.ai/docs/limits.md#charging) says how much balance a start needs and what happens when it runs out.
+
+## Trust boundary
+
+Chutes sandboxes run Harbor tasks and verifiers rollouts, attested end to end: by default each sandbox in its own confidential VM (Intel TDX or AMD SEV-SNP), checked against this site’s signed pins before anything runs in it.
+
+- Isolated VM, the default: the sandbox is a confidential VM of its own, used once and attested before anything runs in it. Its session and transcript are signed inside the VM, and its egress allowlist is enforced inside it, with the allowed and denied connections recorded.
+- Shared VM: the sandbox is one container of a larger confidential VM, of the same TEE and image, that only one of your trust domains uses. The VM is never wiped between its sandboxes and never serves another domain. Each container has its own session, transcript and egress allowlist, signed and enforced inside the VM; the checks of the VM’s quote are made once for the VM.
+
+Every sandbox in a Shared VM keeps its image, writable layer and pull staging on the VM’s scratch disk, a host-provided data disk formatted at each boot under a new key held only in the VM’s memory. Images below states what that disk protects and what it does not.
+
+> Shared VM: only for code you trust as one domain — your own graders, helpers and samples. If one container escapes, it can reach every container in the domain. Never use it for agents you are evaluating or code from others.
+
+A Shared VM’s attestation shows what booted, not that no escape happened.
+
+To use a Shared VM, choose it in [Sandboxes](https://vms.chutes.ai/sandboxes/), in a new or existing trust domain, with a slot class. A hosted run can share a VM per trial for a set that transfers its patch to a grader; a model run also needs the box “Let the grader share a VM with the agent” ticked. Its results are labelled “Grader shared a VM with the agent” and not counted for leaderboard claims.
+
+## gVisor
+
+gVisor (runsc) is a user-space kernel. A container under gVisor makes its system calls to gVisor's kernel, which makes a narrower set of calls to the VM's kernel. Choosing gVisor for a trust domain runs every container in the domain's VMs under it; you choose it when you create the domain, and it does not change afterwards. Hosted runs use runc.
+
+With gVisor, a container escape needs a flaw in gVisor or in the calls it makes to the VM's kernel. A Shared VM still holds only code you trust as one domain, and network connections still go through the sandbox's egress allowlist.
 
 ## Check a model first
 
@@ -64,7 +137,7 @@ Check a Chutes model before a run: a wrong name, a missing or refused key or a r
 Check a Chutes TEE model:
 
 ```
-python -m chutes_sandboxes.models check moonshotai/Kimi-K2.6-TEE --e2ee --key-file chutes-key
+python -m chutes_sandboxes.models check Qwen/Qwen4-35B-A3B-TEE --e2ee --key-file chutes-key
 ```
 
 Without `--e2ee`, a Chutes TEE model, a model Chutes does not list, or any model when the list cannot be read is refused without a call. Any other listed model gets one plain call to https://llm.chutes.ai/v1 with `CHUTES_API_KEY` (else `OPENAI_API_KEY`), marked “not attested”.
